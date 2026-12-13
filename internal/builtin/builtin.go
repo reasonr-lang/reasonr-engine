@@ -243,7 +243,7 @@ func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
 	if n == nil {
 		return opts, nil
 	}
-	if err := n.Only("dir", "proxy", "auth", "map", "receipts"); err != nil {
+	if err := n.Only("dir", "proxy", "auth", "map", "receipts", "mobile"); err != nil {
 		return opts, err
 	}
 	// UI receipts (pilot plan F16): on in test mode, otherwise by ui.receipts.

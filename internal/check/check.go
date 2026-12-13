@@ -154,6 +154,13 @@ func Check(cfg *config.Config, models map[string]*reasonr.Model, opts Options) [
 		}
 	}
 	c.primitives(uses)
+	mobile := map[string][]reasonr.PrimitiveUse{}
+	for name, m := range models {
+		if u := m.Primitives("mobile"); len(u) > 0 {
+			mobile[name] = u
+		}
+	}
+	c.mobile(mobile)
 	if cfg.Bus != nil && cfg.Events == "" {
 		c.add(BusNoEvents, "error", cfg.Line("bus"), "the bus reads events from the event store: set events — the event store")
 	}
@@ -279,14 +286,17 @@ func (c *checker) primitives(uses map[string][]reasonr.PrimitiveUse) {
 // catalog, its own primitives, and the apps with a catalog of their own
 // (app → its primitives), which draw nothing else.
 type runtimeBuild struct {
-	std  bool
-	own  map[string]bool
-	apps map[string]map[string]bool
+	std bool
+	// stdOf are the standard primitives a build implements when it does
+	// not implement the whole catalog (the mobile one).
+	stdOf map[string]bool
+	own   map[string]bool
+	apps  map[string]map[string]bool
 }
 
 // draws reports whether the build implements primitive p in every app that draws it.
 func (b runtimeBuild) draws(p reasonr.PrimitiveUse) bool {
-	shared := b.own[p.Name] || b.std && p.Std
+	shared := b.own[p.Name] || b.std && p.Std || b.stdOf[p.Name]
 	if len(p.Apps) == 0 {
 		return shared
 	}
@@ -349,6 +359,76 @@ func (c *checker) bundle(i int, in *config.Node) (b runtimeBuild, line int, ok b
 		}
 	}
 	return b, line, true
+}
+
+// mobile warns about the primitives of the apps for phones (@platforms(…,
+// mobile)) that the mobile build does not implement (C0016): ui.mobile
+// names its reasonr-mobile.json, which reasonr-mobile manifest writes — the
+// standard primitives its catalog implements, the platform's own, the
+// apps' own catalogs (compiler plan 0044).
+func (c *checker) mobile(uses map[string][]reasonr.PrimitiveUse) {
+	if len(uses) == 0 {
+		return
+	}
+	names := make([]string, 0, len(uses))
+	for n := range uses {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for i, in := range c.cfg.Ingress {
+		ui := in.Get("ui")
+		if config.Type(in) != "http" || ui.Get("mobile") == nil {
+			continue
+		}
+		file, _ := ui.String("mobile", "")
+		line := ui.Get("mobile").Line
+		data, err := os.ReadFile(file)
+		if err != nil {
+			c.add(NoPrimitive, "warning", line, "ingress[%d].ui.mobile: %v — reasonr-mobile manifest writes it", i, err)
+			continue
+		}
+		var m struct {
+			Std        []string `json:"std"`
+			Primitives []string `json:"primitives"`
+			Apps       map[string]struct {
+				Primitives []string `json:"primitives"`
+			} `json:"apps"`
+		}
+		if err := json.Unmarshal(data, &m); err != nil {
+			c.add(NoPrimitive, "warning", line, "ingress[%d].ui.mobile: %v", i, err)
+			continue
+		}
+		b := runtimeBuild{stdOf: map[string]bool{}, own: map[string]bool{}}
+		for _, p := range m.Std {
+			b.stdOf[p] = true
+		}
+		for _, p := range m.Primitives {
+			b.own[p] = true
+		}
+		for app, cat := range m.Apps {
+			if b.apps == nil {
+				b.apps = map[string]map[string]bool{}
+			}
+			b.apps[app] = map[string]bool{}
+			for _, p := range cat.Primitives {
+				b.apps[app][p] = true
+			}
+		}
+		var missing []string
+		seen := map[string]bool{}
+		for _, name := range names {
+			for _, p := range uses[name] {
+				if !b.draws(p) && !seen[p.Name] {
+					seen[p.Name] = true
+					missing = append(missing, p.Name)
+				}
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			c.add(NoPrimitive, "warning", line, "ingress[%d]: the mobile build has no implementations of %s — the automatic UI draws them", i, strings.Join(missing, ", "))
+		}
+	}
 }
 
 // personal checks the personal data configuration (RFC §20): the KMS, the

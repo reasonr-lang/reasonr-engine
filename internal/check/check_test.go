@@ -316,3 +316,44 @@ func TestCheckPrimitives(t *testing.T) {
 		t.Errorf("the rider catalog has both: %s", got)
 	}
 }
+
+// TestCheckMobile: C0016 for the apps of phones — a primitive the mobile
+// build (ui.mobile, reasonr-mobile.json) does not implement; its standard
+// catalog is a list, not the whole catalog.
+func TestCheckMobile(t *testing.T) {
+	uses := map[string][]reasonr.PrimitiveUse{"base": {
+		{Name: "Card", Std: true, Apps: []string{"Driver"}},
+		{Name: "Chart", Std: true, Apps: []string{"Driver"}},
+		{Name: "RideMap", Apps: []string{"Driver"}},
+	}}
+	file := filepath.Join(t.TempDir(), "reasonr-mobile.json")
+	run := func(yaml string) string {
+		t.Helper()
+		cfg, err := config.Decode([]byte(yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &checker{cfg: cfg}
+		c.mobile(uses)
+		var out []string
+		for _, pr := range c.out {
+			out = append(out, pr.Code+":"+pr.Message)
+		}
+		return strings.Join(out, "\n")
+	}
+	ingress := "ingress:\n  - type: http\n    ui: { mobile: " + file + " }\n"
+	if got := run(ingress); !strings.Contains(got, "reasonr-mobile manifest writes it") {
+		t.Errorf("without the manifest: %s", got)
+	}
+	os.WriteFile(file, []byte(`{"std": ["Card"], "apps": {"Driver": {"primitives": ["Card", "RideMap"]}}}`), 0o644)
+	if got := run(ingress); !strings.Contains(got, "C0016:") || !strings.Contains(got, "mobile build has no implementations of Chart") || strings.Contains(got, "RideMap") {
+		t.Errorf("a standard primitive the catalog lacks: %s", got)
+	}
+	os.WriteFile(file, []byte(`{"std": ["Card", "Chart"], "primitives": ["RideMap"]}`), 0o644)
+	if got := run(ingress); got != "" {
+		t.Errorf("all implemented: %s", got)
+	}
+	if got := run("ingress:\n  - type: http\n"); got != "" {
+		t.Errorf("no mobile build configured: %s", got)
+	}
+}
