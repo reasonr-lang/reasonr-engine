@@ -159,3 +159,30 @@ e: http://host:80/path#frag
 		t.Errorf("b, c, d, e: %+v", n)
 	}
 }
+
+// TestFilesS3: files as a bucket of an S3-compatible store, its defaults
+// and its errors (compiler plan 0042, P2).
+func TestFilesS3(t *testing.T) {
+	base := "stores:\n  main: { type: memory }\nstate: main\n"
+	c, err := Decode([]byte(base + "files: { type: s3, endpoint: \"http://rustfs:9000\", bucket: files }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := c.FilesS3
+	if f == nil || f.Endpoint != "http://rustfs:9000" || f.Bucket != "files" || f.Region != "us-east-1" || !f.PathStyle ||
+		f.AccessKeyEnv != "REASONR_S3_ACCESS_KEY" || f.SecretKeyEnv != "REASONR_S3_SECRET_KEY" || c.Files != "" {
+		t.Fatalf("files: %+v", f)
+	}
+	if c, err := Decode([]byte(base + "files: /var/lib/reasonr/files\n")); err != nil || c.Files != "/var/lib/reasonr/files" || c.FilesS3 != nil {
+		t.Fatalf("a directory: %v %+v", err, c)
+	}
+	for _, bad := range []string{
+		"files: { type: gcs, endpoint: x, bucket: y }\n",
+		"files: { type: s3, bucket: y }\n",
+		"files: { type: s3, endpoint: x, bucket: y, colour: red }\n",
+	} {
+		if _, err := Decode([]byte(base + bad)); err == nil {
+			t.Errorf("no error: %s", bad)
+		}
+	}
+}

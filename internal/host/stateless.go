@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -247,9 +248,25 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	}
 	e.Timers, _ = stores[cfg.State].(kind.TimerSource)
 	deps.State = main
-	if cfg.Files != "" {
+	switch {
+	case cfg.FilesS3 != nil:
+		f := cfg.FilesS3
+		ak, sk := os.Getenv(f.AccessKeyEnv), os.Getenv(f.SecretKeyEnv)
+		if ak == "" || sk == "" {
+			return nil, fmt.Errorf("files: the S3 credentials are not in %s and %s", f.AccessKeyEnv, f.SecretKeyEnv)
+		}
+		st := &files.S3{Endpoint: f.Endpoint, Region: f.Region, Bucket: f.Bucket, AccessKey: ak, SecretKey: sk, PathStyle: f.PathStyle}
+		// The engine makes its bucket: a deployment places the store only.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := st.MakeBucket(ctx)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("files: the bucket %s: %w", f.Bucket, err)
+		}
+		deps.Files = st
+	case cfg.Files != "":
 		deps.Files = &files.Dir{Root: cfg.Files}
-	} else {
+	default:
 		deps.Files = files.NewMemory()
 	}
 	if opts.Test {

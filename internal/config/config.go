@@ -34,6 +34,9 @@ type Config struct {
 	// Files is the directory of uploaded files (compiler plan 0028); "" —
 	// in memory.
 	Files string
+	// FilesS3 is files: {type: s3, …}: the uploads in a bucket of an
+	// S3-compatible store (compiler plan 0042, P2).
+	FilesS3 *FilesS3
 	// Features is the store of the feature flag state and journal (RFC
 	// §23.4); State by default.
 	Features string
@@ -258,7 +261,11 @@ func Decode(data []byte) (*Config, error) {
 	if c.Events, err = root.String("events", ""); err != nil {
 		return nil, err
 	}
-	if c.Files, err = root.String("files", ""); err != nil {
+	if f := root.Get("files"); f != nil && f.Kind == Map {
+		if c.FilesS3, err = filesS3(f); err != nil {
+			return nil, err
+		}
+	} else if c.Files, err = root.String("files", ""); err != nil {
 		return nil, err
 	}
 	if c.Events != "" {
@@ -565,4 +572,46 @@ func KnownProjection(key string, names map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// FilesS3 is the bucket of the uploaded files and how to reach it.
+type FilesS3 struct {
+	Endpoint, Region, Bucket string
+	// AccessKeyEnv and SecretKeyEnv name the variables of the credentials.
+	AccessKeyEnv, SecretKeyEnv string
+	// PathStyle addresses the bucket in the path (a store on premises).
+	PathStyle bool
+}
+
+func filesS3(n *Node) (*FilesS3, error) {
+	if err := n.Only("type", "endpoint", "region", "bucket", "access_key_env", "secret_key_env", "path_style"); err != nil {
+		return nil, err
+	}
+	typ, err := n.String("type", "")
+	if err != nil {
+		return nil, err
+	}
+	if typ != "s3" {
+		return nil, errAt(n.Line, "files: a directory, or a map of type s3")
+	}
+	f := &FilesS3{}
+	for _, kv := range []struct {
+		key string
+		to  *string
+		def string
+	}{
+		{"endpoint", &f.Endpoint, ""}, {"region", &f.Region, "us-east-1"}, {"bucket", &f.Bucket, ""},
+		{"access_key_env", &f.AccessKeyEnv, "REASONR_S3_ACCESS_KEY"}, {"secret_key_env", &f.SecretKeyEnv, "REASONR_S3_SECRET_KEY"},
+	} {
+		if *kv.to, err = n.String(kv.key, kv.def); err != nil {
+			return nil, err
+		}
+	}
+	if f.Endpoint == "" || f.Bucket == "" {
+		return nil, errAt(n.Line, "files: type s3 needs endpoint and bucket")
+	}
+	if f.PathStyle, err = n.Bool("path_style", true); err != nil {
+		return nil, err
+	}
+	return f, nil
 }
