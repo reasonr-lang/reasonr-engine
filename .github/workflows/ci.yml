@@ -9,6 +9,17 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The files store on S3 is tested against RustFS (plan 0042, P2).
+    services:
+      rustfs:
+        image: rustfs/rustfs:1.0.7
+        env:
+          RUSTFS_ACCESS_KEY: reasonr
+          RUSTFS_SECRET_KEY: reasonr-secret
+          RUSTFS_VOLUMES: /data
+        ports: ["9000:9000"]
+    env:
+      REASONR_TEST_S3: "http://localhost:9000|reasonr|reasonr-secret"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
