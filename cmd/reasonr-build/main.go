@@ -5,7 +5,7 @@
 //
 //	module: example.com/acme/engine           # the module of the generated binary
 //	binary: acme-engine                       # the binary name (default reasonrd)
-//	engine: github.com/tycheg/reasonr-engine v0.7.1
+//	engine: github.com/tycheg/reasonr-engine v0.7.4
 //	port: github.com/tycheg/reasonr-engine/port v0.7.1
 //	plugins:
 //	  - github.com/tycheg/reasonr-stateless/src v0.7.1
