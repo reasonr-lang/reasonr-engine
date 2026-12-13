@@ -1,11 +1,13 @@
 package manual
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tycheg/reasonr-engine/internal/testrun"
+	"github.com/tycheg/reasonr-engine/kind"
 )
 
 // TestDiffers: only the arguments the test gives count, in any order; a
@@ -50,5 +52,46 @@ func TestNotes(t *testing.T) {
 	}
 	if strings.Contains(md, "## Skipped") {
 		t.Errorf("a skipped test has a section:\n%s", md)
+	}
+}
+
+// TestLessons: a trainee's board lists the lessons only, by their titles
+// and courses, and a step's hint is found by its line; picking a lesson
+// gives its index among all the tests.
+func TestLessons(t *testing.T) {
+	b := newBoard(ModeGiven)
+	b.lessons = true
+	b.setModel("base", "http://engine.test")
+	tests := []kind.TestEntry{
+		{Name: "A plain test"},
+		{Name: "A dispatcher books a ride", Lesson: "Taking an order by phone", Course: "Dispatcher", Hints: map[int]string{12: "Open Book a ride."}},
+	}
+	got := make(chan int, 1)
+	go func() {
+		i, _ := b.pick(context.Background(), tests)
+		got <- i
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		b.mu.Lock()
+		phase, list, lessons := b.st.Phase, b.st.Tests, b.st.Lessons
+		b.mu.Unlock()
+		if phase == "pick" {
+			if len(list) != 1 || list[0].Lesson != "Taking an order by phone" || list[0].Course != "Dispatcher" || !lessons {
+				t.Fatalf("the list: %+v (lessons %v)", list, lessons)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no list")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h := b.hint("A dispatcher books a ride", 12); h != "Open Book a ride." {
+		t.Errorf("the hint: %q", h)
+	}
+	b.picks <- "A dispatcher books a ride"
+	if i := <-got; i != 1 {
+		t.Errorf("the pick: %d", i)
 	}
 }

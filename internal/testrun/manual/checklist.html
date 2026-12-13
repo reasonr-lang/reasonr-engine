@@ -44,6 +44,7 @@
   .step .what { font-weight: 600; word-break: break-word; }
   .step .hint, .step .by { color: var(--muted); font-size: 13px; word-break: break-word; }
   .step .warn { color: var(--warn); font-size: 13px; }
+  .step .lesson { font-size: 15px; line-height: 1.45; padding: 8px 10px; margin: 2px 0 6px; border-left: 3px solid var(--accent); background: var(--card); border-radius: 4px; white-space: pre-line; }
   .step code { font-size: 12px; background: var(--card); padding: 1px 4px; border-radius: 4px; }
   .links a { margin-right: 10px; color: var(--accent); }
   .fail { color: var(--bad); }
@@ -96,7 +97,8 @@ function stepView(s, waiting) {
   try { args = JSON.parse(s.args || "{}"); } catch { /* shown as is */ }
   const title = (s.title || "").replace(/\{(\w+)\}/g, (m, k) => (k in args ? String(args[k]) : m));
   const what = s.kind === "command" ? s.method + (title ? " — " + title : "") : s.kind === "query" ? "check " + s.method : s.method;
-  const kids = [el("div", { class: "what" }, what)];
+  // A lesson's step leads with its text for the trainee (compiler plan 0045).
+  const kids = s.hint ? [el("div", { class: "lesson" }, s.hint), el("div", { class: "hint" }, what)] : [el("div", { class: "what" }, what)];
   if (s.who && s.kind !== "clock") kids.push(el("div", { class: "hint" }, (s.kind === "query" ? "as " : "by ") + s.who + (s.target ? " · on " + s.target : "")));
   if (s.places && s.places.length && !s.system)
     kids.push(el("div", { class: "hint" }, "in " + s.places.map((p) => p.app + (p.screen ? " → " + p.screen : "")).join("; ")));
@@ -148,19 +150,20 @@ function renderList() {
   const f = filter.trim().toLowerCase();
   const shown = st.tests.filter((t) => !f || t.name.toLowerCase().includes(f) || (t.file || "").toLowerCase().includes(f));
   const n = (s) => ours().filter((t) => t.status === s).length;
-  document.getElementById("count").textContent = ours().length + " tests · " + n("passed") + " passed · " + n("failed") + " failed · " +
+  document.getElementById("count").textContent = ours().length + (st.lessons ? " lessons · " : " tests · ") + n("passed") + " passed · " + n("failed") + " failed · " +
     n("skipped") + " skipped" + (f ? " · " + shown.length + " shown" : "");
   const kids = [];
   let group = null;
   for (const t of shown) {
-    const g = (t.model !== st.model ? t.model + ": " : "") + (t.file || "");
+    // A trainee's list is by course; a tester's by file.
+    const g = (t.model !== st.model ? t.model + ": " : "") + (st.lessons ? (t.course || "Lessons") : (t.file || ""));
     if (g !== group) { group = g; if (g) kids.push(el("li", { class: "file" }, g)); }
     const here = t.model === st.model;
     kids.push(el("li", { class: (t.name === st.current && here ? "current " : "") + t.status },
       el("button", { disabled: !here || !canPick() || t.name === st.current, title: here ? "" : "a test of another model",
         onclick: () => pick(t.name) },
         el("span", { class: "icon", "aria-hidden": "true" }, icons[t.status] || "○"),
-        el("span", {}, t.name, el("span", { class: "sr" }, " — " + t.status)))));
+        el("span", {}, t.lesson || t.name, el("span", { class: "sr" }, " — " + t.status)))));
   }
   list.replaceChildren(...kids);
 }
@@ -168,6 +171,8 @@ function renderList() {
 function render() {
   const st = state;
   document.getElementById("model").textContent = st.model ? "model " + st.model + " · " + st.url : "";
+  document.querySelector("h1").textContent = st.lessons ? "Lessons" : "Manual tests";
+  document.title = st.lessons ? "Lessons" : "Manual tests";
   document.getElementById("mode").textContent = "mode: " + (st.mode === "given" ? "everything up to when" : "step by step");
   renderList();
   const box = document.getElementById("test");

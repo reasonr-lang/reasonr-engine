@@ -44,11 +44,12 @@ const (
 
 // Engine is the --driver manual driver of reasonrd test (kind.TestDriver).
 type Engine struct {
-	addr  string
-	mode  string
-	notes string
-	out   io.Writer
-	done  []noted // the tests the tester finished, for --notes
+	addr    string
+	mode    string
+	notes   string
+	lessons bool
+	out     io.Writer
+	done    []noted // the tests the tester finished, for --notes
 
 	mu    sync.Mutex
 	board *board
@@ -70,6 +71,7 @@ func (e *Engine) Flags(fl *flag.FlagSet) {
 	fl.StringVar(&e.addr, "checklist", "127.0.0.1:7357", "--driver manual: the address of the checklist page")
 	fl.StringVar(&e.notes, "notes", "", "--driver manual: write the run's report with the tester's verdicts and comments to this Markdown file, after each test")
 	fl.StringVar(&e.mode, "mode", ModeGiven, "--driver manual: given — the system runs the given steps; steps — nothing runs by itself")
+	fl.BoolVar(&e.lessons, "lessons", false, "--driver manual: the lessons only (tests marked @lesson), by their courses, each step with its hint: a trainee takes them in the apps (compiler plan 0045)")
 }
 
 // journal is the test API client of a run with the server's journal of
@@ -125,6 +127,7 @@ func (e *Engine) start() error {
 		return fmt.Errorf("the checklist: %w", err)
 	}
 	e.board = newBoard(e.mode)
+	e.board.lessons = e.lessons
 	e.srv = &http.Server{Handler: e.board.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = e.srv.Serve(ln) }()
 	fmt.Fprintf(e.out, "the checklist: http://%s/_manual/\n", ln.Addr())
@@ -151,8 +154,9 @@ type run struct {
 	open func(ctx context.Context) (journal, error)
 
 	section reasonr.Section
-	k       int // the step number
-	seen    int // the journal's entries read
+	k       int    // the step number
+	seen    int    // the journal's entries read
+	name    string // the test's
 }
 
 var (
@@ -167,6 +171,7 @@ var (
 // Begin shows the test's steps — from a run through the test API in a
 // tenant of its own — and waits for the tester to start or skip it.
 func (r *run) Begin(ctx context.Context, name string) (bool, error) {
+	r.name = name
 	steps, says, err := r.preview(ctx, name)
 	if err != nil {
 		return false, err
@@ -185,7 +190,7 @@ func (r *run) preview(ctx context.Context, name string) ([]*step, []string, erro
 		return nil, nil, err
 	}
 	defer func() { _ = h.Close(context.WithoutCancel(ctx)) }()
-	rec := &recorder{r: &run{b: r.b, m: r.m, s: r.s, url: r.url, h: h}}
+	rec := &recorder{r: &run{b: r.b, m: r.m, s: r.s, url: r.url, h: h, name: name}}
 	res, err := r.m.RunScenario(ctx, name, rec, reasonr.TestOptions{})
 	if err != nil {
 		return nil, nil, err
@@ -222,6 +227,16 @@ func (r *run) NewID(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRef) (r
 
 // next is the board's step k for a call: the previewed one, or a new one
 // when the run went another way.
+// hint is a lesson's text for the step whose call ctx is: the ## above
+// its line (compiler plan 0045).
+func (r *run) hint(ctx context.Context) string {
+	at, ok := reasonr.StepOf(ctx)
+	if !ok {
+		return ""
+	}
+	return r.b.hint(r.name, at.Line)
+}
+
 func (r *run) next(v *step) *step {
 	r.k++
 	return r.b.reach(r.k, v)
@@ -520,6 +535,7 @@ func (c *recorder) NewID(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRe
 
 func (c *recorder) Command(ctx context.Context, call reasonr.CommandCall) (*reasonr.Step, error) {
 	v := c.r.commandStep(call, c.r.system(call))
+	v.Hint = c.r.hint(ctx)
 	c.add(v)
 	st, err := c.r.h.Command(ctx, call)
 	v.Previewed = true
@@ -532,7 +548,9 @@ func (c *recorder) Command(ctx context.Context, call reasonr.CommandCall) (*reas
 }
 
 func (c *recorder) Query(ctx context.Context, call reasonr.QueryCall) (*reasonr.Step, error) {
-	c.add(c.r.queryStep(call))
+	v := c.r.queryStep(call)
+	v.Hint = c.r.hint(ctx)
+	c.add(v)
 	return c.r.h.Query(ctx, call)
 }
 
