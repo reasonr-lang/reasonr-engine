@@ -199,7 +199,7 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 		tests := make([]kind.TestEntry, len(names))
 		for i, name := range names {
 			p := pos[name]
-			tests[i] = kind.TestEntry{Name: name, File: cmp.Or(rel[p.Filename], p.Filename), Line: p.Line}
+			tests[i] = kind.TestEntry{Name: name, File: cmp.Or(rel[p.Filename], p.Filename), Line: p.Line, Lesson: p.Lesson, Course: p.Course, Hints: p.Hints}
 		}
 		for {
 			i, err := pick(ctx, tests)
@@ -360,6 +360,9 @@ type position struct {
 	Filename string
 	Line     int
 	End      int // the last line of the declaration
+	// A lesson's title, its first course, its steps' hints by line.
+	Lesson, Course string
+	Hints          map[int]string
 }
 
 // in reports whether the test matches the choice only.
@@ -384,8 +387,16 @@ type prepared struct {
 
 func prepare(m *reasonr.Model) *prepared {
 	p := &prepared{mach: m, pos: map[string]position{}, files: m.Files()}
+	course := map[string]string{}
+	for _, c := range m.Courses() {
+		for _, l := range c.Lessons {
+			if course[l] == "" {
+				course[l] = c.Name
+			}
+		}
+	}
 	for _, sc := range m.Scenarios() {
-		p.pos[sc.Name] = position{sc.File, sc.Line, sc.End}
+		p.pos[sc.Name] = position{Filename: sc.File, Line: sc.Line, End: sc.End, Lesson: sc.Lesson, Course: course[sc.Lesson], Hints: sc.Hints}
 	}
 	return p
 }

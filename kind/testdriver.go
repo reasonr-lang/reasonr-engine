@@ -46,6 +46,12 @@ type TestEntry struct {
 	Name string
 	File string // the path relative to the module
 	Line int
+	// Lesson is the title of a test marked @lesson, Course the first
+	// course that lists it; Hints are its steps' ## texts by their lines
+	// (reasonr.StepOf gives a step's), compiler plan 0045.
+	Lesson string
+	Course string
+	Hints  map[int]string
 }
 
 // TestAPI is a client of the test API of a test mode server for one run:

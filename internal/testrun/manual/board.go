@@ -50,6 +50,8 @@ type step struct {
 	Expected  []string `json:"expected,omitempty"`
 	Previewed bool     `json:"-"`
 	Rejected  []string `json:"rejected,omitempty"`
+	// Hint is a lesson's text for the step: its ## (compiler plan 0045).
+	Hint string `json:"hint,omitempty"`
 }
 
 // place is where a person does a step: an app's screen and the place.
@@ -63,10 +65,13 @@ type place struct {
 
 // test is a test of the run in the list.
 type test struct {
-	Name   string `json:"name"`
-	Model  string `json:"model"`
-	File   string `json:"file,omitempty"`
-	Line   int    `json:"line,omitempty"`
+	Name  string `json:"name"`
+	Model string `json:"model"`
+	File  string `json:"file,omitempty"`
+	Line  int    `json:"line,omitempty"`
+	// Lesson and Course: a lesson's title and its course.
+	Lesson string `json:"lesson,omitempty"`
+	Course string `json:"course,omitempty"`
 	Status string `json:"status"` // pending, waiting, running, verdict, passed, failed, skipped
 }
 
@@ -74,6 +79,8 @@ type test struct {
 type state struct {
 	Version int    `json:"version"`
 	Mode    string `json:"mode"`
+	// Lessons: a trainee's run, the lessons only (--lessons).
+	Lessons bool   `json:"lessons,omitempty"`
 	Model   string `json:"model"`
 	URL     string `json:"url"`
 	Tests   []test `json:"tests"`
@@ -92,6 +99,9 @@ type state struct {
 type board struct {
 	mu sync.Mutex
 	st state
+
+	lessons bool                      // --lessons: the lessons only
+	hints   map[string]map[int]string // the lessons' hints by test and line
 
 	picks   chan string // the test the tester chose; "" — the run is over
 	leave   chan struct{}
@@ -146,9 +156,17 @@ func (b *board) pick(ctx context.Context, tests []kind.TestEntry) (int, error) {
 		}
 	}
 	index := map[string]int{}
+	b.st.Lessons = b.lessons
+	if b.hints == nil {
+		b.hints = map[string]map[int]string{}
+	}
 	for i, t := range tests {
+		if b.lessons && t.Lesson == "" {
+			continue // a trainee sees the lessons only
+		}
 		index[t.Name] = i
-		list = append(list, test{Name: t.Name, Model: b.st.Model, File: t.File, Line: t.Line, Status: cmp.Or(known[t.Name], "pending")})
+		b.hints[t.Name] = t.Hints
+		list = append(list, test{Name: t.Name, Model: b.st.Model, File: t.File, Line: t.Line, Lesson: t.Lesson, Course: t.Course, Status: cmp.Or(known[t.Name], "pending")})
 	}
 	b.st.Tests = list
 	b.st.Current, b.st.Phase, b.st.Steps, b.st.Preview, b.st.Failures, b.st.Waiting = "", "pick", []*step{}, nil, nil, 0
@@ -239,6 +257,13 @@ func (b *board) status(name string) string {
 
 // reach marks step k as the current one: the previewed step, or v when the
 // run went another way.
+// hint is the lesson's text at a line of the test.
+func (b *board) hint(name string, line int) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hints[name][line]
+}
+
 func (b *board) reach(k int, v *step) *step {
 	b.mu.Lock()
 	defer b.mu.Unlock()
