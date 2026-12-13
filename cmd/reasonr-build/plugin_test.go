@@ -32,7 +32,7 @@ binary: fake.so
 plugins:
   - example.com/` + adapter + ` v0.1.0
 replace:
-  example.com/` + adapter + `: ` + r + `/cmd/reasonr-build/testdata/` + adapter + `
+  example.com/` + adapter + `: ` + fixture(t, adapter) + `
   github.com/tycheg/reasonr-engine: ` + r + `
   github.com/tycheg/reasonr-engine/port: ` + r + `/port
 `
@@ -61,12 +61,11 @@ func migrate(t *testing.T, bin, dir, extra string, args ...string) (string, erro
 // already links, are refused.
 func TestPlugin(t *testing.T) {
 	needPlugins(t)
-	r := repo(t)
 	dir := t.TempDir()
 	host := filepath.Join(dir, "acme-engine")
 	var out, errb bytes.Buffer
 	if code := run([]string{"-f", manifest(t, "  - example.com/fakekind v0.1.0\n",
-		"  example.com/fakekind: "+r+"/cmd/reasonr-build/testdata/fakekind\n"), "-o", host}, &out, &errb); code != 0 {
+		"  example.com/fakekind: "+fixture(t, "fakekind")+"\n"), "-o", host}, &out, &errb); code != 0 {
 		t.Fatalf("the host: %d\n%s", code, errb.String())
 	}
 	if b, err := migrate(t, host, dir, ""); err == nil || !strings.Contains(b, "fake") {
@@ -105,8 +104,8 @@ func TestPlugin(t *testing.T) {
 	// that registers the same name is refused.
 	linked := filepath.Join(dir, "linked-engine")
 	if code := run([]string{"-f", manifest(t, "  - example.com/fakekind v0.1.0\n  - example.com/fakeadapter v0.1.0\n",
-		"  example.com/fakekind: "+r+"/cmd/reasonr-build/testdata/fakekind\n"+
-			"  example.com/fakeadapter: "+r+"/cmd/reasonr-build/testdata/fakeadapter\n"), "-o", linked}, &out, &errb); code != 0 {
+		"  example.com/fakekind: "+fixture(t, "fakekind")+"\n"+
+			"  example.com/fakeadapter: "+fixture(t, "fakeadapter")+"\n"), "-o", linked}, &out, &errb); code != 0 {
 		t.Fatalf("the linked host: %d\n%s", code, errb.String())
 	}
 	same := filepath.Join(dir, "same.so")
