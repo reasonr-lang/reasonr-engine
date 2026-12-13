@@ -24,6 +24,55 @@ func repo(t *testing.T) string {
 	return r
 }
 
+// portVersion is the version of the contract the engine requires: the
+// manifests and the fixtures of the tests require the same one, which a
+// release moves.
+func portVersion(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repo(t), "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "github.com/tycheg/reasonr-engine/port" {
+			return f[1]
+		}
+	}
+	t.Fatal("go.mod requires no contract")
+	return ""
+}
+
+// fixture copies the test module testdata/name into a temporary directory,
+// requiring the engine's version of the contract where it requires the one
+// it was written for (v0.7.1); newcontract keeps its other version.
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	src := filepath.Join(repo(t), "cmd", "reasonr-build", "testdata", name)
+	dst := filepath.Join(t.TempDir(), name)
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		to := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if d.Name() == "go.mod" {
+			data = []byte(strings.ReplaceAll(string(data), "reasonr-engine/port v0.7.1", "reasonr-engine/port "+portVersion(t)))
+		}
+		return os.WriteFile(to, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
 // compilerReplace replaces the compiler by its checkout when the tests run
 // in a workspace with one (GOWORK): the built server then compiles the
 // models the tests read from that checkout.
@@ -49,7 +98,7 @@ func manifest(t *testing.T, plugins, replace string) string {
 	src := `module: example.com/acme/engine
 binary: acme-engine
 engine: github.com/tycheg/reasonr-engine v0.7.1
-port: github.com/tycheg/reasonr-engine/port v0.7.1
+port: github.com/tycheg/reasonr-engine/port ` + portVersion(t) + `
 plugins:
 ` + plugins + `replace:
   github.com/tycheg/reasonr-engine: ` + r + `
@@ -75,10 +124,9 @@ func needGo(t *testing.T) {
 // engine kind is the test double of testdata/fakekind.
 func TestBuild(t *testing.T) {
 	needGo(t)
-	r := repo(t)
 	m := manifest(t, "  - example.com/fakekind v0.1.0\n  - example.com/fakeadapter v0.1.0\n",
-		"  example.com/fakekind: "+r+"/cmd/reasonr-build/testdata/fakekind\n"+
-			"  example.com/fakeadapter: "+r+"/cmd/reasonr-build/testdata/fakeadapter\n")
+		"  example.com/fakekind: "+fixture(t, "fakekind")+"\n"+
+			"  example.com/fakeadapter: "+fixture(t, "fakeadapter")+"\n")
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "acme-engine")
 	var out, errb bytes.Buffer
@@ -102,7 +150,7 @@ func TestReplaceFlag(t *testing.T) {
 	m := manifest(t, "  - example.com/fakeadapter v0.1.0\n", "")
 	var out, errb bytes.Buffer
 	if code := run([]string{"-f", m, "-o", filepath.Join(t.TempDir(), "bin"),
-		"--replace", "example.com/fakeadapter=" + filepath.Join("testdata", "fakeadapter")}, &out, &errb); code != 0 {
+		"--replace", "example.com/fakeadapter=" + fixture(t, "fakeadapter")}, &out, &errb); code != 0 {
 		t.Fatalf("code %d:\n%s", code, errb.String())
 	}
 	if code := run([]string{"-f", m, "--replace", "nothing"}, &out, &errb); code != 2 {
@@ -116,11 +164,11 @@ func TestContractVersions(t *testing.T) {
 	needGo(t)
 	r := repo(t)
 	m := manifest(t, "  - example.com/newcontract v0.1.0\n",
-		"  example.com/newcontract: "+r+"/cmd/reasonr-build/testdata/newcontract\n"+
+		"  example.com/newcontract: "+fixture(t, "newcontract")+"\n"+
 			"  github.com/tycheg/reasonr-engine/port@v0.4.0: "+r+"/port\n")
 	var out, errb bytes.Buffer
 	if code := run([]string{"-f", m, "-o", filepath.Join(t.TempDir(), "bin")}, &out, &errb); code != 1 ||
-		!strings.Contains(errb.String(), "different versions of the contract") || !strings.Contains(errb.String(), "example.com/newcontract@v0.1.0") || !strings.Contains(errb.String(), "v0.7.1: example.com/acme/engine, github.com/tycheg/reasonr-engine@v0.7.1") {
+		!strings.Contains(errb.String(), "different versions of the contract") || !strings.Contains(errb.String(), "example.com/newcontract@v0.1.0") || !strings.Contains(errb.String(), portVersion(t)+": example.com/acme/engine, github.com/tycheg/reasonr-engine@v0.7.1") {
 		t.Fatalf("code %d:\n%s", code, errb.String())
 	}
 }
