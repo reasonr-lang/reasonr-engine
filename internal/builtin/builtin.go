@@ -567,13 +567,18 @@ func jwtAuth(n *config.Node, d registry.Deps) (string, ports.Authenticator, erro
 // (reasonr-auth plan 0035): issuer, with {tenant} for an issuer per tenant
 // (a Keycloak realm per tenant); the keys from the issuer's discovery.
 func oidcAuth(n *config.Node, d registry.Deps) (string, ports.Authenticator, error) {
-	if err := n.Only("type", "issuer", "audience", "leeway", "actor", "roles", "machine"); err != nil {
+	if err := n.Only("type", "issuer", "internal", "audience", "leeway", "actor", "roles", "machine"); err != nil {
 		return "", nil, err
 	}
 	o := &auth.OIDC{Catalog: d.Catalog, Issuers: &auth.Issuers{}}
+	// internal: the issuer's origin as the engine reaches it, when the
+	// public one does not resolve inside (a cluster).
+	var err error
+	if o.Issuers.Internal, err = n.String("internal", ""); err != nil {
+		return "", nil, err
+	}
 	// machine: the claim of a service account's token (client_id in
 	// Keycloak): an external system's caller, roles without an actor.
-	var err error
 	if o.Machine, err = n.String("machine", ""); err != nil {
 		return "", nil, err
 	}

@@ -26,6 +26,9 @@ type realms struct {
 	srv       *httptest.Server
 	keys      map[string]*rsa.PrivateKey
 	discovery atomic.Int32
+	// public is the origin the tokens and the discovery name, when it is not
+	// the server's (a split horizon); "" — the server's.
+	public string
 }
 
 func newRealms(t *testing.T, names ...string) *realms {
@@ -56,7 +59,12 @@ func newRealms(t *testing.T, names ...string) *realms {
 	return r
 }
 
-func (r *realms) issuer(realm string) string { return r.srv.URL + "/realms/" + realm }
+func (r *realms) issuer(realm string) string {
+	if r.public != "" {
+		return r.public + "/realms/" + realm
+	}
+	return r.srv.URL + "/realms/" + realm
+}
 
 // token is an access token of the realm signed with the key of signer.
 func (r *realms) token(realm, signer string, extra map[string]any) string {
@@ -145,5 +153,23 @@ func TestEither(t *testing.T) {
 	}
 	if _, _, err := e.Authenticate(context.Background(), ParseAuthorization("Bearer x.y.z"), a); !errors.Is(err, ports.ErrUnauthenticated) {
 		t.Fatalf("neither: %v", err)
+	}
+}
+
+// TestOIDCInternal: the tokens name the public issuer, which does not
+// resolve inside; the engine reads the discovery, the keys and the token
+// endpoint at the internal origin, and sends browsers to the public one.
+func TestOIDCInternal(t *testing.T) {
+	r := newRealms(t, "acme")
+	r.public = "http://sso.example.test"
+	o := &OIDC{Issuers: &Issuers{Pattern: r.public + "/realms/{tenant}", Internal: r.srv.URL}, Claims: Claims{FixedActor: "Keeper"},
+		Now: func() time.Time { return now }, Catalog: catalog(t)}
+	tenant, _, err := o.Authenticate(context.Background(), ParseAuthorization("Bearer "+r.token("acme", "acme", nil)), reasonr.NewArena())
+	if err != nil || tenant != "acme" {
+		t.Fatalf("the public issuer's token: %q %v", tenant, err)
+	}
+	p, err := o.Issuers.Provider(context.Background(), r.issuer("acme"))
+	if err != nil || p.Token != r.srv.URL+"/realms/acme/token" || p.Authorization != r.public+"/realms/acme/auth" {
+		t.Fatalf("the endpoints: %+v %v", p, err)
 	}
 }
