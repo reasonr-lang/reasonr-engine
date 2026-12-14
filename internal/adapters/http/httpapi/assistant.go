@@ -146,6 +146,10 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, c *call) {
 			}
 		}
 		links := as.find(question)
+		if strings.TrimSpace(question) == "" {
+			out = chatReply{Reply: "Ask how to do something, or what to do."}
+			break
+		}
 		if as.Model == "" {
 			out = as.withoutModel(question, links)
 		} else {
