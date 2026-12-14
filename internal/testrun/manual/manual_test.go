@@ -2,9 +2,14 @@ package manual
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	reasonr "github.com/tycheg/reasonr-compiler"
 
 	"github.com/tycheg/reasonr-engine/internal/testrun"
 	"github.com/tycheg/reasonr-engine/kind"
@@ -93,5 +98,46 @@ func TestLessons(t *testing.T) {
 	b.picks <- "A dispatcher books a ride"
 	if i := <-got; i != 1 {
 		t.Errorf("the pick: %d", i)
+	}
+}
+
+// TestTraining: the trainee joins once with the courses published, each
+// verdict is an attempt; the role trainer's header goes with each call; a
+// command the module rejects is an error.
+func TestTraining(t *testing.T) {
+	var calls []string
+	reject := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Header.Get("Authorization")+" "+r.URL.Path+" "+string(body))
+		if reject {
+			w.Write([]byte(`{"status":"rejected","errors":[{"name":"noTrainee"}]}`))
+			return
+		}
+		w.Write([]byte(`{"status":"accepted"}`))
+	}))
+	defer srv.Close()
+	tr := newTraining(srv.URL, "", "u1", "Ann Lee", "North")
+	ctx := context.Background()
+	courses := []reasonr.Course{{Name: "Dispatcher", Role: "dispatcher", Lessons: []string{"Taking an order by phone"}}}
+	for i := 0; i < 2; i++ {
+		if err := tr.join(ctx, courses); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tr.record(ctx, "Dispatcher", "Taking an order by phone", true, 1); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`Test role=trainer /api/Training.Trainee/u1/Join {"teamName":"North","traineeName":"Ann Lee"}`,
+		`Test role=trainer /api/Training.Course/Dispatcher/Publish {"forRoleName":"dispatcher","titles":["Taking an order by phone"]}`,
+		`Test role=trainer /api/Training.Attempt/Record {"courseName":"Dispatcher","hasPassed":true,"isExam":false,"lessonTitle":"Taking an order by phone","mistakeCount":1,"who":"u1"}`,
+	}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("calls:\n%s", strings.Join(calls, "\n"))
+	}
+	reject = true
+	if err := tr.record(ctx, "Dispatcher", "x", false, 0); err == nil || !strings.Contains(err.Error(), "noTrainee") {
+		t.Errorf("a rejected attempt: %v", err)
 	}
 }

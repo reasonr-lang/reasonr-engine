@@ -257,6 +257,29 @@ func (b *board) status(name string) string {
 
 // reach marks step k as the current one: the previewed step, or v when the
 // run went another way.
+// mistakes are the trainee's attempts the current test's steps rejected.
+func (b *board) mistakes() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, s := range b.st.Steps {
+		n += len(s.Rejected)
+	}
+	return n
+}
+
+// lesson is a test's lesson title and course, if it is a lesson.
+func (b *board) lesson(name string) (string, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, t := range b.st.Tests {
+		if t.Name == name && t.Model == b.st.Model {
+			return t.Lesson, t.Course
+		}
+	}
+	return "", ""
+}
+
 // hint is the lesson's text at a line of the test.
 func (b *board) hint(name string, line int) string {
 	b.mu.Lock()

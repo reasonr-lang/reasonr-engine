@@ -48,8 +48,11 @@ type Engine struct {
 	mode    string
 	notes   string
 	lessons bool
-	out     io.Writer
-	done    []noted // the tests the tester finished, for --notes
+	// training: the product's Training module the lessons are reported to.
+	trainingURL, trainingAuth, trainee, traineeName, team string
+	training                                              *training
+	out                                                   io.Writer
+	done                                                  []noted // the tests the tester finished, for --notes
 
 	mu    sync.Mutex
 	board *board
@@ -71,6 +74,11 @@ func (e *Engine) Flags(fl *flag.FlagSet) {
 	fl.StringVar(&e.addr, "checklist", "127.0.0.1:7357", "--driver manual: the address of the checklist page")
 	fl.StringVar(&e.notes, "notes", "", "--driver manual: write the run's report with the tester's verdicts and comments to this Markdown file, after each test")
 	fl.StringVar(&e.mode, "mode", ModeGiven, "--driver manual: given — the system runs the given steps; steps — nothing runs by itself")
+	fl.StringVar(&e.trainingURL, "training", "", "--driver manual --lessons: the product's engine whose Training module (reasonr-training) records each lesson's verdict as an attempt")
+	fl.StringVar(&e.trainingAuth, "training-auth", "", "--training: the Authorization header of the role trainer (default Test role=trainer: a test engine)")
+	fl.StringVar(&e.trainee, "trainee", "", "--training: the trainee's id, the product's person taking the lessons")
+	fl.StringVar(&e.traineeName, "trainee-name", "", "--training: the trainee's name")
+	fl.StringVar(&e.team, "team", "", "--training: the trainee's team (their base, their role)")
 	fl.BoolVar(&e.lessons, "lessons", false, "--driver manual: the lessons only (tests marked @lesson), by their courses, each step with its hint: a trainee takes them in the apps (compiler plan 0045)")
 }
 
@@ -91,6 +99,12 @@ func (e *Engine) Model(ctx context.Context, m *reasonr.Model, model, url string,
 	}
 	if err := e.start(); err != nil {
 		return kind.TestRuns{}, err
+	}
+	if e.trainingURL != "" && e.training == nil {
+		if e.trainee == "" || e.traineeName == "" {
+			return kind.TestRuns{}, fmt.Errorf("--training: --trainee and --trainee-name name the trainee")
+		}
+		e.training = newTraining(e.trainingURL, e.trainingAuth, e.trainee, e.traineeName, e.team)
 	}
 	e.board.setModel(model, url)
 	open := func(ctx context.Context) (journal, error) {
@@ -210,6 +224,18 @@ func (r *run) End(ctx context.Context, failures []string) (bool, *testrun.Manual
 	}
 	out := &testrun.Manual{Note: note, Steps: r.b.report()}
 	r.e.wrote(r.b.model(), r.b.current(), failed, failures, out)
+	if t := r.e.training; t != nil {
+		if lesson, course := r.b.lesson(r.name); lesson != "" {
+			mistakes := r.b.mistakes()
+			err := t.join(ctx, r.m.Courses())
+			if err == nil {
+				err = t.record(ctx, course, lesson, !failed && len(failures) == 0, mistakes)
+			}
+			if err != nil {
+				fmt.Fprintf(r.e.out, "the lesson's attempt is not recorded: %v\n", err)
+			}
+		}
+	}
 	return failed, out, nil
 }
 
