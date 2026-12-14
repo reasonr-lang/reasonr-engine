@@ -46,6 +46,9 @@ type Options struct {
 	Mount map[string]http.Handler
 	// MCP is the model's MCP server at POST /mcp (RFC §31.3.2).
 	MCP bool
+	// Assistant is the apps' assistant at POST /assistant (compiler plan
+	// 0045, T4); nil — none.
+	Assistant *Assistant
 	// Files keeps uploaded files (compiler plan 0028): POST /api/files and
 	// GET /api/files/{id}; nil — no file routes.
 	Files kind.FileStore
@@ -149,6 +152,9 @@ func (s *Server) apiHandler() http.Handler {
 // Handler returns the handler of every route.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if s.opts.Assistant != nil {
+		mux.HandleFunc("POST /assistant", s.route("assistant", s.assistant))
+	}
 	if s.opts.MCP {
 		mux.HandleFunc("POST /mcp", s.route("mcp", s.mcp))
 		mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.protectedResource)

@@ -42,6 +42,9 @@ type Options struct {
 	Receipts bool
 	// Test is the engine's test mode: "sign in as".
 	Test bool
+	// Assistant: the apps' assistant is at POST /assistant (compiler plan
+	// 0045, T4): the runtime shows its chat.
+	Assistant bool
 	// Demo holds the tenants with demo: true (RFC §27.5): the test sign-in
 	// and the sign-in portal work in them on a production server.
 	Demo map[string]bool
@@ -153,7 +156,10 @@ func (s *Server) login(w http.ResponseWriter, _ *http.Request) {
 		Session bool     `json:"session,omitempty"`
 		Portal  bool     `json:"portal,omitempty"`
 		Demo    []string `json:"demo,omitempty"` // the demo tenants: the test sign-in works there
-	}{Test: s.opts.Test, OIDC: s.opts.OIDC, Session: s.opts.Session, Portal: s.opts.Test || len(s.opts.Demo) > 0 || s.impersonator != nil}
+		// Assistant: the chat with the apps' assistant (POST /assistant).
+		Assistant bool `json:"assistant,omitempty"`
+	}{Test: s.opts.Test, OIDC: s.opts.OIDC, Session: s.opts.Session, Portal: s.opts.Test || len(s.opts.Demo) > 0 || s.impersonator != nil,
+		Assistant: s.opts.Assistant}
 	for t := range s.opts.Demo {
 		body.Demo = append(body.Demo, t)
 	}

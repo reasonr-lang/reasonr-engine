@@ -122,7 +122,7 @@ func (p *logPublisher) Publish(_ context.Context, msgs []port.Message) error {
 }
 
 func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
-	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live"); err != nil {
+	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant"); err != nil {
 		return nil, err
 	}
 	addr, err := n.String("listen", ":8080")
@@ -177,6 +177,13 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 	if opts.MCP, err = n.Bool("mcp", d.Test); err != nil {
 		return nil, err
 	}
+	// The apps' assistant (compiler plan 0045, T4): assistant: { model,
+	// url, keyEnv, instructions, instructionsURL, lang, monthlyTokens }.
+	if as := n.Get("assistant"); as != nil {
+		if opts.Assistant, err = assistant(as, d); err != nil {
+			return nil, err
+		}
+	}
 	if l := n.Get("log"); l != nil {
 		if err := l.Only("requests"); err != nil {
 			return nil, err
@@ -205,6 +212,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 		if err != nil {
 			return nil, err
 		}
+		ui.Assistant = opts.Assistant != nil // the runtime shows the assistant's chat
 		var once sync.Once
 		var app *appapi.Server
 		handler := func(x kind.Executor, deps ports.EdgeDeps) http.Handler {
@@ -642,4 +650,51 @@ func codecOf(n *config.Node) (port.Codec, error) {
 		return nil, fmt.Errorf("line %d: %w", n.Line, err)
 	}
 	return c, nil
+}
+
+// assistant reads ingress.assistant: the language model (none: the
+// assistant finds the instructions only), its API's address and the
+// environment variable of its key, the instructions' directory with the
+// address its links take, their language, the month's limit of tokens.
+func assistant(n *config.Node, d registry.Deps) (*httpapi.Assistant, error) {
+	if err := n.Only("model", "url", "keyEnv", "instructions", "instructionsURL", "lang", "monthlyTokens"); err != nil {
+		return nil, err
+	}
+	as := &httpapi.Assistant{Audit: d.Logger}
+	var err error
+	if as.Model, err = n.String("model", ""); err != nil {
+		return nil, err
+	}
+	if as.URL, err = n.String("url", ""); err != nil {
+		return nil, err
+	}
+	env, err := n.String("keyEnv", "ANTHROPIC_API_KEY")
+	if err != nil {
+		return nil, err
+	}
+	as.Key = os.Getenv(env)
+	if as.Model != "" && as.Key == "" {
+		return nil, fmt.Errorf("line %d: assistant: the model %s needs its key in %s", n.Line, as.Model, env)
+	}
+	if as.MonthlyTokens, err = n.Int("monthlyTokens", 0); err != nil {
+		return nil, err
+	}
+	dir, err := n.String("instructions", "")
+	if err != nil {
+		return nil, err
+	}
+	if dir != "" {
+		base, err := n.String("instructionsURL", "")
+		if err != nil {
+			return nil, err
+		}
+		lang, err := n.String("lang", "en")
+		if err != nil {
+			return nil, err
+		}
+		if as.Instructions, err = httpapi.LoadInstructions(dir, base, lang); err != nil {
+			return nil, fmt.Errorf("line %d: assistant.instructions: %w", n.Line, err)
+		}
+	}
+	return as, nil
 }
