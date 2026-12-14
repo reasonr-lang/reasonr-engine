@@ -113,12 +113,18 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return perfCommand(ctx, args, stdout, stderr)
 	case "test-worker":
 		return workerCommand(args, stdout, stderr)
+	case "export":
+		return exportCommand(ctx, args, stdout, stderr)
+	case "import":
+		return importCommand(ctx, args, stdout, stderr)
+	case "verify":
+		return verifyCommand(ctx, args, stdout, stderr)
 	}
 	if run := registry.Commands()[cmd]; run != nil {
 		return run(ctx, args, stdout, stderr)
 	}
 	names := append([]string{"serve", "dev", "migrate", "test", "check", "openapi", "topics",
-		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker"}, commandNames()...)
+		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify"}, commandNames()...)
 	fmt.Fprintf(stderr, "reasonrd: unknown command %q (%s)\n", cmd, strings.Join(names, ", "))
 	return 2
 }
