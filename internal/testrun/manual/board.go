@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -85,7 +86,11 @@ type state struct {
 	// Exam: the lessons without their hints, each against the clock
 	// (--exam); Limit is a lesson's time in seconds, Since when the
 	// current one started (Unix seconds).
-	Exam  bool   `json:"exam,omitempty"`
+	Exam bool `json:"exam,omitempty"`
+	// Phone opens the lessons in the app for phones (--phone): the
+	// emulator reaches the machine's checklist and engine at localhost
+	// (adb reverse of both ports).
+	Phone string `json:"phone,omitempty"`
 	Limit int    `json:"limit,omitempty"`
 	Since int64  `json:"since,omitempty"`
 	Model string `json:"model"`
@@ -296,6 +301,15 @@ func (b *board) hint(name string, line int) string {
 		return ""
 	}
 	return b.hints[name][line]
+}
+
+// phoneLink is the deep link that opens the lessons on the phone.
+func (b *board) phoneLink(scheme, checklist, engine string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	q := url.Values{"board": {checklist}, "engine": {engine}}
+	b.st.Phone = scheme + "://test/lesson?" + q.Encode()
+	b.changed()
 }
 
 // clock starts the current lesson's time (--exam).

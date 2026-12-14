@@ -55,6 +55,10 @@ type Engine struct {
 	exam     bool
 	examTime time.Duration
 	examMark int
+	// phone: the deep link scheme of the apps for phones: the checklist
+	// gives the lesson's link for the phone (compiler plan 0045, T5).
+	phone     string
+	listening string // the checklist's address
 	// training: the product's Training module the lessons are reported to.
 	trainingURL, trainingAuth, trainee, traineeName, team string
 	training                                              *training
@@ -89,6 +93,7 @@ func (e *Engine) Flags(fl *flag.FlagSet) {
 	fl.BoolVar(&e.lessons, "lessons", false, "--driver manual: the lessons only (tests marked @lesson), by their courses, each step with its hint: a trainee takes them in the apps (compiler plan 0045)")
 	fl.BoolVar(&e.exam, "exam", false, "--driver manual --lessons: the courses' exam: the lessons without their hints, each in --exam-time, recorded as exam attempts; with --training the courses' questions (reasonr training questions) are published to the exam")
 	fl.DurationVar(&e.examTime, "exam-time", 15*time.Minute, "--exam: a lesson's time")
+	fl.StringVar(&e.phone, "phone", "", "--driver manual --lessons: the deep link scheme of the app for phones (scheme of its app.json): the checklist gives the link that opens the lessons in it, the panel over the app")
 	fl.IntVar(&e.examMark, "exam-mark", 80, "--exam --training: the share of right answers that passes the questions, in percent")
 }
 
@@ -121,6 +126,9 @@ func (e *Engine) Model(ctx context.Context, m *reasonr.Model, model, url string,
 		e.training.mark = e.examMark
 	}
 	e.board.setModel(model, url)
+	if e.phone != "" {
+		e.board.phoneLink(e.phone, "http://localhost:"+portOf(e.listening), "http://localhost:"+portOf(url))
+	}
 	open := func(ctx context.Context) (journal, error) {
 		h, err := api(ctx)
 		if err != nil {
@@ -159,6 +167,7 @@ func (e *Engine) start() error {
 	e.board.exam = e.exam
 	e.board.st.Exam = e.exam
 	e.board.st.Limit = int(e.examTime.Seconds())
+	e.listening = ln.Addr().String()
 	e.srv = &http.Server{Handler: e.board.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = e.srv.Serve(ln) }()
 	fmt.Fprintf(e.out, "the checklist: http://%s/_manual/\n", ln.Addr())
@@ -695,4 +704,10 @@ func contextOf(file string) string {
 		}
 	}
 	return ""
+}
+
+// portOf is an address's port.
+func portOf(addr string) string {
+	addr = strings.TrimRight(addr, "/")
+	return addr[strings.LastIndex(addr, ":")+1:]
 }

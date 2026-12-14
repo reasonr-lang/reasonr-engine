@@ -67,6 +67,7 @@
     <input id="filter" type="search" placeholder="Filter the tests" aria-label="Filter the tests">
     <div class="count" id="count"></div>
     <div class="count" id="clock" aria-live="polite"></div>
+    <div class="count" id="phone"></div>
     <ul id="tests"></ul>
   </nav>
   <section id="test" aria-live="polite"><p class="empty">Waiting for the run…</p></section>
@@ -193,6 +194,9 @@ function render() {
   const st = state;
   document.getElementById("model").textContent = st.model ? "model " + st.model + " · " + st.url : "";
   const heading = st.exam ? "Exam" : st.lessons ? "Lessons" : "Manual tests";
+  const phone = document.getElementById("phone");
+  if (phone) phone.replaceChildren(...(st.phone ? ["On the phone: ", el("a", { href: st.phone }, "open the lessons in the app"),
+    el("div", { class: "muted" }, "the emulator reaches this machine by adb reverse tcp:<port> of the checklist and the engine")] : []));
   document.querySelector("h1").textContent = heading;
   document.title = heading;
   clockTick();
