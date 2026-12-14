@@ -34,9 +34,10 @@ type TestRuns struct {
 	// Uncovered gives the places no step went through, for the report;
 	// nil — coverage is not counted.
 	Uncovered func() []string
-	// Pick, when set, lets a person choose the tests and their order (the
-	// manual driver): it gets the model's tests and gives the index of the
-	// next one to run, -1 — the run of the model is over. A test may be
+	// Pick, when set, chooses the tests and their order: a person (the
+	// manual driver), or the driver itself (the web driver recording the
+	// lessons' instructions); it gets the model's tests and gives the
+	// index of the next one to run, -1 — the run of the model is over. A test may be
 	// picked again; its last run counts. Tests never picked are not run.
 	Pick func(ctx context.Context, tests []TestEntry) (int, error)
 }

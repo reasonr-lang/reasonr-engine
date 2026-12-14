@@ -452,7 +452,7 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 				fmt.Fprintf(stderr, "reasonr: %s: %v\n", dir, err)
 				return nil, nil, true
 			}
-			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs})
+			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs, Pick: runs.Pick})
 			finish = append(finish, func(rep *Report) {
 				if runs.Uncovered != nil {
 					rep.Uncovered = append([]string{}, runs.Uncovered()...)
