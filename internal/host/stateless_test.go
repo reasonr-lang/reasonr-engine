@@ -3,6 +3,8 @@ package host_test
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -140,10 +142,29 @@ func TestKindRoles(t *testing.T) {
 	if err := e.Run(context.Background(), []string{"nope"}); err == nil {
 		t.Fatal("an unknown role is accepted")
 	}
+	// Without the api role the process serves only its health, at the
+	// HTTP ingress's address, for an orchestrator's probes.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.HealthAddr = l.Addr().String()
+	l.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- e.Run(ctx, []string{"timers", "dispatch"}) }()
-	time.Sleep(10 * time.Millisecond)
+	var ready *http.Response
+	for i := 0; i < 100 && ready == nil; i++ {
+		time.Sleep(10 * time.Millisecond)
+		ready, _ = http.Get("http://" + e.HealthAddr + "/readyz")
+	}
+	if ready == nil || ready.StatusCode != 200 {
+		t.Fatalf("no /readyz without the api role: %v", ready)
+	}
+	ready.Body.Close()
+	if api, err := http.Get("http://" + e.HealthAddr + "/api/Box/Get"); err != nil || api.StatusCode != 404 {
+		t.Fatalf("requests served without the api role: %v %v", api, err)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("roles timers and dispatch: %v", err)
