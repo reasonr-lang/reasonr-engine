@@ -417,6 +417,30 @@ type Schemas interface {
 	EnsureSchema(ctx context.Context, l *Layout, tenants []Tenant, rewrite Rewriter) error
 }
 
+// SchemaPlanner is a store that tells what EnsureSchema would do without
+// doing it (reasonrd migrate --plan, compiler plan 0042 §6): its statements,
+// each with the time it took in a transaction then rolled back, and the
+// rows rewritten after it.
+type SchemaPlanner interface {
+	PlanSchema(ctx context.Context, l *Layout, tenants []Tenant, rewrite Rewriter) (*SchemaPlan, error)
+}
+
+// SchemaPlan is a schema change as planned.
+type SchemaPlan struct {
+	Steps []SchemaStep
+	// Rewrite is a table's rows rewritten after the change (a changed
+	// personal marking, a key column between blind and plain).
+	Rewrite map[string]int64
+}
+
+// SchemaStep is a statement of a schema change: the times it ran in a row
+// (a row's rewrite repeats one) and their time.
+type SchemaStep struct {
+	Statement string
+	Times     int
+	Took      time.Duration
+}
+
 // EventHistory reads the event log of one entity newest first (compiler
 // plan 0028: history(id, pageReq)).
 type EventHistory interface {

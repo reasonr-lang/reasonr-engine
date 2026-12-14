@@ -583,6 +583,30 @@ func (s *Store) EnsureSchema(ctx context.Context, name string, sc *reasonr.Schem
 	return ss.EnsureSchema(ctx, l, tenants, s.schemaRewriter())
 }
 
+// PlanSchema is what EnsureSchema would do to the store (reasonrd migrate
+// --plan): nil when the store plans nothing (it needs no schema, or cannot
+// tell).
+func (s *Store) PlanSchema(ctx context.Context, name string, sc *reasonr.Schema, tenants []port.Tenant) (*port.SchemaPlan, error) {
+	sp, ok := s.db.(port.SchemaPlanner)
+	if !ok {
+		return nil, nil
+	}
+	m, err := s.modelOf(sc)
+	if err != nil {
+		return nil, err
+	}
+	l, err := m.layout(name)
+	if err != nil {
+		return nil, err
+	}
+	prev, err := s.LastSchema(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	l.Rewrite, l.Replace = rewriteTables(m, prev)
+	return sp.PlanSchema(ctx, l, tenants, s.schemaRewriter())
+}
+
 // rewriteTables are the tables whose rows a schema change rewrites (a
 // changed personal marking, a renamed personal field; without a previous
 // schema — the tables with personal fields: data written before

@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
@@ -87,7 +88,7 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 	case "dev":
 		return dev(ctx, args, stderr, ready)
 	case "migrate":
-		return migrate(ctx, args, stderr)
+		return migrate(ctx, args, stdout, stderr)
 	case "topics":
 		return topics(args, stdout, stderr)
 	case "sensitive":
@@ -146,6 +147,10 @@ type common struct {
 	// snap is the snapshot of the model files the engine was built from
 	// (reasonrd dev).
 	snap string
+	// plan prints what the schemas' change would do instead of doing it
+	// (reasonrd migrate --plan).
+	plan   bool
+	stdout io.Writer
 }
 
 func newCommon(name string, stderr io.Writer) *common {
@@ -241,9 +246,85 @@ func (c *common) build(ctx context.Context, stderr io.Writer, test bool) int {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
 	}
-	if code := c.ensureSchemas(ctx, stderr); code != 0 {
+	ensure := c.ensureSchemas
+	if c.plan {
+		ensure = c.planSchemas
+	}
+	if code := ensure(ctx, stderr); code != 0 {
 		_ = c.engine.Close()
 		return code
+	}
+	return 0
+}
+
+// planSchemas prints, for each store that needs a schema and each model,
+// what bringing it to the model would do (reasonrd migrate --plan, compiler
+// plan 0042 §6): the statements with their time in a transaction rolled
+// back, the rows rewritten after; an incompatible model is reported as the
+// migration would refuse it.
+func (c *common) planSchemas(ctx context.Context, stderr io.Writer) int {
+	names := make([]string, 0, len(c.engine.Stores))
+	for name := range c.engine.Stores {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := c.stdout
+	for _, name := range names {
+		ss, ok := c.engine.Stores[name].(ports.SchemaStore)
+		if !ok {
+			continue
+		}
+		for _, mi := range c.models {
+			fmt.Fprintf(out, "store %s, model %s:\n", name, mi.name)
+			prev, err := ss.LastSchema(ctx, mi.name)
+			if err != nil {
+				fmt.Fprintf(stderr, "reasonrd: schema %s: %v\n", mi.name, err)
+				return 1
+			}
+			if prev != nil {
+				if errs := mi.model.Compatible(prev); errs != nil {
+					out.Write(errs.Text)
+					fmt.Fprintf(out, "  incompatible with the stored data: a manual migration is needed (RFC §32)\n")
+					continue
+				}
+			}
+			sp, ok := ss.(ports.SchemaPlanner)
+			if !ok {
+				fmt.Fprintln(out, "  the store cannot plan its change")
+				continue
+			}
+			plan, err := sp.PlanSchema(ctx, mi.name, mi.model.Schema(), mi.tenants)
+			if err != nil {
+				fmt.Fprintf(stderr, "reasonrd: plan %s: %v\n", mi.name, err)
+				return 1
+			}
+			if plan == nil {
+				fmt.Fprintln(out, "  the store cannot plan its change")
+				continue
+			}
+			var total time.Duration
+			for _, st := range plan.Steps {
+				total += st.Took
+				times := ""
+				if st.Times > 1 {
+					times = fmt.Sprintf(" ×%d", st.Times)
+				}
+				fmt.Fprintf(out, "  %s%s (%s)\n", st.Statement, times, st.Took.Round(time.Millisecond))
+			}
+			tables := make([]string, 0, len(plan.Rewrite))
+			for t := range plan.Rewrite {
+				tables = append(tables, t)
+			}
+			sort.Strings(tables)
+			for _, t := range tables {
+				fmt.Fprintf(out, "  then %s: %d rows rewritten\n", t, plan.Rewrite[t])
+			}
+			if len(plan.Steps) == 0 && len(tables) == 0 {
+				fmt.Fprintln(out, "  nothing to change")
+			} else {
+				fmt.Fprintf(out, "  %d statements, %s in a transaction rolled back\n", len(plan.Steps), total.Round(time.Millisecond))
+			}
+		}
 	}
 	return 0
 }
@@ -362,9 +443,12 @@ func hasFlag(args []string, name string) bool {
 
 // migrate brings the store schema up to the models and, with --run, runs
 // the manual migration for the tenants whose model has it.
-func migrate(ctx context.Context, args []string, stderr io.Writer) int {
+func migrate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommon("migrate", stderr)
 	name := c.fs.String("run", "", "a manual migration of the model")
+	plan := c.fs.Bool("plan", false, "print what bringing the stores to the models would do, without doing it: the statements and their time in a transaction rolled back, the rows rewritten (run it on a copy, a drill's restore)")
+	c.plan = hasFlag(args, "plan")
+	c.stdout = stdout
 	tenant := c.fs.String("tenant", "", "a data tenant; by default — all with this migration")
 	// An engine that runs elsewhere (another process): migrate works through
 	// it as a tool process, a manual migration goes through the kind; when the
@@ -379,6 +463,9 @@ func migrate(ctx context.Context, args []string, stderr io.Writer) int {
 		return code
 	}
 	defer c.engine.Close()
+	if *plan {
+		return 0
+	}
 	if err := c.engine.EnsureTopics(ctx, true); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
