@@ -674,7 +674,11 @@ func assistant(n *config.Node, d registry.Deps) (*httpapi.Assistant, error) {
 	}
 	as.Key = os.Getenv(env)
 	if as.Model != "" && as.Key == "" {
-		return nil, fmt.Errorf("line %d: assistant: the model %s needs its key in %s", n.Line, as.Model, env)
+		// No key, no model: the assistant still finds the instructions.
+		if d.Logger != nil {
+			d.Logger.Warn("assistant: no key in "+env+": it answers without the language model", "model", as.Model)
+		}
+		as.Model = ""
 	}
 	if as.MonthlyTokens, err = n.Int("monthlyTokens", 0); err != nil {
 		return nil, err
