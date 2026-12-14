@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tycheg/reasonr-engine/internal/testrun"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
@@ -80,10 +81,16 @@ type state struct {
 	Version int    `json:"version"`
 	Mode    string `json:"mode"`
 	// Lessons: a trainee's run, the lessons only (--lessons).
-	Lessons bool   `json:"lessons,omitempty"`
-	Model   string `json:"model"`
-	URL     string `json:"url"`
-	Tests   []test `json:"tests"`
+	Lessons bool `json:"lessons,omitempty"`
+	// Exam: the lessons without their hints, each against the clock
+	// (--exam); Limit is a lesson's time in seconds, Since when the
+	// current one started (Unix seconds).
+	Exam  bool   `json:"exam,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+	Since int64  `json:"since,omitempty"`
+	Model string `json:"model"`
+	URL   string `json:"url"`
+	Tests []test `json:"tests"`
 	// The current test: its steps, the failures of its preview and of its
 	// run, the phase (pick — the tester chooses a test; start, running,
 	// verdict, done).
@@ -101,6 +108,7 @@ type board struct {
 	st state
 
 	lessons bool                      // --lessons: the lessons only
+	exam    bool                      // --exam: no hints, against the clock
 	hints   map[string]map[int]string // the lessons' hints by test and line
 
 	picks   chan string // the test the tester chose; "" — the run is over
@@ -280,11 +288,22 @@ func (b *board) lesson(name string) (string, string) {
 	return "", ""
 }
 
-// hint is the lesson's text at a line of the test.
+// hint is the lesson's text at a line of the test; an exam has none.
 func (b *board) hint(name string, line int) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.exam {
+		return ""
+	}
 	return b.hints[name][line]
+}
+
+// clock starts the current lesson's time (--exam).
+func (b *board) clock(at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.st.Since = at.Unix()
+	b.changed()
 }
 
 func (b *board) reach(k int, v *step) *step {
