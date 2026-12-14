@@ -351,10 +351,14 @@ func (as *Assistant) withModel(s *Server, r *http.Request, sc *reasonr.Schema, c
 	return chatReply{Reply: strings.Join(said, "\n\n")}, nil
 }
 
-// title is how a command reads for the user to confirm.
+// title is how a command reads for the user to confirm: its doc's first
+// sentence, its title, or its name.
 func title(mi *reasonr.MethodInfo) string {
-	if mi.Doc != "" {
-		return strings.TrimSpace(strings.SplitN(mi.Doc, "\n\n", 2)[0])
+	if d := strings.Join(strings.Fields(mi.Doc), " "); d != "" {
+		if i := strings.IndexAny(d, ".;"); i > 0 {
+			d = d[:i]
+		}
+		return d
 	}
 	if mi.Title != "" {
 		return mi.Title
