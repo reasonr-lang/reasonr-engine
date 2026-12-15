@@ -115,6 +115,17 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 	case "test-worker":
 		return workerCommand(args, stdout, stderr)
 	case "export":
+		// An engine kind's own export (a plugin's, --from one engine --to
+		// another) moves the data between engines; without --from it is
+		// the tenant's logical backup.
+		if run := registry.Commands()["export"]; run != nil {
+			if moves(args) {
+				return run(ctx, args, stdout, stderr)
+			}
+			if len(args) == 0 {
+				fmt.Fprintln(stderr, "reasonrd export --from <engine.yaml> --to <engine.yaml> --model <dir>: the data moved between engines (the engine kind's)")
+			}
+		}
 		return exportCommand(ctx, args, stdout, stderr)
 	case "import":
 		return importCommand(ctx, args, stdout, stderr)
@@ -128,6 +139,16 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify"}, commandNames()...)
 	fmt.Fprintf(stderr, "reasonrd: unknown command %q (%s)\n", cmd, strings.Join(names, ", "))
 	return 2
+}
+
+// moves tells an export between engines (--from) from a backup.
+func moves(args []string) bool {
+	for _, a := range args {
+		if a == "-from" || a == "--from" || strings.HasPrefix(a, "-from=") || strings.HasPrefix(a, "--from=") {
+			return true
+		}
+	}
+	return false
 }
 
 // common holds the shared flags and the built engine.
