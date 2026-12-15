@@ -160,6 +160,13 @@ type FileStore interface {
 	Sweep(ctx context.Context, before time.Time) (int, error)
 }
 
+// FileRestorer is a file store that takes a file with its value as it is:
+// reasonrd import brings back the files of an export with their
+// identifiers (RFC §32). A restored file is taken: the sweep keeps it.
+type FileRestorer interface {
+	Restore(ctx context.Context, tenant port.Tenant, f reasonr.File, data []byte) error
+}
+
 // FileOwner is who uploads a file: the caller's subject and roles, as the
 // file check of a command compares them.
 func FileOwner(a *reasonr.Arena, c reasonr.Caller) string {

@@ -341,6 +341,59 @@ func runHistory(t *testing.T, s any) {
 	if err != nil || len(got) != 0 {
 		t.Fatalf("another entity: %v %v", got, err)
 	}
+	runArchive(t, s, h)
+}
+
+// runArchive checks port.HistoryArchive (if the store has it): the
+// archived events come after the entity's own ones, newest first, by
+// tenant, with a cursor inside the archive.
+func runArchive(t *testing.T, s any, h port.EventHistory) {
+	ar, ok := s.(port.HistoryArchive)
+	if !ok {
+		return
+	}
+	old := func(tenant port.Tenant, seq int, name string) port.EventRecord {
+		return port.EventRecord{Tenant: tenant, Seq: seq, Type: Orders.Type, ID: []byte(`"o1"`), Name: name,
+			Args: state(name, seq), At: Start.Add(-time.Duration(10-seq) * time.Hour)}
+	}
+	must(t, ar.ArchiveEvents(ctx(t), []port.EventRecord{old(T1, 1, "drafted"), old(T1, 2, "priced"), old(T2, 1, "drafted")}))
+	must(t, ar.ArchiveEvents(ctx(t), []port.EventRecord{old(T1, 2, "priced")})) // a repeated number is skipped
+	names := func(tenant port.Tenant, before port.HistoryCursor, limit int) ([]string, []port.EventRecord) {
+		t.Helper()
+		got, err := h.History(ctx(t), tenant, Orders.Type, []byte(`"o1"`), before, limit)
+		if err != nil {
+			t.Fatalf("History: %v", err)
+		}
+		var out []string
+		for _, e := range got {
+			out = append(out, e.Name)
+		}
+		return out, got
+	}
+	got, recs := names(T1, port.HistoryCursor{}, 10)
+	if !slices.Equal(got, []string{"shipped", "paid", "placed", "priced", "drafted"}) {
+		t.Fatalf("the history with the archive: %v", got)
+	}
+	if last := recs[3]; last.Position != 0 || last.Seq != 2 || !sameJSON(last.Args, state("priced", 2)) || !last.At.Equal(Start.Add(-8*time.Hour)) {
+		t.Fatalf("an archived event: %+v", last)
+	}
+	if got, _ := names(T1, port.HistoryCursor{Position: 1, Seq: 0}, 10); !slices.Equal(got, []string{"priced", "drafted"}) {
+		t.Fatalf("before the first unit: %v", got)
+	}
+	if got, _ := names(T1, port.HistoryCursor{Position: 0, Seq: 2}, 10); !slices.Equal(got, []string{"drafted"}) {
+		t.Fatalf("a cursor in the archive: %v", got)
+	}
+	if got, _ := names(T2, port.HistoryCursor{}, 10); !slices.Equal(got, []string{"placed", "drafted"}) {
+		t.Fatalf("the history of T2: %v", got)
+	}
+	var seqs []int
+	must(t, ar.ArchivedEvents(ctx(t), T1, func(e port.EventRecord) error {
+		seqs = append(seqs, e.Seq)
+		return nil
+	}))
+	if !slices.Equal(seqs, []int{1, 2}) {
+		t.Fatalf("ArchivedEvents of T1: %v", seqs)
+	}
 }
 
 // RunTransfer checks port.Transfer: the timers and counters of a tenant

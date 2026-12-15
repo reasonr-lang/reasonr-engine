@@ -1,0 +1,23 @@
+# Logical backups (RFC §32): an export carries the files the entities
+# refer to and the history; reasonrd import brings them back.
+role clerk
+
+aggregate Case
+  id string
+  title string
+  @sensitive contact string?
+  scan file?
+  photos list<file>
+
+  command(clerk) Open(caseTitle string, @sensitive(id) who string?)
+    opened(caseTitle: caseTitle, who: who)
+
+  command(clerk) Rename(caseTitle string)
+    renamed(caseTitle: caseTitle)
+
+  event opened(caseTitle string, @sensitive(id) who string?)
+    title = caseTitle
+    contact = who
+
+  event renamed(caseTitle string)
+    title = caseTitle

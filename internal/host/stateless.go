@@ -60,6 +60,10 @@ type Engine struct {
 	// Files keeps uploaded files; the api role sweeps the uploads no
 	// command took (compiler plan 0028).
 	Files kind.FileStore
+	// History is the store entity histories are read from: the event store
+	// (events:), else the main store; reasonrd import archives the
+	// imported history there (kind.HistoryImporter).
+	History any
 	// MetricsAddr is a separate /metrics address; "" — on the HTTP transport.
 	MetricsAddr string
 	// HealthAddr is the HTTP ingress's address: a process without the api
@@ -405,6 +409,9 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	}
 	if h, ok := stores[cfg.Events].(kind.History); ok && cfg.Events != "" {
 		kc.Events = eventLog{store: h, coord: e.coordinator()}
+		e.History = h
+	} else {
+		e.History = e.Store
 	}
 	if e.Notifier != nil {
 		kc.Notify = e.Notifier.Notify

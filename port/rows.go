@@ -477,7 +477,8 @@ type EventHistory interface {
 }
 
 // HistoryCursor is a place in an entity's history; the zero cursor is the
-// newest end.
+// newest end. A cursor at position 0 is a place in the archived history
+// (HistoryArchive), its numbers start at 1.
 type HistoryCursor struct {
 	Position Position
 	Seq      int
@@ -485,5 +486,19 @@ type HistoryCursor struct {
 
 // Before reports whether an event at (pos, seq) is older than the cursor.
 func (c HistoryCursor) Before(pos Position, seq int) bool {
-	return c.Position == 0 || pos < c.Position || pos == c.Position && seq < c.Seq
+	return c == HistoryCursor{} || pos < c.Position || pos == c.Position && seq < c.Seq
+}
+
+// HistoryArchive keeps the history a logical import brought (RFC §32): the
+// events of a tenant before its first unit of work. An archived event has
+// no position (0) and its own number (Seq, from 1, in the order of time);
+// EventHistory reads the archive after the tenant's own events, the bus and
+// the reactions never see it. Personal arguments are not archived (null).
+type HistoryArchive interface {
+	// ArchiveEvents adds events to a tenant's archive; a repeated number is
+	// skipped.
+	ArchiveEvents(ctx context.Context, events []EventRecord) error
+	// ArchivedEvents passes a tenant's archive to fn in the order of the
+	// numbers.
+	ArchivedEvents(ctx context.Context, tenant Tenant, fn func(EventRecord) error) error
 }

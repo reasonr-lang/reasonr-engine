@@ -132,6 +132,21 @@ func (s *S3) Put(ctx context.Context, tenant port.Tenant, name, media, owner str
 	return f, s.putMeta(ctx, key, dirMeta{File: f, Owner: owner, At: time.Now().UTC()})
 }
 
+// Restore stores a file with its value, taken (kind.FileRestorer).
+func (s *S3) Restore(ctx context.Context, tenant port.Tenant, f reasonr.File, data []byte) error {
+	key, err := s.key(tenant, f.ID)
+	if err != nil {
+		return fmt.Errorf("files: the identifier %q of a restored file: %w", f.ID, err)
+	}
+	h := http.Header{"Content-Type": {cmpOr(f.Media, "application/octet-stream")}}
+	resp, err := s.do(ctx, http.MethodPut, key, nil, data, h, http.StatusOK)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return s.putMeta(ctx, key, dirMeta{File: f, At: time.Now().UTC(), Attached: true})
+}
+
 func (s *S3) putMeta(ctx context.Context, key string, m dirMeta) error {
 	meta, _ := json.Marshal(m)
 	resp, err := s.do(ctx, http.MethodPut, key+".json", nil, meta, http.Header{"Content-Type": {"application/json"}}, http.StatusOK)
