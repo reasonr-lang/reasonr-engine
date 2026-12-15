@@ -614,11 +614,18 @@ func invalidBody(path, rule string) []byte {
 	return body
 }
 
-// fail answers 500 and logs the reason.
+// fail answers 500 and logs the reason; a store unavailable for now 503,
+// which the apps repeat.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, port.ErrNotReady) {
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"notReady"}]}`))
+		return
+	}
+	if port.Unavailable(err) {
+		s.log.Warn("appapi: the store is unavailable for now", "path", r.URL.Path, "error", err)
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"unavailable"}]}`))
 		return
 	}
 	s.log.Error("appapi", "path", r.URL.Path, "error", err)

@@ -338,6 +338,12 @@ func statusText(code int) string {
 // fail answers 500 and logs the fault with an incident id: the details
 // (the place in the model, the stack) go only to the log.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, c *call, err error) {
+	if port.Unavailable(err) { // a switchover, a restart: the apps repeat it
+		s.log.Warn("the store is unavailable for now", "method", r.Method, "path", r.URL.Path, "tenant", string(c.tenant), "error", err)
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"failed","error":"unavailable"}`))
+		return
+	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	c.incident = hex.EncodeToString(b[:])

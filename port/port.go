@@ -56,4 +56,34 @@ var (
 	// ErrPermanent: the recipient rejected the effect (for example, HTTP
 	// 4xx); a retry will not help, the effect goes to dead letters.
 	ErrPermanent = errors.New("the recipient rejected the effect")
+	// ErrUnavailable: the store cannot be reached for now — its primary
+	// switching over, restarting, being updated; the same request a moment
+	// later may pass. The HTTP transports answer it 503 with Retry-After,
+	// which the apps repeat (a command with its idempotency key, so a
+	// commit whose answer was lost is not made twice). An adapter wraps it
+	// or recognises its driver's errors by RegisterUnavailable.
+	ErrUnavailable = errors.New("the store is unavailable for now")
 )
+
+var unavailable []func(error) bool
+
+// RegisterUnavailable adds a recognition of a driver's errors that mean
+// ErrUnavailable: an adapter's, in its init.
+func RegisterUnavailable(f func(error) bool) { unavailable = append(unavailable, f) }
+
+// Unavailable reports whether err means the store is unavailable for now:
+// ErrUnavailable, or an error an adapter recognises so.
+func Unavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return true
+	}
+	for _, f := range unavailable {
+		if f(err) {
+			return true
+		}
+	}
+	return false
+}

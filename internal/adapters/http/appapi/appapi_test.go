@@ -32,10 +32,15 @@ func (c catalog) UI(sc *reasonr.Schema) *reasonr.Model { return c[sc] }
 type counting struct {
 	kind.Executor
 	queries atomic.Int32
+	// fail is the queries' error, nil — none.
+	fail error
 }
 
 func (c *counting) Query(ctx context.Context, r *kind.QueryRequest) (*reasonr.QueryOutcome, error) {
 	c.queries.Add(1)
+	if c.fail != nil {
+		return nil, c.fail
+	}
 	return c.Executor.Query(ctx, r)
 }
 
