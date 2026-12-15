@@ -182,6 +182,9 @@ type req struct {
 
 // withApp authenticates the caller, finds the model and the app and checks
 // that the caller is admitted to it.
+// ModelHeader names the model every app API answer comes from.
+const ModelHeader = "Reasonr-Model"
+
 func (s *Server) withApp(h func(w http.ResponseWriter, r *http.Request, q *req)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		a := reasonr.GetArena()
@@ -215,6 +218,9 @@ func (s *Server) withApp(h func(w http.ResponseWriter, r *http.Request, q *req))
 			return
 		}
 		q.app = q.model.UI().App(r.PathValue("app"))
+		// The model the answer comes from: an app that sees it change (a
+		// rollout, compiler plan 0046) takes the new one at its next screen.
+		w.Header().Set(ModelHeader, q.model.SourceHash())
 		if actAs := r.Header.Get(ports.ActAsHeader); actAs != "" && !s.actAs(w, r, q, actAs) {
 			return
 		}

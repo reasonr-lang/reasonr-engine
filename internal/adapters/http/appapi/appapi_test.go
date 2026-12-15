@@ -80,6 +80,7 @@ func newEnvWith(t *testing.T, opts appapi.Options) *env {
 }
 
 type response struct {
+	model  string // the Reasonr-Model header
 	status int
 	body   map[string]any
 	raw    string
@@ -106,7 +107,7 @@ func (e *env) doAs(method, path, who, actAs, body string) response {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
-	r := response{status: resp.StatusCode, raw: string(raw)}
+	r := response{status: resp.StatusCode, raw: string(raw), model: resp.Header.Get(appapi.ModelHeader)}
 	_ = json.Unmarshal(raw, &r.body)
 	return r
 }
