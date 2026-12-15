@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
@@ -564,7 +566,7 @@ func (l *loader) value(a reasonr.UIArg, r *row) (reasonr.Value, bool) {
 		v, ok := l.params[a.Field]
 		return v, ok
 	case reasonr.UIFromMe:
-		return l.q.caller.Subject, l.q.caller.Subject.Kind != reasonr.KindNone
+		return l.me(a.Type)
 	case reasonr.UIFromData:
 		if d, ok := l.data[a.Node]; ok {
 			return l.recordField(d, a.Field)
@@ -579,6 +581,40 @@ func (l *loader) value(a reasonr.UIArg, r *row) (reasonr.Value, bool) {
 		}
 	}
 	return reasonr.None, false
+}
+
+// me is the caller's identifier as the actor the layout reads it as: in
+// an app one user enters as several actors (Crm.Staff, Surveys.Staff are
+// both Auth.User), me on a Surveys screen is Surveys.Staff with the same
+// identifier.
+func (l *loader) me(want string) (reasonr.Value, bool) {
+	me := l.q.caller.Subject
+	if me.Kind == reasonr.KindNone {
+		return reasonr.None, false
+	}
+	ti := l.q.sc.Lookup(strings.TrimSuffix(strings.TrimSuffix(want, "?"), ".Id"))
+	if ti == nil || ti.Ref == me.Type {
+		return me, true
+	}
+	if ti.ActsAs(l.q.caller.Actor) || oneUser(l.q.sc, ti, l.q.caller.Actor) {
+		me.Type = ti.Ref
+	}
+	return me, true
+}
+
+// oneUser reports whether actor t and the caller's actor are acted as by
+// one actor: the same user in two bounded contexts.
+func oneUser(sc *reasonr.Schema, t *reasonr.TypeInfo, actor reasonr.TypeRef) bool {
+	c := sc.Type(actor)
+	if c == nil {
+		return false
+	}
+	for _, x := range t.Callers {
+		if slices.Contains(c.Callers, x) {
+			return true
+		}
+	}
+	return false
 }
 
 // recordField is a value object field by name.

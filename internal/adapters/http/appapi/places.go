@@ -151,10 +151,13 @@ func (s *Server) placeQuery(w http.ResponseWriter, r *http.Request, q *req) {
 	writeJSON(w, http.StatusOK, data)
 }
 
-// command is the body of a place POST: the target and the command arguments in canonical JSON.
+// command is the body of a place POST: the target and the command arguments
+// in canonical JSON, and the screen's parameters when the layout computes
+// the target from them.
 type command struct {
-	Target json.RawMessage `json:"target"`
-	Args   json.RawMessage `json:"args"`
+	Target json.RawMessage            `json:"target"`
+	Args   json.RawMessage            `json:"args"`
+	Params map[string]json.RawMessage `json:"params"`
 }
 
 // placeCommand is POST /app/{app}/{screen}/{node}[?param=name]: a place
@@ -211,9 +214,16 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	id := reasonr.None // a create command: the engine issues the identifier
 	if t := bind.Target; t != nil && t.From == reasonr.UIFromExpr && t.Expr != nil && !mi.Create {
-		// A target the layout computes, such as a constant identifier
-		// ([Policy.Id("policy")].SetCap): the server's, not the client's.
-		l := &loader{s: s, q: q, ctx: r.Context(), data: map[int]typed{}, out: map[string]*State{}}
+		// A target the layout computes — a constant identifier
+		// ([Policy.Id("policy")].SetCap), or one from the screen's
+		// parameters and me ([WeekPlan.Id(WeekKey(seller, monday))].Set):
+		// the server's, not the client's.
+		params, ok := s.bodyParams(q, sc, body.Params)
+		if !ok {
+			invalid(w, "params", "type")
+			return
+		}
+		l := &loader{s: s, q: q, ctx: r.Context(), params: params, data: map[int]typed{}, out: map[string]*State{}}
 		if v, ok := l.expr(t.Expr, nil); ok && l.err == nil && v.Kind == reasonr.KindID && v.Type == ti.Ref {
 			id = v
 		}
@@ -344,4 +354,27 @@ func (s *Server) actorText(q *req) string {
 		return ""
 	}
 	return ti.Name + ":" + strings.Trim(string(b), `"`)
+}
+
+// bodyParams decodes the screen parameters a command's body carries, by
+// the screen's types; a parameter not sent is none.
+func (s *Server) bodyParams(q *req, sc *reasonr.UIScreen, raw map[string]json.RawMessage) (map[string]reasonr.Value, bool) {
+	out := map[string]reasonr.Value{}
+	for _, p := range sc.Params {
+		v, given := raw[p.Name]
+		if !given || string(v) == "null" {
+			out[p.Name] = reasonr.None
+			continue
+		}
+		t, err := typeOf(q.sc, p.Type)
+		if err != nil {
+			return nil, false
+		}
+		x, err := q.codec.Decode(q.a, t, v)
+		if err != nil {
+			return nil, false
+		}
+		out[p.Name] = x
+	}
+	return out, true
 }
