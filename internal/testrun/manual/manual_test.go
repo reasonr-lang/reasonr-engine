@@ -95,6 +95,11 @@ func TestLessons(t *testing.T) {
 	if h := b.hint("A dispatcher books a ride", 12); h != "Open Book a ride." {
 		t.Errorf("the hint: %q", h)
 	}
+	b.exam = true
+	if h := b.hint("A dispatcher books a ride", 12); h != "" {
+		t.Errorf("an exam's hint: %q", h)
+	}
+	b.exam = false
 	b.picks <- "A dispatcher books a ride"
 	if i := <-got; i != 1 {
 		t.Errorf("the pick: %d", i)
@@ -120,24 +125,41 @@ func TestTraining(t *testing.T) {
 	tr := newTraining(srv.URL, "", "u1", "Ann Lee", "North")
 	ctx := context.Background()
 	courses := []reasonr.Course{{Name: "Dispatcher", Role: "dispatcher", Lessons: []string{"Taking an order by phone"}}}
+	questions := map[string][]reasonr.Question{"Dispatcher": {{Kind: "access", Text: "Who may “Book a ride”?", Choices: []string{"driver", "admin"}, Answer: 1, From: "Booking.Ride.Book"}}}
+	tr.mark = 80
 	for i := 0; i < 2; i++ {
-		if err := tr.join(ctx, courses); err != nil {
+		if err := tr.join(ctx, courses, questions); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := tr.record(ctx, "Dispatcher", "Taking an order by phone", true, 1); err != nil {
+	if err := tr.record(ctx, "Dispatcher", "Taking an order by phone", true, true, 1); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		`Test role=trainer /api/Training.Trainee/u1/Join {"teamName":"North","traineeName":"Ann Lee"}`,
 		`Test role=trainer /api/Training.Course/Dispatcher/Publish {"forRoleName":"dispatcher","titles":["Taking an order by phone"]}`,
-		`Test role=trainer /api/Training.Attempt/Record {"courseName":"Dispatcher","hasPassed":true,"isExam":false,"lessonTitle":"Taking an order by phone","mistakeCount":1,"who":"u1"}`,
+		`Test role=trainer /api/Training.Exam/Dispatcher/Publish {"items":[{"answer":1,"choices":["driver","admin"],"from":"Booking.Ride.Book","text":"Who may “Book a ride”?"}],"mark":80}`,
+		`Test role=trainer /api/Training.Attempt/Record {"courseName":"Dispatcher","hasPassed":true,"isExam":true,"lessonTitle":"Taking an order by phone","mistakeCount":1,"who":"u1"}`,
 	}
 	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
 		t.Errorf("calls:\n%s", strings.Join(calls, "\n"))
 	}
 	reject = true
-	if err := tr.record(ctx, "Dispatcher", "x", false, 0); err == nil || !strings.Contains(err.Error(), "noTrainee") {
+	if err := tr.record(ctx, "Dispatcher", "x", false, false, 0); err == nil || !strings.Contains(err.Error(), "noTrainee") {
 		t.Errorf("a rejected attempt: %v", err)
+	}
+}
+
+// TestContextOf: a lesson's bounded context is its file's folder under
+// contexts/.
+func TestContextOf(t *testing.T) {
+	for file, want := range map[string]string{
+		"src/contexts/Dispatch/tests/shift.test.rr": "Dispatch",
+		"contexts/Booking/booking.test.rr":          "Booking",
+		"src/tests/x.test.rr":                       "",
+	} {
+		if got := contextOf(file); got != want {
+			t.Errorf("%s: %q", file, got)
+		}
 	}
 }

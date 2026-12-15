@@ -62,7 +62,11 @@ type Engine struct {
 	Files kind.FileStore
 	// MetricsAddr is a separate /metrics address; "" — on the HTTP transport.
 	MetricsAddr string
-	Prometheus  *telemetry.Prometheus
+	// HealthAddr is the HTTP ingress's address: a process without the api
+	// role serves its health there (/healthz, /readyz, /metrics) for the
+	// probes of an orchestrator; "" — no HTTP ingress.
+	HealthAddr string
+	Prometheus *telemetry.Prometheus
 	// Requests are the transports of external requests and the send
 	// settings: the effect stream of a kind sends with them (Host.Effects);
 	// nil — the main store does not keep external requests.
@@ -370,6 +374,9 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 			return nil, fmt.Errorf("ingress %s: %w", config.Type(n), err)
 		}
 		e.Listeners = append(e.Listeners, l)
+		if config.Type(n) == "http" && e.HealthAddr == "" {
+			e.HealthAddr, _ = n.String("listen", ":8080")
+		}
 	}
 	onRequests := func() {
 		for _, f := range e.wakers {
@@ -629,6 +636,8 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		if e.Files != nil {
 			start("files", e.sweepFiles)
 		}
+	} else if e.HealthAddr != "" {
+		start("health", e.serveHealth)
 	}
 	if e.kind != nil {
 		for _, kr := range e.kind.Roles() {
@@ -729,6 +738,37 @@ func (e *Engine) serveMetrics(ctx context.Context) error {
 		_ = srv.Close()
 	}()
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// serveHealth serves, in a process without the api role, its health at the
+// HTTP ingress's address: /healthz and /readyz for the probes, /metrics
+// (unless the metrics have their own address). No requests are served.
+func (e *Engine) serveHealth(ctx context.Context) error {
+	mux := http.NewServeMux()
+	ok := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) }
+	mux.HandleFunc("GET /healthz", ok)
+	mux.HandleFunc("GET /readyz", ok)
+	if e.MetricsAddr == "" && e.Prometheus != nil {
+		mux.Handle("GET /metrics", e.Prometheus.Handler())
+	}
+	srv := &http.Server{Addr: e.HealthAddr, Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
+	// The address taken (the api role's process on the same host, a test's
+	// engines in one process) leaves the process without probes, not
+	// stopped.
+	l, err := net.Listen("tcp", e.HealthAddr)
+	if err != nil {
+		e.Log.Warn("health: no probes", "addr", e.HealthAddr, "err", err)
+		return nil
+	}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

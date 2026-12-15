@@ -24,7 +24,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -48,6 +50,15 @@ type Engine struct {
 	mode    string
 	notes   string
 	lessons bool
+	// exam: the lessons without their hints, each in examTime; the
+	// questions publish with examMark percent to pass.
+	exam     bool
+	examTime time.Duration
+	examMark int
+	// phone: the deep link scheme of the apps for phones: the checklist
+	// gives the lesson's link for the phone (compiler plan 0045, T5).
+	phone     string
+	listening string // the checklist's address
 	// training: the product's Training module the lessons are reported to.
 	trainingURL, trainingAuth, trainee, traineeName, team string
 	training                                              *training
@@ -80,6 +91,10 @@ func (e *Engine) Flags(fl *flag.FlagSet) {
 	fl.StringVar(&e.traineeName, "trainee-name", "", "--training: the trainee's name")
 	fl.StringVar(&e.team, "team", "", "--training: the trainee's team (their base, their role)")
 	fl.BoolVar(&e.lessons, "lessons", false, "--driver manual: the lessons only (tests marked @lesson), by their courses, each step with its hint: a trainee takes them in the apps (compiler plan 0045)")
+	fl.BoolVar(&e.exam, "exam", false, "--driver manual --lessons: the courses' exam: the lessons without their hints, each in --exam-time, recorded as exam attempts; with --training the courses' questions (reasonr training questions) are published to the exam")
+	fl.DurationVar(&e.examTime, "exam-time", 15*time.Minute, "--exam: a lesson's time")
+	fl.StringVar(&e.phone, "phone", "", "--driver manual --lessons: the deep link scheme of the app for phones (scheme of its app.json): the checklist gives the link that opens the lessons in it, the panel over the app")
+	fl.IntVar(&e.examMark, "exam-mark", 80, "--exam --training: the share of right answers that passes the questions, in percent")
 }
 
 // journal is the test API client of a run with the server's journal of
@@ -100,13 +115,20 @@ func (e *Engine) Model(ctx context.Context, m *reasonr.Model, model, url string,
 	if err := e.start(); err != nil {
 		return kind.TestRuns{}, err
 	}
+	if e.exam && !e.lessons {
+		return kind.TestRuns{}, fmt.Errorf("--exam: an exam is of lessons: add --lessons")
+	}
 	if e.trainingURL != "" && e.training == nil {
 		if e.trainee == "" || e.traineeName == "" {
 			return kind.TestRuns{}, fmt.Errorf("--training: --trainee and --trainee-name name the trainee")
 		}
 		e.training = newTraining(e.trainingURL, e.trainingAuth, e.trainee, e.traineeName, e.team)
+		e.training.mark = e.examMark
 	}
 	e.board.setModel(model, url)
+	if e.phone != "" {
+		e.board.phoneLink(e.phone, "http://localhost:"+portOf(e.listening), "http://localhost:"+portOf(url))
+	}
 	open := func(ctx context.Context) (journal, error) {
 		h, err := api(ctx)
 		if err != nil {
@@ -142,6 +164,10 @@ func (e *Engine) start() error {
 	}
 	e.board = newBoard(e.mode)
 	e.board.lessons = e.lessons
+	e.board.exam = e.exam
+	e.board.st.Exam = e.exam
+	e.board.st.Limit = int(e.examTime.Seconds())
+	e.listening = ln.Addr().String()
 	e.srv = &http.Server{Handler: e.board.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = e.srv.Serve(ln) }()
 	fmt.Fprintf(e.out, "the checklist: http://%s/_manual/\n", ln.Addr())
@@ -168,9 +194,10 @@ type run struct {
 	open func(ctx context.Context) (journal, error)
 
 	section reasonr.Section
-	k       int    // the step number
-	seen    int    // the journal's entries read
-	name    string // the test's
+	k       int       // the step number
+	seen    int       // the journal's entries read
+	began   time.Time // when the test began: an exam's lesson is against the clock
+	name    string    // the test's
 }
 
 var (
@@ -191,6 +218,10 @@ func (r *run) Begin(ctx context.Context, name string) (bool, error) {
 		return false, err
 	}
 	skip, err := r.b.begin(ctx, name, steps, says)
+	r.began = time.Now()
+	if r.e.exam {
+		r.b.clock(r.began)
+	}
 	if skip {
 		r.e.wrote(r.b.model(), name, false, nil, &testrun.Manual{Skipped: true})
 	}
@@ -222,14 +253,19 @@ func (r *run) End(ctx context.Context, failures []string) (bool, *testrun.Manual
 	if err != nil {
 		return false, nil, err
 	}
+	// An exam's lesson done after its time is not passed.
+	if r.e.exam && time.Since(r.began) > r.e.examTime {
+		failures = append(failures, fmt.Sprintf("the time ran out: %s for the lesson", short(r.e.examTime)))
+		failed = true
+	}
 	out := &testrun.Manual{Note: note, Steps: r.b.report()}
 	r.e.wrote(r.b.model(), r.b.current(), failed, failures, out)
 	if t := r.e.training; t != nil {
 		if lesson, course := r.b.lesson(r.name); lesson != "" {
 			mistakes := r.b.mistakes()
-			err := t.join(ctx, r.m.Courses())
+			err := t.join(ctx, r.m.Courses(), r.e.questions(r.m))
 			if err == nil {
-				err = t.record(ctx, course, lesson, !failed && len(failures) == 0, mistakes)
+				err = t.record(ctx, course, lesson, r.e.exam, !failed && len(failures) == 0, mistakes)
 			}
 			if err != nil {
 				fmt.Fprintf(r.e.out, "the lesson's attempt is not recorded: %v\n", err)
@@ -629,4 +665,49 @@ func errorsText(response []byte) string {
 		return "an error"
 	}
 	return strings.Join(out, ", ")
+}
+
+// questions are the courses' exam questions (--exam): for each course, the
+// questions the model makes about the bounded contexts of its lessons'
+// files; none without --exam.
+func (e *Engine) questions(m *reasonr.Model) map[string][]reasonr.Question {
+	if !e.exam {
+		return nil
+	}
+	files := map[string]string{}
+	for _, sc := range m.Scenarios() {
+		if sc.Lesson != "" {
+			files[sc.Lesson] = sc.File
+		}
+	}
+	out := map[string][]reasonr.Question{}
+	for _, c := range m.Courses() {
+		var contexts []string
+		for _, l := range c.Lessons {
+			if ctx := contextOf(files[l]); ctx != "" && !slices.Contains(contexts, ctx) {
+				contexts = append(contexts, ctx)
+			}
+		}
+		if len(contexts) > 0 {
+			out[c.Name] = m.Questions(contexts...)
+		}
+	}
+	return out
+}
+
+// contextOf is the bounded context of a model's file: contexts/<Context>/….
+func contextOf(file string) string {
+	parts := strings.Split(filepath.ToSlash(file), "/")
+	for i, p := range parts {
+		if p == "contexts" && i+1 < len(parts)-1 {
+			return parts[i+1]
+		}
+	}
+	return ""
+}
+
+// portOf is an address's port.
+func portOf(addr string) string {
+	addr = strings.TrimRight(addr, "/")
+	return addr[strings.LastIndex(addr, ":")+1:]
 }

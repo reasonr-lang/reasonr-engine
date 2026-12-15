@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,12 @@ type Issuers struct {
 	Pattern string
 	Client  *http.Client  // nil — http.DefaultClient
 	TTL     time.Duration // the discovery document's cache; 0 — 1 h
+	// Internal is the issuer's origin as the engine reaches it
+	// (http://keycloak:8180) where it differs from the public one the
+	// tokens name: the discovery, the keys and the token endpoint are
+	// fetched there; the browser's endpoints stay public. "" — the
+	// issuer's own.
+	Internal string
 
 	mu        sync.Mutex
 	providers map[string]*Provider
@@ -108,8 +115,24 @@ func (is *Issuers) Provider(ctx context.Context, iss string) (*Provider, error) 
 	return fresh, nil
 }
 
+// backchannel is a URL of the issuer iss as the engine reaches it.
+func (is *Issuers) backchannel(u, iss string) string {
+	if is.Internal == "" {
+		return u
+	}
+	pu, err := url.Parse(iss)
+	if err != nil {
+		return u
+	}
+	public := pu.Scheme + "://" + pu.Host
+	if rest, ok := strings.CutPrefix(u, public); ok {
+		return strings.TrimSuffix(is.Internal, "/") + rest
+	}
+	return u
+}
+
 func (is *Issuers) discover(ctx context.Context, iss string) (*Provider, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(iss, "/")+"/.well-known/openid-configuration", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, is.backchannel(strings.TrimSuffix(iss, "/")+"/.well-known/openid-configuration", iss), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -138,8 +161,8 @@ func (is *Issuers) discover(ctx context.Context, iss string) (*Provider, error) 
 	if doc.Issuer != iss || doc.JWKS == "" || doc.Token == "" {
 		return nil, fmt.Errorf("OIDC discovery of %s: the document names issuer %q, jwks_uri %q", iss, doc.Issuer, doc.JWKS)
 	}
-	return &Provider{Issuer: iss, Authorization: doc.Authorization, Token: doc.Token, EndSession: doc.EndSession,
-		Keys: &JWKS{URL: doc.JWKS, Client: is.Client}, fetched: time.Now()}, nil
+	return &Provider{Issuer: iss, Authorization: doc.Authorization, Token: is.backchannel(doc.Token, iss), EndSession: doc.EndSession,
+		Keys: &JWKS{URL: is.backchannel(doc.JWKS, iss), Client: is.Client}, fetched: time.Now()}, nil
 }
 
 // OIDC authenticates by an OpenID Connect provider's access token

@@ -24,6 +24,7 @@ type training struct {
 	trainee string // the trainee's id: the product's person
 	name    string
 	team    string
+	mark    int // the exam's share to pass, in percent
 	client  *http.Client
 
 	mu     sync.Mutex
@@ -67,8 +68,9 @@ func (t *training) command(ctx context.Context, path string, args map[string]any
 	return nil
 }
 
-// join adds the trainee and publishes the model's courses, once.
-func (t *training) join(ctx context.Context, courses []reasonr.Course) error {
+// join adds the trainee and publishes the model's courses and, for an
+// exam, their questions, once.
+func (t *training) join(ctx context.Context, courses []reasonr.Course, questions map[string][]reasonr.Question) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.joined {
@@ -81,14 +83,25 @@ func (t *training) join(ctx context.Context, courses []reasonr.Course) error {
 		if err := t.command(ctx, "Training.Course/"+c.Name+"/Publish", map[string]any{"forRoleName": c.Role, "titles": c.Lessons}); err != nil {
 			return err
 		}
+		qs := questions[c.Name]
+		if len(qs) == 0 {
+			continue
+		}
+		items := make([]map[string]any, 0, len(qs))
+		for _, q := range qs {
+			items = append(items, map[string]any{"text": q.Text, "choices": q.Choices, "answer": q.Answer, "from": q.From})
+		}
+		if err := t.command(ctx, "Training.Exam/"+c.Name+"/Publish", map[string]any{"items": items, "mark": t.mark}); err != nil {
+			return err
+		}
 	}
 	t.joined = true
 	return nil
 }
 
-// record writes an attempt at a lesson.
-func (t *training) record(ctx context.Context, course, lesson string, passed bool, mistakes int) error {
+// record writes an attempt at a lesson, or at an exam's lesson.
+func (t *training) record(ctx context.Context, course, lesson string, exam, passed bool, mistakes int) error {
 	return t.command(ctx, "Training.Attempt/Record", map[string]any{
-		"who": t.trainee, "courseName": course, "lessonTitle": lesson, "isExam": false, "hasPassed": passed, "mistakeCount": mistakes,
+		"who": t.trainee, "courseName": course, "lessonTitle": lesson, "isExam": exam, "hasPassed": passed, "mistakeCount": mistakes,
 	})
 }

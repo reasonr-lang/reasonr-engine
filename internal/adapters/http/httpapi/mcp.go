@@ -161,37 +161,57 @@ func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest)
 		rpcReply(w, req.ID, nil, &rpcError{Code: -32602, Message: "wrong tools/call parameters"})
 		return
 	}
-	i := strings.LastIndex(p.Name, ".")
+	key := ""
+	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" { // an agent repeats a call — the same response
+		key = "mcp:" + sid + ":" + string(req.ID)
+	}
+	out, code, err := s.callTool(r, p.Name, p.Arguments, key)
+	if err != nil {
+		rpcReply(w, req.ID, nil, err)
+		return
+	}
+	text, _ := json.Marshal(out)
+	rpcReply(w, req.ID, map[string]any{
+		"content":           []any{map[string]any{"type": "text", "text": string(text)}},
+		"structuredContent": out,
+		"isError":           code != http.StatusOK,
+	}, nil)
+}
+
+// callTool calls a tool — a public command or query, Type.Method — through
+// this server's /api with the request's caller: the same handlers,
+// authentication and retry key (key, "" — none). It gives the answer, the
+// status of the call and a fault of the call itself.
+func (s *Server) callTool(r *http.Request, name string, args map[string]json.RawMessage, key string) (map[string]any, int, *rpcError) {
+	i := strings.LastIndex(name, ".")
 	if i < 0 {
-		rpcReply(w, req.ID, nil, &rpcError{Code: -32602, Message: "no tool " + p.Name})
-		return
+		return nil, 0, &rpcError{Code: -32602, Message: "no tool " + name}
 	}
-	typ, name := p.Name[:i], p.Name[i+1:]
-	mi := s.method(r, typ, name)
+	typ, method := name[:i], name[i+1:]
+	mi := s.method(r, typ, method)
 	if mi != nil && mi.MCPHidden { // @mcp(hidden): not a tool
-		rpcReply(w, req.ID, nil, &rpcError{Code: -32602, Message: "no tool " + p.Name})
-		return
+		return nil, 0, &rpcError{Code: -32602, Message: "no tool " + name}
 	}
-	args := p.Arguments
-	if args == nil {
-		args = map[string]json.RawMessage{}
+	a := map[string]json.RawMessage{}
+	for k, v := range args {
+		a[k] = v
 	}
 	var in *http.Request
 	query := false
-	if id, ok := args["id"]; ok {
-		delete(args, "id")
+	if id, ok := a["id"]; ok {
+		delete(a, "id")
 		var text string
 		if json.Unmarshal(id, &text) != nil {
 			text = string(id)
 		}
-		body, _ := json.Marshal(args)
-		in = httptest.NewRequest(http.MethodPost, "/api/"+url.PathEscape(typ)+"/"+url.PathEscape(text)+"/"+url.PathEscape(name), bytes.NewReader(body))
+		body, _ := json.Marshal(a)
+		in = httptest.NewRequest(http.MethodPost, "/api/"+url.PathEscape(typ)+"/"+url.PathEscape(text)+"/"+url.PathEscape(method), bytes.NewReader(body))
 	} else if mi != nil && mi.Kind == reasonr.MethodCommand {
-		body, _ := json.Marshal(args)
-		in = httptest.NewRequest(http.MethodPost, "/api/"+url.PathEscape(typ)+"/"+url.PathEscape(name), bytes.NewReader(body))
+		body, _ := json.Marshal(a)
+		in = httptest.NewRequest(http.MethodPost, "/api/"+url.PathEscape(typ)+"/"+url.PathEscape(method), bytes.NewReader(body))
 	} else {
 		q := url.Values{}
-		for k, v := range args {
+		for k, v := range a {
 			var text string
 			if json.Unmarshal(v, &text) != nil {
 				text = string(v)
@@ -199,16 +219,16 @@ func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest)
 			q.Set(k, text)
 		}
 		query = true
-		in = httptest.NewRequest(http.MethodGet, "/api/"+url.PathEscape(typ)+"/"+url.PathEscape(name)+"?"+q.Encode(), nil)
+		in = httptest.NewRequest(http.MethodGet, "/api/"+url.PathEscape(typ)+"/"+url.PathEscape(method)+"?"+q.Encode(), nil)
 	}
 	in = in.WithContext(context.WithValue(r.Context(), mcpKey{}, true))
-	for _, h := range []string{"Authorization", VersionHeader, TimeOffsetHeader} {
+	for _, h := range []string{"Authorization", VersionHeader, TimeOffsetHeader, "X-Reasonr-Tenant"} {
 		if v := r.Header.Get(h); v != "" {
 			in.Header.Set(h, v)
 		}
 	}
-	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" { // an agent repeats a call — the same response
-		in.Header.Set("Idempotency-Key", "mcp:"+sid+":"+string(req.ID))
+	if key != "" {
+		in.Header.Set("Idempotency-Key", key)
 	}
 	rec := httptest.NewRecorder()
 	s.apiHandler().ServeHTTP(rec, in)
@@ -217,22 +237,14 @@ func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest)
 	case rec.Code == http.StatusOK && query: // any JSON: an object, a list, a value
 		out = map[string]any{"result": json.RawMessage(rec.Body.Bytes())}
 	case json.Unmarshal(rec.Body.Bytes(), &out) != nil:
-		rpcReply(w, req.ID, nil, &rpcError{Code: -32603, Message: strings.TrimSpace(rec.Body.String())})
-		return
+		return nil, 0, &rpcError{Code: -32603, Message: strings.TrimSpace(rec.Body.String())}
 	case rec.Code == http.StatusOK, out["status"] == "rejected":
 	case rec.Code == http.StatusNotFound:
-		rpcReply(w, req.ID, nil, &rpcError{Code: -32602, Message: "no tool " + p.Name})
-		return
+		return nil, 0, &rpcError{Code: -32602, Message: "no tool " + name}
 	default:
-		rpcReply(w, req.ID, nil, &rpcError{Code: -32603, Message: strings.TrimSpace(rec.Body.String())})
-		return
+		return nil, 0, &rpcError{Code: -32603, Message: strings.TrimSpace(rec.Body.String())}
 	}
-	text, _ := json.Marshal(out)
-	rpcReply(w, req.ID, map[string]any{
-		"content":           []any{map[string]any{"type": "text", "text": string(text)}},
-		"structuredContent": out,
-		"isError":           rec.Code != http.StatusOK,
-	}, nil)
+	return out, rec.Code, nil
 }
 
 // isCommand reports whether the method is a command (a create command has no id).

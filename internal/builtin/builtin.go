@@ -122,7 +122,7 @@ func (p *logPublisher) Publish(_ context.Context, msgs []port.Message) error {
 }
 
 func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
-	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live"); err != nil {
+	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant"); err != nil {
 		return nil, err
 	}
 	addr, err := n.String("listen", ":8080")
@@ -177,6 +177,13 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 	if opts.MCP, err = n.Bool("mcp", d.Test); err != nil {
 		return nil, err
 	}
+	// The apps' assistant (compiler plan 0045, T4): assistant: { model,
+	// url, keyEnv, instructions, instructionsURL, lang, monthlyTokens }.
+	if as := n.Get("assistant"); as != nil {
+		if opts.Assistant, err = assistant(as, d); err != nil {
+			return nil, err
+		}
+	}
 	if l := n.Get("log"); l != nil {
 		if err := l.Only("requests"); err != nil {
 			return nil, err
@@ -205,6 +212,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 		if err != nil {
 			return nil, err
 		}
+		ui.Assistant = opts.Assistant != nil // the runtime shows the assistant's chat
 		var once sync.Once
 		var app *appapi.Server
 		handler := func(x kind.Executor, deps ports.EdgeDeps) http.Handler {
@@ -559,13 +567,18 @@ func jwtAuth(n *config.Node, d registry.Deps) (string, ports.Authenticator, erro
 // (reasonr-auth plan 0035): issuer, with {tenant} for an issuer per tenant
 // (a Keycloak realm per tenant); the keys from the issuer's discovery.
 func oidcAuth(n *config.Node, d registry.Deps) (string, ports.Authenticator, error) {
-	if err := n.Only("type", "issuer", "audience", "leeway", "actor", "roles", "machine"); err != nil {
+	if err := n.Only("type", "issuer", "internal", "audience", "leeway", "actor", "roles", "machine"); err != nil {
 		return "", nil, err
 	}
 	o := &auth.OIDC{Catalog: d.Catalog, Issuers: &auth.Issuers{}}
+	// internal: the issuer's origin as the engine reaches it, when the
+	// public one does not resolve inside (a cluster).
+	var err error
+	if o.Issuers.Internal, err = n.String("internal", ""); err != nil {
+		return "", nil, err
+	}
 	// machine: the claim of a service account's token (client_id in
 	// Keycloak): an external system's caller, roles without an actor.
-	var err error
 	if o.Machine, err = n.String("machine", ""); err != nil {
 		return "", nil, err
 	}
@@ -642,4 +655,55 @@ func codecOf(n *config.Node) (port.Codec, error) {
 		return nil, fmt.Errorf("line %d: %w", n.Line, err)
 	}
 	return c, nil
+}
+
+// assistant reads ingress.assistant: the language model (none: the
+// assistant finds the instructions only), its API's address and the
+// environment variable of its key, the instructions' directory with the
+// address its links take, their language, the month's limit of tokens.
+func assistant(n *config.Node, d registry.Deps) (*httpapi.Assistant, error) {
+	if err := n.Only("model", "url", "keyEnv", "instructions", "instructionsURL", "lang", "monthlyTokens"); err != nil {
+		return nil, err
+	}
+	as := &httpapi.Assistant{Audit: d.Logger}
+	var err error
+	if as.Model, err = n.String("model", ""); err != nil {
+		return nil, err
+	}
+	if as.URL, err = n.String("url", ""); err != nil {
+		return nil, err
+	}
+	env, err := n.String("keyEnv", "ANTHROPIC_API_KEY")
+	if err != nil {
+		return nil, err
+	}
+	as.Key = os.Getenv(env)
+	if as.Model != "" && as.Key == "" {
+		// No key, no model: the assistant still finds the instructions.
+		if d.Logger != nil {
+			d.Logger.Warn("assistant: no key in "+env+": it answers without the language model", "model", as.Model)
+		}
+		as.Model = ""
+	}
+	if as.MonthlyTokens, err = n.Int("monthlyTokens", 0); err != nil {
+		return nil, err
+	}
+	dir, err := n.String("instructions", "")
+	if err != nil {
+		return nil, err
+	}
+	if dir != "" {
+		base, err := n.String("instructionsURL", "")
+		if err != nil {
+			return nil, err
+		}
+		lang, err := n.String("lang", "en")
+		if err != nil {
+			return nil, err
+		}
+		if as.Instructions, err = httpapi.LoadInstructions(dir, base, lang); err != nil {
+			return nil, fmt.Errorf("line %d: assistant.instructions: %w", n.Line, err)
+		}
+	}
+	return as, nil
 }

@@ -66,6 +66,8 @@
   <nav aria-label="Tests">
     <input id="filter" type="search" placeholder="Filter the tests" aria-label="Filter the tests">
     <div class="count" id="count"></div>
+    <div class="count" id="clock" aria-live="polite"></div>
+    <div class="count" id="phone"></div>
     <ul id="tests"></ul>
   </nav>
   <section id="test" aria-live="polite"><p class="empty">Waiting for the run…</p></section>
@@ -97,7 +99,12 @@ function stepView(s, waiting) {
   try { args = JSON.parse(s.args || "{}"); } catch { /* shown as is */ }
   const title = (s.title || "").replace(/\{(\w+)\}/g, (m, k) => (k in args ? String(args[k]) : m));
   const what = s.kind === "command" ? s.method + (title ? " — " + title : "") : s.kind === "query" ? "check " + s.method : s.method;
-  // A lesson's step leads with its text for the trainee (compiler plan 0045).
+  // A lesson's step leads with its text for the trainee (compiler plan 0045);
+  // an exam's says only that a step is there: the trainee knows the way.
+  if (state.exam && s.kind === "command" && !s.system && s.status !== "done") {
+    list.replaceChildren(el("div", { class: "what" }, "Step " + s.n + ": your turn in the app"));
+    return;
+  }
   const kids = s.hint ? [el("div", { class: "lesson" }, s.hint), el("div", { class: "hint" }, what)] : [el("div", { class: "what" }, what)];
   if (s.who && s.kind !== "clock") kids.push(el("div", { class: "hint" }, (s.kind === "query" ? "as " : "by ") + s.who + (s.target ? " · on " + s.target : "")));
   if (s.places && s.places.length && !s.system)
@@ -168,11 +175,31 @@ function renderList() {
   list.replaceChildren(...kids);
 }
 
+// clockTick shows an exam's time left for the current lesson.
+function clockTick() {
+  const c = document.getElementById("clock");
+  if (!c) return;
+  const st = state;
+  if (!st.exam || !st.since || st.phase === "pick" || st.phase === "done") {
+    c.textContent = "";
+    return;
+  }
+  const left = st.since + st.limit - Math.floor(Date.now() / 1000);
+  c.textContent = left > 0 ? "time left " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") : "the time ran out";
+  c.className = left > 0 ? "count" : "count warn";
+}
+setInterval(clockTick, 1000);
+
 function render() {
   const st = state;
   document.getElementById("model").textContent = st.model ? "model " + st.model + " · " + st.url : "";
-  document.querySelector("h1").textContent = st.lessons ? "Lessons" : "Manual tests";
-  document.title = st.lessons ? "Lessons" : "Manual tests";
+  const heading = st.exam ? "Exam" : st.lessons ? "Lessons" : "Manual tests";
+  const phone = document.getElementById("phone");
+  if (phone) phone.replaceChildren(...(st.phone ? ["On the phone: ", el("a", { href: st.phone }, "open the lessons in the app"),
+    el("div", { class: "muted" }, "the emulator reaches this machine by adb reverse tcp:<port> of the checklist and the engine")] : []));
+  document.querySelector("h1").textContent = heading;
+  document.title = heading;
+  clockTick();
   document.getElementById("mode").textContent = "mode: " + (st.mode === "given" ? "everything up to when" : "step by step");
   renderList();
   const box = document.getElementById("test");

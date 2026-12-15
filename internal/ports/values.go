@@ -22,6 +22,12 @@ type SchemaStore interface {
 	EnsureSchema(ctx context.Context, model string, s *reasonr.Schema, tenants []port.Tenant) error
 }
 
+// SchemaPlanner is a SchemaStore that tells what EnsureSchema would do
+// (reasonrd migrate --plan); a nil plan — it cannot tell.
+type SchemaPlanner interface {
+	PlanSchema(ctx context.Context, model string, s *reasonr.Schema, tenants []port.Tenant) (*port.SchemaPlan, error)
+}
+
 // EventStore is the event store (audit, analytics).
 type EventStore interface {
 	// Append appends the events of units of work; a repeated unit (by
