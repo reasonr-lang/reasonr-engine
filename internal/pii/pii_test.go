@@ -70,6 +70,7 @@ func TestSealOpen(t *testing.T) {
 		t.Fatalf("Used = %v", u)
 	}
 	// A key from the cache was not created by this sealer: the commit checks it.
+	s.Publish() // the commit stored the key
 	s2 := r.Sealer("t1")
 	if _, err := s2.Seal(ctx, nil, customer, "Customer", "phone", phone); err != nil || s2.Used()[0].Created {
 		t.Fatalf("Used from the cache = %v %v", s2.Used(), err)
@@ -199,6 +200,44 @@ func TestRotate(t *testing.T) {
 	}
 	if _, err := Rotate(ctx, keys, a, c); err == nil {
 		t.Fatal("a key that no master key unwraps was rewrapped")
+	}
+}
+
+// stagedKeys is a store with transactions: a new subject key is written
+// with the unit's commit, so CreateSubjectKey takes it as given.
+type stagedKeys struct{ *MemoryKeys }
+
+func (k stagedKeys) CreateSubjectKey(_ context.Context, _ port.Tenant, ref port.SubjectRef, wrapped []byte) (port.WrappedKey, error) {
+	return port.WrappedKey{Subject: ref, Version: 1, Wrapped: wrapped}, nil
+}
+
+// A key a unit creates is not shared before its commit (compiler plan
+// 0046, found under load on staging): the subject's stored key dropped
+// from the cache by a failed commit, a unit creates one anew, its commit
+// is to fail (the key exists), but a unit beside took it from the cache
+// for the stored one, the commit's check of the version passed, and its
+// values were committed under a key no store keeps.
+func TestCreatedNotShared(t *testing.T) {
+	keys := NewMemoryKeys()
+	kms := NewMemoryKMS()
+	first := newRing(kms, keys).Sealer("t")
+	if _, err := first.Seal(ctx, nil, customer, "Customer", "phone", phone); err != nil {
+		t.Fatal(err)
+	}
+	r := newRing(kms, stagedKeys{keys}) // the process whose cache lost the key
+	a := r.Sealer("t")
+	if _, err := a.Seal(ctx, nil, customer, "Customer", "phone", phone); err != nil || !a.Used()[0].Created {
+		t.Fatalf("a: %v %v", a.Used(), err)
+	}
+	// a's commit has not come: b creates its own, checked by its commit.
+	b := r.Sealer("t")
+	sealed, err := b.Seal(ctx, nil, customer, "Customer", "phone", phone)
+	if err != nil || !b.Used()[0].Created {
+		t.Fatalf("b took a's uncommitted key for a stored one: %v %v", b.Used(), err)
+	}
+	// Within the unit the sealer opens what it sealed.
+	if plain, ok, err := b.Open(ctx, nil, customer, "Customer", "phone", sealed); !ok || err != nil || !bytes.Equal(plain, phone) {
+		t.Fatalf("b's own value: %q %v %v", plain, ok, err)
 	}
 }
 

@@ -123,6 +123,14 @@ type Sealer struct {
 	// resealer — also the versions it may encrypt with.
 	opened []port.KeyVersion
 	reseal bool
+	// mine are the keys this sealer created: not shared until Publish.
+	mine []createdKey
+}
+
+// createdKey is a subject key a sealer created.
+type createdKey struct {
+	ref port.SubjectRef
+	key subjectKey
 }
 
 // Sealer returns the tenant's sealer.
@@ -232,6 +240,11 @@ func (s *Sealer) current(ctx context.Context, ref port.SubjectRef) (k subjectKey
 		k, err := s.resealKey(ctx, ref)
 		return k, false, err
 	}
+	for _, c := range s.mine {
+		if c.ref == ref {
+			return c.key, true, nil
+		}
+	}
 	now := s.k.opts.Now()
 	s.buf = cacheKey(s.buf[:0], s.tenant, ref)
 	if v, ok := s.k.cache.get(s.buf, now); ok && v.aead != nil {
@@ -252,8 +265,30 @@ func (s *Sealer) current(ctx context.Context, ref port.SubjectRef) (k subjectKey
 	if wk.Wrapped == nil {
 		return subjectKey{}, false, fmt.Errorf("pii: the store did not create the subject key %s %s", ref.Type, ref.ID)
 	}
-	k, err = s.remember(t, wk, now)
-	return k, bytes.Equal(wk.Wrapped, wrapped), err // otherwise — the key of the race winner
+	if !bytes.Equal(wk.Wrapped, wrapped) { // the key of the race winner, the store's
+		k, err = s.remember(t, wk, now)
+		return k, false, err
+	}
+	// Ours. A store with transactions writes it with the unit's commit,
+	// which may yet fail (another process wrote a key first): until then it
+	// stays this sealer's. Shared at once, another unit would take it from
+	// the cache for a stored key — the commit checks only the version —
+	// and commit values under a key the store never keeps.
+	if k, err = s.unwrap(t, wk); err != nil {
+		return subjectKey{}, false, err
+	}
+	s.mine = append(s.mine, createdKey{ref: ref, key: k})
+	return k, true, nil
+}
+
+// Publish shares the keys this sealer created with the process: after the
+// commit that stored them.
+func (s *Sealer) Publish() {
+	now := s.k.opts.Now()
+	for _, c := range s.mine {
+		s.k.cache.put(string(cacheKey(nil, s.tenant, c.ref)), c.key, now)
+	}
+	s.mine = nil
 }
 
 // resealKey returns the resealer's key: the versions from opened.
@@ -284,6 +319,11 @@ func (s *Sealer) noteOpened(ref port.SubjectRef, v uint32) {
 // atVersion returns the subject key of version v; ok == false — there is no
 // key of this version (destroyed, never created or replaced by a newer one).
 func (s *Sealer) atVersion(ctx context.Context, ref port.SubjectRef, v uint32) (subjectKey, bool, error) {
+	for _, c := range s.mine {
+		if c.ref == ref && c.key.version == v {
+			return c.key, true, nil
+		}
+	}
 	now := s.k.opts.Now()
 	s.buf = cacheKey(s.buf[:0], s.tenant, ref)
 	if c, ok := s.k.cache.get(s.buf, now); ok && c.version >= v {
@@ -336,6 +376,16 @@ func (s *Sealer) Prefetch(ctx context.Context, refs []port.SubjectRef) error {
 
 // remember unwraps a subject key and puts it into the cache.
 func (s *Sealer) remember(t *tenantKeys, wk port.WrappedKey, now time.Time) (subjectKey, error) {
+	v, err := s.unwrap(t, wk)
+	if err != nil {
+		return subjectKey{}, err
+	}
+	s.k.cache.put(string(cacheKey(nil, s.tenant, wk.Subject)), v, now)
+	return v, nil
+}
+
+// unwrap unwraps a subject key; a tombstone has no aead.
+func (s *Sealer) unwrap(t *tenantKeys, wk port.WrappedKey) (subjectKey, error) {
 	v := subjectKey{version: wk.Version}
 	if wk.Wrapped != nil {
 		raw, err := s.unwrapKey(t, wk.Subject, wk.Wrapped)
@@ -346,7 +396,6 @@ func (s *Sealer) remember(t *tenantKeys, wk port.WrappedKey, now time.Time) (sub
 			return subjectKey{}, err
 		}
 	}
-	s.k.cache.put(string(cacheKey(nil, s.tenant, wk.Subject)), v, now)
 	return v, nil
 }
 

@@ -109,6 +109,7 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 		}
 		return 0, err
 	}
+	seal.Publish()
 	if len(rec.Forget) > 0 {
 		s.ring.Forgotten(tenant, rec.Forget)
 	}
