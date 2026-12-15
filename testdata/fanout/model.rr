@@ -13,6 +13,7 @@ aggregate Unit
   base string
   online bool
   notices int
+  heard string
 
   index byBase(base, online)
 
@@ -20,13 +21,14 @@ aggregate Unit
     joined(at: at)
 
   command deliver(text string)
-    delivered()
+    delivered(text: text)
 
   event joined(at string)
     base = at
 
-  event delivered()
+  event delivered(text string)
     notices = notices + 1
+    heard = text
 
   query offline(atBase string, pageReq PageRequest) page<UnitRow>
     return [Unit]
@@ -46,6 +48,17 @@ aggregate Unit
       n = n + u.notices
     for u in second.items
       n = n + u.notices
+    return Seen(count: n)
+
+  ## The notices of the units of a base whose last notice is this text
+  query(admin) Heard(atBase string, text string) Seen
+    let units = [Unit]
+      .where(base == atBase)
+      .page(pageRequest(size: 100))
+    let n = 0
+    for u in units.items
+      if u.heard == text
+        n = n + u.notices
     return Seen(count: n)
 
 aggregate Announcement
