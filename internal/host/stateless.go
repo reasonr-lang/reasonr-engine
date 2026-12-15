@@ -756,11 +756,19 @@ func (e *Engine) serveHealth(ctx context.Context) error {
 	}
 	srv := &http.Server{Addr: e.HealthAddr, Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
+	// The address taken (the api role's process on the same host, a test's
+	// engines in one process) leaves the process without probes, not
+	// stopped.
+	l, err := net.Listen("tcp", e.HealthAddr)
+	if err != nil {
+		e.Log.Warn("health: no probes", "addr", e.HealthAddr, "err", err)
+		return nil
+	}
 	go func() {
 		<-ctx.Done()
 		_ = srv.Close()
 	}()
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

@@ -165,6 +165,20 @@ func TestKindRoles(t *testing.T) {
 	if api, err := http.Get("http://" + e.HealthAddr + "/api/Box/Get"); err != nil || api.StatusCode != 404 {
 		t.Fatalf("requests served without the api role: %v %v", api, err)
 	}
+	// A second process of the roles on the same host finds the address
+	// taken: it runs without probes.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan error, 1)
+	go func() { done2 <- e.Run(ctx2, []string{"timers"}) }()
+	select {
+	case err := <-done2:
+		t.Fatalf("the health's address taken stops the process: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel2()
+	if err := <-done2; err != nil {
+		t.Fatalf("roles timers without probes: %v", err)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("roles timers and dispatch: %v", err)

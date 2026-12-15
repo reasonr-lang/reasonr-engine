@@ -3,3 +3,4 @@
 *.out
 testdata/fuzz/**/*.tmp
 /.scale/
+.DS_Store
