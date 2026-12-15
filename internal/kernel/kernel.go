@@ -200,11 +200,17 @@ func randomUUID() [16]byte {
 type Programs struct {
 	mu      sync.RWMutex
 	tenants map[port.Tenant]reasonr.Interpreter
+	removed map[port.Tenant]bool
+	// Adopt gives the program of a tenant this process does not know, or
+	// nil: in test mode another process's ephemeral test tenant, run with
+	// this process's model (shared test tenants, compiler plan 0046); nil
+	// — none is adopted.
+	Adopt func(port.Tenant) reasonr.Interpreter
 }
 
 // NewPrograms returns an empty set of programs.
 func NewPrograms() *Programs {
-	return &Programs{tenants: map[port.Tenant]reasonr.Interpreter{}}
+	return &Programs{tenants: map[port.Tenant]reasonr.Interpreter{}, removed: map[port.Tenant]bool{}}
 }
 
 // Set assigns a program to a data tenant.
@@ -212,13 +218,16 @@ func (p *Programs) Set(t port.Tenant, interp reasonr.Interpreter) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.tenants[t] = interp
+	delete(p.removed, t)
 }
 
-// Remove removes a tenant (the ephemeral tenants of tests).
+// Remove removes a tenant (the ephemeral tenants of tests): its programs
+// answer ErrDeletedTenant from then on.
 func (p *Programs) Remove(t port.Tenant) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.tenants, t)
+	p.removed[t] = true
 }
 
 // Tenants returns the data tenants by name.
@@ -236,12 +245,28 @@ func (p *Programs) Tenants() []port.Tenant {
 // Interpreter returns the tenant's program.
 func (p *Programs) Interpreter(t port.Tenant) (reasonr.Interpreter, error) {
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	interp := p.tenants[t]
-	if interp == nil {
-		return nil, fmt.Errorf("%w %q", port.ErrUnknownTenant, t)
+	interp, removed := p.tenants[t], p.removed[t]
+	p.mu.RUnlock()
+	if interp != nil {
+		return interp, nil
 	}
-	return interp, nil
+	if removed {
+		return nil, fmt.Errorf("%w %q", port.ErrDeletedTenant, t)
+	}
+	if p.Adopt != nil {
+		if interp := p.Adopt(t); interp != nil {
+			p.mu.Lock()
+			if p.tenants[t] == nil && !p.removed[t] {
+				p.tenants[t] = interp
+			}
+			interp = p.tenants[t]
+			p.mu.Unlock()
+			if interp != nil {
+				return interp, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w %q", port.ErrUnknownTenant, t)
 }
 
 // Schema returns the schema of the tenant's model (port.Catalog).

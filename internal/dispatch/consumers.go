@@ -3,6 +3,8 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"sync"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/ports"
@@ -90,7 +92,33 @@ func (p *Projections) DeliverBatch(ctx context.Context, units []kind.CommittedUn
 // deleted reports that the tenant of a unit of work is deleted (an
 // ephemeral test tenant whose units the stream had not reached): there is
 // nothing to deliver, and the stream goes on for the other tenants.
-func deleted(err error) bool { return errors.Is(err, port.ErrUnknownTenant) }
+//
+// A tenant this process does not know but did not delete belongs to a
+// process that knows it: another release during a rollout, which added
+// the tenant (compiler plan 0046). The unit is not passed by: the
+// delivery fails and is repeated, the cursor waiting, until a process
+// that knows the tenant takes the stream or UnknownTenantWait passes —
+// then the unit is passed by, so that a tenant removed from the
+// configuration does not stop the stream for good.
+func deleted(err error) bool {
+	if errors.Is(err, port.ErrDeletedTenant) {
+		return true
+	}
+	if !errors.Is(err, port.ErrUnknownTenant) {
+		return false
+	}
+	key := err.Error()
+	now := time.Now()
+	first, _ := unknownSince.LoadOrStore(key, now)
+	return now.Sub(first.(time.Time)) >= UnknownTenantWait
+}
+
+// UnknownTenantWait is how long the effect stream waits at a unit of a
+// tenant this process does not know before passing it by.
+var UnknownTenantWait = 15 * time.Minute
+
+// unknownSince: when the stream first met each unknown tenant's unit.
+var unknownSince sync.Map
 
 // Events is the event store.
 type Events struct {

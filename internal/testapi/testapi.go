@@ -137,6 +137,9 @@ type Dropper interface {
 }
 
 // API is the /_test/* handler. Kernel is set after the kernel is built.
+// TenantPrefix begins the name of every ephemeral test tenant.
+const TenantPrefix = "test-"
+
 type API struct {
 	// Engine is the engine of test API calls; nil — the Kernel with the
 	// fields Programs, Timers, Effects, Store and Clock (the stateless engine).
@@ -241,7 +244,7 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	tenant := port.Tenant("test-" + hex.EncodeToString(b[:]))
+	tenant := port.Tenant(TenantPrefix + hex.EncodeToString(b[:]))
 	if err := api.engine().CreateTenant(r.Context(), tenant, model, req.Now); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return

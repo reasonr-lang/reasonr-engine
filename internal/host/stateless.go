@@ -166,6 +166,17 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	var test, demo *testapi.API
 	if opts.Test {
 		test = &testapi.API{Programs: programs, Models: opts.Models, Clock: testapi.NewClock(), Demo: cfg.Demo}
+		// Another process's test tenants on the same stores run with this
+		// process's base model (shared test tenants, compiler plan 0046):
+		// two releases serving one database run each other's units.
+		if base := opts.Models["base"]; base != nil && programs.Adopt == nil {
+			programs.Adopt = func(t port.Tenant) reasonr.Interpreter {
+				if strings.HasPrefix(string(t), testapi.TenantPrefix) {
+					return base
+				}
+				return nil
+			}
+		}
 		e.test = test
 		if opts.Clock == nil {
 			opts.Clock = test.Clock

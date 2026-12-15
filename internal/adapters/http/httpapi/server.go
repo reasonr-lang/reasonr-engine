@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -36,6 +37,10 @@ type Options struct {
 	LongPoll    bool // switch on /api/poll
 	// Ready reports readiness for /readyz; nil — always ready.
 	Ready func(ctx context.Context) error
+	// Drain is how long a stopping server answers /readyz with 503 while
+	// it still serves, so that a balancer stops sending it requests before
+	// it closes (compiler plan 0046, Z1); 0 — it closes at once.
+	Drain time.Duration
 	// Metrics serves /metrics; nil — no endpoint.
 	Metrics http.Handler
 	// MaxBody is the largest request body; 0 — 1 MB.
@@ -108,6 +113,9 @@ type Server struct {
 	polls  *polls
 	deps   ports.EdgeDeps
 	lives  *lives // live queries; nil — none
+	// draining: the server is stopping; /readyz answers 503 and every
+	// answer closes its connection.
+	draining atomic.Bool
 }
 
 var _ ports.Listener = (*Listener)(nil)
@@ -178,6 +186,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /openapi/integrations.json", s.route("openapi", s.integrationsOpenAPI))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if s.draining.Load() {
+			http.Error(w, "draining", http.StatusServiceUnavailable)
+			return
+		}
 		if s.opts.Ready != nil {
 			if err := s.opts.Ready(r.Context()); err != nil {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -195,13 +207,21 @@ func (s *Server) Handler() http.Handler {
 	for pattern, f := range s.opts.Handlers {
 		mux.Handle(pattern, f(s.x, s.deps))
 	}
+	var h http.Handler = mux
 	if sess := s.opts.Sessions; sess != nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sess.Authorize(w, r)
 			mux.ServeHTTP(w, r)
 		})
 	}
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.draining.Load() {
+			// A client keeping its connection would come back here: it
+			// reconnects through the balancer to another process.
+			w.Header().Set("Connection", "close")
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // codec returns the schema's canonical JSON.
@@ -332,6 +352,15 @@ func writeJSON(w http.ResponseWriter, status int, body []byte) {
 	_, _ = w.Write(body)
 }
 
+// Drain marks the server stopping (/readyz answers 503, answers close
+// their connections) and waits d while it still serves.
+func (s *Server) Drain(d time.Duration) {
+	s.draining.Store(true)
+	if d > 0 {
+		time.Sleep(d)
+	}
+}
+
 // Listener is the HTTP transport as a ports.Listener: Serve listens on
 // Options.Addr until ctx is cancelled, then stops gracefully.
 type Listener struct {
@@ -350,7 +379,11 @@ func (l *Listener) Serve(ctx context.Context, x kind.Executor, deps ports.EdgeDe
 			return err
 		}
 	}
-	srv := &http.Server{Handler: s.Handler(), BaseContext: func(net.Listener) context.Context { return ctx },
+	// The requests' context outlives ctx while the server drains: a
+	// request that came in during the drain still runs to its end.
+	reqs, stopReqs := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopReqs()
+	srv := &http.Server{Handler: s.Handler(), BaseContext: func(net.Listener) context.Context { return reqs },
 		ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
@@ -359,9 +392,11 @@ func (l *Listener) Serve(ctx context.Context, x kind.Executor, deps ports.EdgeDe
 		return err
 	case <-ctx.Done():
 	}
+	s.Drain(l.Options.Drain)
 	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := srv.Shutdown(shut)
+	stopReqs() // live queries and long polls: their clients resubscribe elsewhere
 	s.polls.close()
 	if e := <-done; !errors.Is(e, http.ErrServerClosed) {
 		err = errors.Join(err, e)

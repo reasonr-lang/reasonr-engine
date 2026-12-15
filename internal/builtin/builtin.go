@@ -122,7 +122,7 @@ func (p *logPublisher) Publish(_ context.Context, msgs []port.Message) error {
 }
 
 func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
-	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant"); err != nil {
+	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant", "drain"); err != nil {
 		return nil, err
 	}
 	addr, err := n.String("listen", ":8080")
@@ -131,6 +131,15 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 	}
 	opts := httpapi.Options{Addr: addr, Metrics: d.MetricsHandler, AllPublic: d.Test, Issuers: d.Issuers, Files: d.Files, FileLinks: d.FileLinks,
 		Live: httpapi.Live{Changes: d.Changes}}
+	// drain: how long a stopping process stays out of the balancer while
+	// it still serves (compiler plan 0046); 5 s, none in test mode.
+	drain := 5 * time.Second
+	if d.Test {
+		drain = 0
+	}
+	if opts.Drain, err = n.Duration("drain", drain); err != nil {
+		return nil, err
+	}
 	// Live queries (compiler plan 0027): live: { debounce: 100ms, poll: 5s, max: 1000 }.
 	if l := n.Get("live"); l != nil {
 		if err := l.Only("debounce", "poll", "max"); err != nil {

@@ -10,6 +10,7 @@ package port
 
 import (
 	"errors"
+	"fmt"
 )
 
 // Tenant is a data tenant: the isolation key of rows in stores (RFC §21.1).
@@ -42,6 +43,12 @@ var (
 	ErrNotReady = errors.New("the projections have not caught up with the position")
 	// ErrUnknownTenant: the data tenant has no model.
 	ErrUnknownTenant = errors.New("unknown tenant")
+	// ErrDeletedTenant: this process deleted the data tenant (an ephemeral
+	// test tenant); it is an ErrUnknownTenant too. A unit of work of an
+	// unknown tenant that is not deleted belongs to a process that knows
+	// it (another release during a rollout): the effect stream waits for
+	// it rather than passing it by (compiler plan 0046).
+	ErrDeletedTenant = fmt.Errorf("deleted: %w", ErrUnknownTenant)
 
 	// ErrMisdirected: the type belongs to a bounded context this engine
 	// process does not serve (contexts in engine.yaml, RFC §23.2).
