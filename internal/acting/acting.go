@@ -11,10 +11,13 @@ import reasonr "github.com/tycheg/reasonr-compiler"
 // method's access it passes through an ACL: the first actor condition, in
 // the access order the interpreter checks, whose actor acts as the
 // caller's, or self when ti is an actor that acts as it. A caller that
-// passes an earlier condition as itself — any caller, its own actor type, a
-// role it holds — or that passes none stays as it is.
+// passes a condition as itself — any caller, its own actor type earlier,
+// a role it holds anywhere in the list — or that passes none stays as it
+// is: the access is a choice, so a role the caller holds admits it with no
+// actor's permissions or scopes (command(Member, admin) and an
+// administrator who is a member too).
 func As(s *reasonr.Schema, caller reasonr.Caller, ti *reasonr.TypeInfo, mi *reasonr.MethodInfo) reasonr.Caller {
-	if caller.Actor == 0 || mi == nil {
+	if caller.Actor == 0 || mi == nil || ByRole(caller, mi) {
 		return caller
 	}
 	as := func(t reasonr.TypeRef) reasonr.Caller {
@@ -47,4 +50,22 @@ func As(s *reasonr.Schema, caller reasonr.Caller, ti *reasonr.TypeInfo, mi *reas
 		}
 	}
 	return caller
+}
+
+// ByRole reports whether the access of method mi admits the caller as it
+// is, whatever actor it is: any caller, or a role the caller holds.
+func ByRole(caller reasonr.Caller, mi *reasonr.MethodInfo) bool {
+	for _, acc := range mi.Access {
+		switch acc.Kind {
+		case reasonr.AccessAny:
+			return true
+		case reasonr.AccessRole:
+			for _, r := range caller.Roles {
+				if r == acc.Role {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

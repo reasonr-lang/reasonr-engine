@@ -19,6 +19,9 @@ import (
 // that acts as a configurable actor through an ACL (actor Employee =
 // Auth.User) holds that actor's permissions, as the kernel checks.
 func (l *loader) permitted(ti *reasonr.TypeInfo, mi *reasonr.MethodInfo) bool {
+	if acting.ByRole(l.q.caller, mi) {
+		return true // a role the caller holds admits it, as the kernel checks
+	}
 	held := l.grants(acting.As(l.q.sc, l.q.caller, ti, mi))
 	return held == nil || !mi.Public || l.q.sc.Permits(held, ti, mi)
 }

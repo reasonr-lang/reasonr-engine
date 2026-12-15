@@ -26,6 +26,9 @@ func (k *Kernel) permitted(ctx context.Context, interp reasonr.Interpreter, tena
 	if ti == nil || int(m) >= len(ti.Methods) || !ti.Methods[m].Public {
 		return true, nil
 	}
+	if acting.ByRole(caller, &ti.Methods[m]) {
+		return true, nil // a role the caller holds admits it: no actor's permissions
+	}
 	caller = acting.As(s, caller, ti, &ti.Methods[m])
 	g, err := k.grantsOf(ctx, interp, &env{k: k, tenant: tenant, schema: s}, tenant, caller, a, now)
 	if err != nil || g == nil {
@@ -34,12 +37,16 @@ func (k *Kernel) permitted(ctx context.Context, interp reasonr.Interpreter, tena
 	return s.Permits(g.perms, ti, &ti.Methods[m]), nil
 }
 
-// actingFor is the caller of method m of type t as the actor it acts as
-// through an ACL (package acting): scopes and permissions are those of
-// that actor.
+// actingFor is the caller of method m of type t as the actor whose scopes
+// restrict the call: the actor it acts as through an ACL (package acting);
+// none when a role the caller holds admits it — a role has no scopes.
 func actingFor(s *reasonr.Schema, caller reasonr.Caller, t reasonr.TypeRef, m reasonr.MethodRef) reasonr.Caller {
 	ti := s.Type(t)
 	if ti == nil || int(m) >= len(ti.Methods) {
+		return caller
+	}
+	if acting.ByRole(caller, &ti.Methods[m]) {
+		caller.Actor = 0
 		return caller
 	}
 	return acting.As(s, caller, ti, &ti.Methods[m])
