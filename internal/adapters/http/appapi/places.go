@@ -157,15 +157,30 @@ type command struct {
 	Args   json.RawMessage `json:"args"`
 }
 
-// placeCommand is POST /app/{app}/{screen}/{node}: a place command; the
-// response is as in the model API (RFC §31.3).
+// placeCommand is POST /app/{app}/{screen}/{node}[?param=name]: a place
+// command, or a primitive's command parameter (a board moving a card) that
+// the primitive calls for a row of its data; the response is as in the
+// model API (RFC §31.3).
 func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 	sc, n := placeNode(r, q)
-	if n == nil || n.Bind == nil || !n.Bind.Command {
+	if n == nil {
 		http.NotFound(w, r)
 		return
 	}
-	ti, mi := methodOf(q.sc, n.Bind)
+	bind := n.Bind
+	if name := r.URL.Query().Get("param"); name != "" {
+		bind = nil
+		for _, pv := range n.Params {
+			if pv.Name == name && pv.Command != nil {
+				bind = pv.Command
+			}
+		}
+	}
+	if bind == nil || !bind.Command {
+		http.NotFound(w, r)
+		return
+	}
+	ti, mi := methodOf(q.sc, bind)
 	if mi == nil || ti.ID == reasonr.IDNone {
 		http.NotFound(w, r)
 		return
@@ -195,7 +210,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 		return
 	}
 	id := reasonr.None // a create command: the engine issues the identifier
-	if t := n.Bind.Target; t != nil && t.From == reasonr.UIFromExpr && t.Expr != nil && !mi.Create {
+	if t := bind.Target; t != nil && t.From == reasonr.UIFromExpr && t.Expr != nil && !mi.Create {
 		// A target the layout computes, such as a constant identifier
 		// ([Policy.Id("policy")].SetCap): the server's, not the client's.
 		l := &loader{s: s, q: q, ctx: r.Context(), data: map[int]typed{}, out: map[string]*State{}}
