@@ -37,7 +37,9 @@ func TestDrain(t *testing.T) {
 	l := &httpapi.Listener{Options: httpapi.Options{AllPublic: true, Drain: 400 * time.Millisecond}, Listen: ln}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- l.Serve(ctx, k, ports.EdgeDeps{Auth: auth.Chain{"Test": auth.Test{Catalog: programs}}}) }()
+	go func() {
+		done <- l.Serve(ctx, k, ports.EdgeDeps{Auth: auth.Chain{"Test": auth.Test{Catalog: programs}}})
+	}()
 	get := func(path string) (int, bool, error) {
 		req, _ := http.NewRequest("GET", base+path, nil)
 		req.Header.Set("Authorization", as("Customer", c1))

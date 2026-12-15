@@ -417,6 +417,14 @@ type Schemas interface {
 	EnsureSchema(ctx context.Context, l *Layout, tenants []Tenant, rewrite Rewriter) error
 }
 
+// KeyFinisher is a store that fills again, after a rollout, the key
+// columns a migration added on tables with rows (reasonrd migrate
+// --finish, compiler plan 0046): the previous release, running until the
+// rollout ended, wrote rows without them. It returns the rows rewritten.
+type KeyFinisher interface {
+	FinishKeys(ctx context.Context, l *Layout, tenants []Tenant, rewrite Rewriter) (int64, error)
+}
+
 // SchemaPlanner is a store that tells what EnsureSchema would do without
 // doing it (reasonrd migrate --plan, compiler plan 0042 §6): its statements,
 // each with the time it took in a transaction then rolled back, and the

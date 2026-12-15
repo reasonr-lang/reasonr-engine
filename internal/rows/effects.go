@@ -607,6 +607,25 @@ func (s *Store) PlanSchema(ctx context.Context, name string, sc *reasonr.Schema,
 	return sp.PlanSchema(ctx, l, tenants, s.schemaRewriter())
 }
 
+// FinishKeys fills again the key columns a migration added on tables with
+// rows, once the rollout is over (reasonrd migrate --finish); 0 when the
+// store keeps no such columns.
+func (s *Store) FinishKeys(ctx context.Context, name string, sc *reasonr.Schema, tenants []port.Tenant) (int64, error) {
+	kf, ok := s.db.(port.KeyFinisher)
+	if !ok {
+		return 0, nil
+	}
+	m, err := s.modelOf(sc)
+	if err != nil {
+		return 0, err
+	}
+	l, err := m.layout(name)
+	if err != nil {
+		return 0, err
+	}
+	return kf.FinishKeys(ctx, l, tenants, s.schemaRewriter())
+}
+
 // rewriteTables are the tables whose rows a schema change rewrites (a
 // changed personal marking, a renamed personal field; without a previous
 // schema — the tables with personal fields: data written before

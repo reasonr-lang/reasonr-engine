@@ -471,6 +471,7 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c.plan = hasFlag(args, "plan")
 	c.stdout = stdout
 	tenant := c.fs.String("tenant", "", "a data tenant; by default — all with this migration")
+	finish := c.fs.Bool("finish", false, "after a rollout: fill again the key columns the migration added on tables with rows, which the previous release did not write while it ran (compiler plan 0046)")
 	// An engine that runs elsewhere (another process): migrate works through
 	// it as a tool process, a manual migration goes through the kind; when the
 	// configuration does not say how to reach it, only the store schema.
@@ -490,6 +491,27 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := c.engine.EnsureTopics(ctx, true); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
+	}
+	if *finish {
+		names := make([]string, 0, len(c.engine.Stores))
+		for name := range c.engine.Stores {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			kf, ok := c.engine.Stores[name].(ports.KeyFinisher)
+			if !ok {
+				continue
+			}
+			for _, mi := range c.models {
+				n, err := kf.FinishKeys(ctx, mi.name, mi.model.Schema(), mi.tenants)
+				if err != nil {
+					fmt.Fprintf(stderr, "reasonrd: store %s, model %s: %v\n", name, mi.name, err)
+					return 1
+				}
+				c.log.Info("the keys are filled again after the rollout", "store", name, "model", mi.name, "rows", n)
+			}
+		}
 	}
 	if *name == "" {
 		c.log.Info("the store schema is brought up to the models", "models", len(c.models))
