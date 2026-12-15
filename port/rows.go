@@ -439,6 +439,10 @@ type SchemaPlan struct {
 	// Rewrite is a table's rows rewritten after the change (a changed
 	// personal marking, a key column between blind and plain).
 	Rewrite map[string]int64
+	// Later are the steps run after the change's transaction, taking no
+	// lock writes wait on (compiler plan 0046): an index on a table with
+	// rows built concurrently, new key columns filled a page at a time.
+	Later []SchemaStep
 }
 
 // SchemaStep is a statement of a schema change: the times it ran in a row
@@ -447,6 +451,20 @@ type SchemaStep struct {
 	Statement string
 	Times     int
 	Took      time.Duration
+	// Blocks are the tables whose writes wait from this statement until
+	// the change commits (compiler plan 0046): the locks it took that a
+	// write conflicts with, on tables that existed before the change.
+	Blocks []TableLock
+}
+
+// TableLock is a lock a schema change holds on a table until it commits.
+type TableLock struct {
+	Table string
+	// Mode is the store's name of the lock; Reads: reads wait too.
+	Mode  string
+	Reads bool
+	// Rows is the table's size as the store estimates it.
+	Rows int64
 }
 
 // EventHistory reads the event log of one entity newest first (compiler
