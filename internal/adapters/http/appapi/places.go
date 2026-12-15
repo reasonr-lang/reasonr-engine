@@ -40,7 +40,20 @@ func placeOf(nodes []reasonr.UINode, id int, place *reasonr.UINode) (*reasonr.UI
 	return nil, false
 }
 
+// appRoot names the app's root layout in a place's address: /app/{app}/_app/{node}.
+const appRoot = "_app"
+
 func placeNode(r *http.Request, q *req) (*reasonr.UIScreen, *reasonr.UINode) {
+	if r.PathValue("screen") == appRoot {
+		// The app's root layout: the menu and what stands beside it — a
+		// primitive there may call its command parameter (presence).
+		sc := &reasonr.UIScreen{Nodes: q.app.Nodes}
+		ref := r.PathValue("node")
+		if id, err := strconv.Atoi(ref); err == nil {
+			return sc, sc.Node(id)
+		}
+		return sc, byKey(sc.Nodes, ref)
+	}
 	sc := q.model.UI().Screen(r.PathValue("screen"))
 	if sc == nil || !contains(q.app.Screens, sc.Name) {
 		return nil, nil

@@ -118,3 +118,88 @@ func TestCommandParam(t *testing.T) {
 		}
 	}
 }
+
+const rootCommandModel = `primitive Beacon(ping(place string) command = none)
+
+actor User
+  id uuid
+  seen string
+
+  command(User) Ping(place string)
+    pinged(place: place)
+
+  event pinged(place string)
+    seen = place
+
+  query(User) Seen() SeenView
+    return SeenView(place: [me]?.seen ?? "")
+
+value SeenView
+  place string
+
+screen Home
+  Card(User.Seen)
+
+app(User) Office
+  Beacon(ping: User.Ping)
+  Menu
+    Home
+`
+
+// TestRootCommandParam: a primitive beside the menu (presence) calls its
+// command parameter at /app/{app}/_app/{node}: the target is me.
+func TestRootCommandParam(t *testing.T) {
+	m, err := reasonr.LoadFS(fstest.MapFS{"m.rr": {Data: []byte(rootCommandModel)}}, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mach, err := m.Build(reasonr.Options{Test: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	programs := kernel.NewPrograms()
+	programs.Set(port.DefaultTenant, mach)
+	store := memory.NewStore(programs)
+	k, err := kernel.New(kernel.Config{Programs: programs, Store: store, Timers: store, Hub: memory.NewHub(false),
+		Clock: memory.NewClock(memory.DefaultNow)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := catalog{mach.Schema(): mach}
+	app := func(x kind.Executor, deps ports.EdgeDeps) http.Handler {
+		return appapi.New(x, deps, appapi.Options{Catalog: cat}).Handler()
+	}
+	s := httpapi.New(k, ports.EdgeDeps{Auth: auth.Chain{"Test": auth.Test{Catalog: programs}}},
+		httpapi.Options{AllPublic: true, Handlers: map[string]func(kind.Executor, ports.EdgeDeps) http.Handler{"/app/": app}})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	const user = "00000000-0000-0000-0000-0000000000b1"
+	do := func(method, path, body string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Test actor=User:"+user)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	var beacon int
+	for _, n := range mach.UI().App("Office").Nodes {
+		if n.Primitive == "Beacon" {
+			beacon = n.ID
+		}
+	}
+	if out := do("POST", "/app/Office/_app/"+strconv.Itoa(beacon)+"?param=ping", `{"target":"`+user+`","args":{"place":"Office · Home"}}`); out["status"] != "accepted" {
+		t.Fatalf("the root's command parameter: %v", out)
+	}
+	home := mach.UI().Screen("Home").Nodes[0]
+	if d := asMap(asMap(asMap(do("GET", "/app/Office/Home", "")["nodes"])[strconv.Itoa(home.ID)])["data"]); d["place"] != "Office · Home" {
+		t.Fatalf("seen: %v", d)
+	}
+}
