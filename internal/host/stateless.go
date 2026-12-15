@@ -638,6 +638,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		if x == nil && len(e.Listeners) > 0 {
 			return fmt.Errorf("the api role: the engine kind %q gives no executor", e.kindName)
 		}
+		if x != nil {
+			x = unavailableRetry{x}
+		}
 		for _, l := range e.Listeners {
 			start("api", func(ctx context.Context) error { return l.Serve(ctx, x, e.Edge) })
 		}
