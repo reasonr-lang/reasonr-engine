@@ -30,6 +30,10 @@ type Env struct {
 	// Manual is the manual driver (plan 0036): a person clicks the tests
 	// through the apps; nil — none.
 	Manual kind.TestDriver
+	// Mobile is the mobile driver (compiler plan 0044: the apps for phones
+	// on an emulator or a simulator, through Appium; the mobile module's,
+	// linked by the binary) or nil.
+	Mobile kind.TestDriver
 	// Serve starts a test mode server of the module module with the
 	// configuration config ("" — everything in memory) and the web runtime
 	// build ui ("" — the bundled one) for the api and web drivers without
@@ -59,8 +63,8 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	format := fl.String("format", "text", "output format: text or json")
 	verbose := fl.Bool("v", false, "print every test and its steps: errors, notifications, external requests")
 	determinism := fl.Bool("check-determinism", false, "run each command twice and compare the units of work (the memory driver)")
-	coverage := fl.String("coverage", "", "comma-separated coverage reports: ui — the app places no step went through (--driver web), transitions — the state machine transitions no test went through (--driver memory), model — the public commands and queries no test calls, the events no test raises, the errors no test expects (--driver memory)")
-	driverList := fl.String("driver", "memory", "comma-separated drivers: memory, api, web, mobile; a test runs on them in order")
+	coverage := fl.String("coverage", "", "comma-separated coverage reports: ui — the app places no step went through (--driver web or mobile), transitions — the state machine transitions no test went through (--driver memory), model — the public commands and queries no test calls, the events no test raises, the errors no test expects (--driver memory)")
+	driverList := fl.String("driver", "memory", "comma-separated drivers: memory, api, mcp, web, manual, mobile; a test runs on them in order")
 	serverURL := fl.String("url", "", "the test mode server address for api and web; without it the server starts in process")
 	cfgPath := fl.String("config", "", "the configuration of the server in process (engine.yaml); by default everything is in memory")
 	uiBuild := fl.String("ui", "", "the web runtime build the server in process serves: a directory or a dev server address (an app's own primitives, --driver manual and web); by default the bundled one")
@@ -76,6 +80,11 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if env.Manual != nil {
 		env.Manual.Flags(fl)
+	}
+	// After the web's: the mobile driver takes the UI drivers' common flags
+	// (--place, --artifacts, --timeout) the web driver defined.
+	if env.Mobile != nil {
+		env.Mobile.Flags(fl)
 	}
 	if err := fl.Parse(args); err != nil {
 		return 2
@@ -119,6 +128,9 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if slices.Contains(drivers, "manual") {
 		defer env.Manual.Close()
+	}
+	if slices.Contains(drivers, "mobile") {
+		defer env.Mobile.Close()
 	}
 	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov}
 	if *runRe != "" {
@@ -230,6 +242,9 @@ func parseCoverage(list string, drivers []string) (Coverage, error) {
 		switch k {
 		case "ui":
 			c.UI, need = true, "web"
+			if slices.Contains(drivers, "mobile") {
+				need = "mobile"
+			}
 		case "transitions":
 			c.Transitions = true
 		case "model":
@@ -258,8 +273,8 @@ func parseDrivers(list string, env Env, stderr io.Writer) ([]string, int) {
 		case slices.Contains(out, d):
 			fmt.Fprintf(stderr, "reasonr: driver %s is given twice\n", d)
 			return nil, 2
-		case d == "mobile":
-			fmt.Fprintln(stderr, "reasonr: there is no mobile driver yet")
+		case d == "mobile" && env.Mobile == nil:
+			fmt.Fprintln(stderr, "reasonr: --driver mobile needs a binary that links the mobile driver (github.com/tycheg/reasonr-mobile/driver), as reasonrd does")
 			return nil, 2
 		case d == "manual" && env.Manual == nil:
 			fmt.Fprintln(stderr, "reasonr: this binary has no manual driver")
@@ -426,9 +441,13 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 				return nil, nil, true
 			}
 			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs, Pick: runs.Pick})
-		case "web":
+		case "web", "mobile":
 			api := func(ctx context.Context) (kind.TestAPI, error) { return NewHTTPDriver(ctx, url, model, m.Schema()) }
-			runs, err := env.Web.Model(ctx, m, model, url, api)
+			ui := env.Web
+			if name == "mobile" {
+				ui = env.Mobile
+			}
+			runs, err := ui.Model(ctx, m, model, url, api)
 			if err != nil {
 				fmt.Fprintf(stderr, "reasonr: %s: %v\n", dir, err)
 				return nil, nil, true

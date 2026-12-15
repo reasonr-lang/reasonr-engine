@@ -115,6 +115,9 @@ func WorkerCommand(args []string, stdout, stderr io.Writer, env Env) int {
 	if containsString(drivers, "web") {
 		defer env.Web.Close()
 	}
+	if containsString(drivers, "mobile") {
+		defer env.Mobile.Close()
+	}
 	err := Work(context.Background(), WorkerOptions{Coordinator: *coord, Token: os.Getenv("REASONR_TEST_TOKEN"), Name: *name,
 		Slots: *slots, Drivers: drivers, URL: *url, Config: *cfg, Env: env, Stderr: stderr})
 	if err != nil && !errors.Is(err, context.Canceled) {
