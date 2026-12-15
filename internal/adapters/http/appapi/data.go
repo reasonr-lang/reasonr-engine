@@ -43,6 +43,10 @@ type Data struct {
 	// 0027): a change signal of other types does not reread the screen.
 	// Empty — no live node, or one whose reads are unknown.
 	Reads []string `json:"reads,omitempty"`
+	// Params are the screen parameters as their types read them: a string
+	// id written without quotes (?dealId=2019) is the string "2019" here,
+	// and the app passes it on as such.
+	Params map[string]json.RawMessage `json:"params,omitempty"`
 }
 
 type loader struct {
@@ -96,7 +100,25 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		s.fail(w, r, l.err)
 		return
 	}
-	data, err := json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes)})
+	params := map[string]json.RawMessage{}
+	for _, p := range sc.Params {
+		v, given := l.params[p.Name]
+		if !given || v == reasonr.None {
+			continue
+		}
+		t, err := typeOf(q.sc, p.Type)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		b, err := q.codec.Append(nil, q.a, t, v)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		params[p.Name] = b
+	}
+	data, err := json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes), Params: params})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -130,7 +152,12 @@ func (s *Server) screenParams(w http.ResponseWriter, r *http.Request, q *req, sc
 			out[p.Name] = reasonr.None
 			continue
 		}
-		v, err := q.codec.Decode(q.a, t, jsonText(raw[0]))
+		var v reasonr.Value
+		for _, text := range paramTexts(raw[0]) {
+			if v, err = q.codec.Decode(q.a, t, text); err == nil {
+				break
+			}
+		}
 		if err != nil {
 			invalid(w, p.Name, "type")
 			return nil, false
@@ -140,13 +167,17 @@ func (s *Server) screenParams(w http.ResponseWriter, r *http.Request, q *req, sc
 	return out, true
 }
 
-// jsonText is a parameter value as JSON: a bare string is quoted.
-func jsonText(s string) []byte {
+// paramTexts are the readings of a parameter value as JSON, in order: the
+// value itself when it is JSON, then the value as a string. A string
+// written without quotes may read as JSON of another type — the id 2019
+// of a record from an external system is a number — and a string
+// parameter takes it as written.
+func paramTexts(s string) [][]byte {
+	quoted, _ := json.Marshal(s)
 	if json.Valid([]byte(s)) {
-		return []byte(s)
+		return [][]byte{[]byte(s), quoted}
 	}
-	b, _ := json.Marshal(s)
-	return b
+	return [][]byte{quoted}
 }
 
 func (l *loader) state(id int) *State {

@@ -225,6 +225,10 @@ func TestScreenData(t *testing.T) {
 			t.Errorf("%s: Edit is hidden with status == searching: %s", who, r.raw)
 		}
 	}
+	// The parameters come back as their types read them.
+	if ps, _ := e.ok(e.do("GET", "/app/Admin/AdminOrder?orderId="+o1, adminS, "")).body["params"].(map[string]any); ps["orderId"] != o1 {
+		t.Errorf("screen parameters: %v", ps)
+	}
 	before := e.x.queries.Load()
 	r := e.ok(e.do("GET", "/app/Admin/AdminOrder?orderId="+o1, staff, ""))
 	if st, _ := nodes(r)[card].(map[string]any); st["hidden"] != true {
