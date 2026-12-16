@@ -132,6 +132,15 @@ type Role struct {
 	Run  func(ctx context.Context) error
 }
 
+// Readiness is an engine whose process is ready only at times (compiler
+// plan 0046): a process that keeps state — of a role with state — is
+// ready once it has caught up with the others, and an update moves to the
+// next instance only then. /readyz answers 503 while Ready returns an
+// error.
+type Readiness interface {
+	Ready(ctx context.Context) error
+}
+
 // Host is the shared part of the engine a kind gets.
 type Host interface {
 	// Config is engine.yaml; Settings is the kind's section in it.

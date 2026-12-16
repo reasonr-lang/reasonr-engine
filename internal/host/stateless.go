@@ -205,7 +205,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: metrics, Delivery: cfg.Delivery, Test: opts.Test, Demo: cfg.Demo, Issuers: issuers(cfg),
-		Workers: cfg.RequestWorkers, UI: opts.UI}
+		Workers: cfg.RequestWorkers, UI: opts.UI, Ready: e.ready}
 	switch {
 	case cfg.Crypto.KMS != nil:
 		var err error
@@ -764,6 +764,14 @@ func (e *Engine) serveMetrics(ctx context.Context) error {
 	return nil
 }
 
+// ready is the kind's readiness (kind.Readiness): ready when it has none.
+func (e *Engine) ready(ctx context.Context) error {
+	if r, ok := e.kind.(kind.Readiness); ok {
+		return r.Ready(ctx)
+	}
+	return nil
+}
+
 // serveHealth serves, in a process without the api role, its health at the
 // HTTP ingress's address: /healthz and /readyz for the probes, /metrics
 // (unless the metrics have their own address). No requests are served.
@@ -771,7 +779,13 @@ func (e *Engine) serveHealth(ctx context.Context) error {
 	mux := http.NewServeMux()
 	ok := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) }
 	mux.HandleFunc("GET /healthz", ok)
-	mux.HandleFunc("GET /readyz", ok)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := e.ready(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		ok(w, r)
+	})
 	if e.MetricsAddr == "" && e.Prometheus != nil {
 		mux.Handle("GET /metrics", e.Prometheus.Handler())
 	}

@@ -130,7 +130,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 		return nil, err
 	}
 	opts := httpapi.Options{Addr: addr, Metrics: d.MetricsHandler, AllPublic: d.Test, Issuers: d.Issuers, Files: d.Files, FileLinks: d.FileLinks,
-		Live: httpapi.Live{Changes: d.Changes}}
+		Live: httpapi.Live{Changes: d.Changes}, Ready: d.Ready}
 	// drain: how long a stopping process stays out of the balancer while
 	// it still serves (compiler plan 0046); 5 s, none in test mode.
 	drain := 5 * time.Second

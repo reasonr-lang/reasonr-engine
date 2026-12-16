@@ -29,6 +29,9 @@ import (
 
 // Deps are the shared dependencies of factories.
 type Deps struct {
+	// Ready is the engine's readiness for /readyz (kind.Readiness); nil —
+	// ready.
+	Ready func(ctx context.Context) error
 	// Files keeps uploaded files (compiler plan 0028).
 	Files kind.FileStore
 	// FileLinks signs the links to files' content (compiler plan 0028).
