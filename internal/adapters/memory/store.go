@@ -43,6 +43,9 @@ type Store struct {
 	forgets  []port.Forgotten     // the forget journal, when Store is a port.ForgetLog
 	features []port.FeatureRule   // the feature flag rollout (port.FeatureStore)
 	flagLog  []port.FeatureChange // the rollout change journal
+
+	archMu  sync.Mutex
+	archive map[port.Tenant][]archived // the imported history (kind.HistoryImporter)
 }
 
 var (
@@ -246,6 +249,9 @@ func (s *Store) DropTenant(_ context.Context, t port.Tenant) error {
 	delete(s.spaces, t)
 	s.keys.DropTenant(t)
 	s.ring.DropTenant(t)
+	s.archMu.Lock()
+	delete(s.archive, t)
+	s.archMu.Unlock()
 	return nil
 }
 

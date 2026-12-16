@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Basis** | [Roadmap](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md), item 47. The author's requirements of 2026-12-08:<ul><li>a list of tests to check by hand, made by hand or from a commit or a diff;</li><li>the list opens in its own tab; a test is chosen; its steps are shown with check marks;</li><li>the app opens in another tab, and the tester (a product engineer) clicks the test through by hand;</li><li>each step gets its check mark as the tester reaches it;</li><li>the goal is that a person checks the real UX.</li></ul> |
+| **Basis** | [Roadmap](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md), item 48. The author's requirements of 2026-12-08:<ul><li>a list of tests to check by hand, made by hand or from a commit or a diff;</li><li>the list opens in its own tab; a test is chosen; its steps are shown with check marks;</li><li>the app opens in another tab, and the tester (a product engineer) clicks the test through by hand;</li><li>each step gets its check mark as the tester reaches it;</li><li>the goal is that a person checks the real UX.</li></ul> |
 | **Status** | Done 2026-12-08 (§7); the coordinator of several testers is dropped |
 | **Branch** | `plan-0036` in reasonr-engine and reasonr-web |
 

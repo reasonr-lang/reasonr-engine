@@ -60,6 +60,10 @@ type Engine struct {
 	// Files keeps uploaded files; the api role sweeps the uploads no
 	// command took (compiler plan 0028).
 	Files kind.FileStore
+	// History is the store entity histories are read from: the event store
+	// (events:), else the main store; reasonrd import archives the
+	// imported history there (kind.HistoryImporter).
+	History any
 	// MetricsAddr is a separate /metrics address; "" — on the HTTP transport.
 	MetricsAddr string
 	// HealthAddr is the HTTP ingress's address: a process without the api
@@ -166,6 +170,17 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	var test, demo *testapi.API
 	if opts.Test {
 		test = &testapi.API{Programs: programs, Models: opts.Models, Clock: testapi.NewClock(), Demo: cfg.Demo}
+		// Another process's test tenants on the same stores run with this
+		// process's base model (shared test tenants, compiler plan 0046):
+		// two releases serving one database run each other's units.
+		if base := opts.Models["base"]; base != nil && programs.Adopt == nil {
+			programs.Adopt = func(t port.Tenant) reasonr.Interpreter {
+				if strings.HasPrefix(string(t), testapi.TenantPrefix) {
+					return base
+				}
+				return nil
+			}
+		}
 		e.test = test
 		if opts.Clock == nil {
 			opts.Clock = test.Clock
@@ -190,7 +205,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: metrics, Delivery: cfg.Delivery, Test: opts.Test, Demo: cfg.Demo, Issuers: issuers(cfg),
-		Workers: cfg.RequestWorkers, UI: opts.UI}
+		Workers: cfg.RequestWorkers, UI: opts.UI, Ready: e.ready}
 	switch {
 	case cfg.Crypto.KMS != nil:
 		var err error
@@ -394,6 +409,9 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	}
 	if h, ok := stores[cfg.Events].(kind.History); ok && cfg.Events != "" {
 		kc.Events = eventLog{store: h, coord: e.coordinator()}
+		e.History = h
+	} else {
+		e.History = e.Store
 	}
 	if e.Notifier != nil {
 		kc.Notify = e.Notifier.Notify
@@ -627,6 +645,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		if x == nil && len(e.Listeners) > 0 {
 			return fmt.Errorf("the api role: the engine kind %q gives no executor", e.kindName)
 		}
+		if x != nil {
+			x = unavailableRetry{x}
+		}
 		for _, l := range e.Listeners {
 			start("api", func(ctx context.Context) error { return l.Serve(ctx, x, e.Edge) })
 		}
@@ -743,6 +764,14 @@ func (e *Engine) serveMetrics(ctx context.Context) error {
 	return nil
 }
 
+// ready is the kind's readiness (kind.Readiness): ready when it has none.
+func (e *Engine) ready(ctx context.Context) error {
+	if r, ok := e.kind.(kind.Readiness); ok {
+		return r.Ready(ctx)
+	}
+	return nil
+}
+
 // serveHealth serves, in a process without the api role, its health at the
 // HTTP ingress's address: /healthz and /readyz for the probes, /metrics
 // (unless the metrics have their own address). No requests are served.
@@ -750,7 +779,13 @@ func (e *Engine) serveHealth(ctx context.Context) error {
 	mux := http.NewServeMux()
 	ok := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) }
 	mux.HandleFunc("GET /healthz", ok)
-	mux.HandleFunc("GET /readyz", ok)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := e.ready(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		ok(w, r)
+	})
 	if e.MetricsAddr == "" && e.Prometheus != nil {
 		mux.Handle("GET /metrics", e.Prometheus.Handler())
 	}

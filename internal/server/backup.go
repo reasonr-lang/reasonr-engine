@@ -23,7 +23,9 @@ import (
 
 // The logical backups (compiler plan 0042, P8; RFC §32): reasonrd export
 // writes a tenant's state in the canonical format, NDJSON — a header, the
-// entities, the timers, the sequence counters — and reasonrd import loads
+// entities, the files they refer to, the history, the timers, the
+// sequence counters —
+// and reasonrd import loads
 // it into an empty tenant of any store and engine kind; reasonrd verify
 // checks a store's state against the model. The values are the model's
 // canonical JSON, sensitive ones in the clear: a backup is kept encrypted,
@@ -140,30 +142,36 @@ func exportCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		defer out.Close()
 		w = out
 	}
-	n, err := export(ctx, t, port.Tenant(f.tenant), w)
+	n, missing, err := export(ctx, t, port.Tenant(f.tenant), w)
 	if err != nil {
 		fmt.Fprintf(stderr, "reasonrd export: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stderr, "reasonrd export: tenant %s: %d entities, %d timers, %d counters\n", f.tenant, n[0], n[1], n[2])
+	for _, id := range missing {
+		fmt.Fprintf(stderr, "reasonrd export: the file %s an entity refers to is not in the store\n", id)
+	}
+	fmt.Fprintf(stderr, "reasonrd export: tenant %s: %d entities, %d files, %d events, %d timers, %d counters\n", f.tenant, n[0], n[3], n[4], n[1], n[2])
 	return 0
 }
 
-func export(ctx context.Context, t *tool, tenant port.Tenant, w io.Writer) ([3]int, error) {
-	var n [3]int
+// export writes the tenant; n is the entities, the timers, the counters,
+// the files and the events; missing — the files the entities refer to the
+// store has not.
+func export(ctx context.Context, t *tool, tenant port.Tenant, w io.Writer) (n [5]int, missing []string, err error) {
 	sc, err := t.Programs.Schema(tenant)
 	if err != nil {
-		return n, err
+		return n, nil, err
 	}
 	reader, ok := t.Engine.Store.(kind.Reader)
 	if !ok {
-		return n, errors.New("the main store reads no entities")
+		return n, nil, errors.New("the main store reads no entities")
 	}
+	files := map[string]fileValue{}
 	bw := bufio.NewWriter(w)
 	enc := json.NewEncoder(bw)
 	vals := codecOf(sc)
 	if err := enc.Encode(exportHeader{Format: exportFormat, Tenant: string(tenant), Schema: schemaPrint(sc), At: time.Now().UTC()}); err != nil {
-		return n, err
+		return n, nil, err
 	}
 	err = t.Engine.Host().ExportEntities(ctx, reader, sc, tenant, func(a *reasonr.Arena, rows []kind.EntityState) error {
 		for _, r := range rows {
@@ -176,6 +184,9 @@ func export(ctx context.Context, t *tool, tenant port.Tenant, w io.Writer) ([3]i
 			if err != nil {
 				return fmt.Errorf("%s %s: %w", ti.Name, id, err)
 			}
+			if err := fieldFiles(sc, ti.Fields, state, files); err != nil {
+				return fmt.Errorf("%s %s: %w", ti.Name, id, err)
+			}
 			if err := enc.Encode(exportEntity{Entity: ti.Name, ID: id, Version: r.Version, State: state}); err != nil {
 				return err
 			}
@@ -184,21 +195,27 @@ func export(ctx context.Context, t *tool, tenant port.Tenant, w io.Writer) ([3]i
 		return nil
 	})
 	if err != nil {
-		return n, err
+		return n, nil, err
+	}
+	if n[3], missing, err = exportFiles(ctx, t.Engine.Files, tenant, files, enc); err != nil {
+		return n, missing, err
+	}
+	if n[4], err = exportHistory(ctx, t.Engine.History, tenant, enc); err != nil {
+		return n, missing, fmt.Errorf("the history: %w", err)
 	}
 	if tr, ok := t.Engine.Store.(kind.StateTransfer); ok {
 		a := reasonr.NewArena()
 		st, err := tr.ExportState(ctx, tenant, a)
 		if err != nil {
-			return n, fmt.Errorf("the timers: %w", err)
+			return n, missing, fmt.Errorf("the timers: %w", err)
 		}
 		for _, tm := range st.Timers {
 			line, err := timerLine(sc, vals, a, tm)
 			if err != nil {
-				return n, err
+				return n, missing, err
 			}
 			if err := enc.Encode(line); err != nil {
-				return n, err
+				return n, missing, err
 			}
 			n[1]++
 		}
@@ -209,12 +226,12 @@ func export(ctx context.Context, t *tool, tenant port.Tenant, w io.Writer) ([3]i
 		sort.Slice(refs, func(i, j int) bool { return refs[i] < refs[j] })
 		for _, r := range refs {
 			if err := enc.Encode(exportSequence{Sequence: sc.Type(r).Name, Value: st.Sequences[r]}); err != nil {
-				return n, err
+				return n, missing, err
 			}
 			n[2]++
 		}
 	}
-	return n, bw.Flush()
+	return n, missing, bw.Flush()
 }
 
 func timerLine(sc *reasonr.Schema, vals *codecs.Values, a *reasonr.Arena, tm kind.TimerState) (exportTimer, error) {
@@ -270,12 +287,13 @@ func importCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		fmt.Fprintf(stderr, "reasonrd import: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "reasonrd import: tenant %s: %d entities, %d timers, %d counters\n", f.tenant, n[0], n[1], n[2])
+	fmt.Fprintf(stdout, "reasonrd import: tenant %s: %d entities, %d files, %d events, %d timers, %d counters\n", f.tenant, n[0], n[3], n[4], n[1], n[2])
 	return 0
 }
 
-func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader) ([3]int, error) {
-	var n [3]int
+func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader) ([5]int, error) {
+	var n [5]int
+	var history []kind.ImportedEvent
 	sc, err := t.Programs.Schema(tenant)
 	if err != nil {
 		return n, err
@@ -324,6 +342,18 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 			return n, fmt.Errorf("line %d: %w", line, err)
 		}
 		switch {
+		case probe["event"] != nil:
+			ev, err := historyLine(vals, byName, ta, raw)
+			if err != nil {
+				return n, fmt.Errorf("line %d: %w", line, err)
+			}
+			history = append(history, ev)
+			n[4]++
+		case probe["file"] != nil:
+			if err := importFile(ctx, t.Engine.Files, tenant, raw); err != nil {
+				return n, fmt.Errorf("line %d: %w", line, err)
+			}
+			n[3]++
 		case probe["timer"] != nil: // a timer names its entity too: first
 			var tm exportTimer
 			_ = json.Unmarshal(raw, &tm)
@@ -369,6 +399,9 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 	}
 	if err := flush(); err != nil {
 		return n, err
+	}
+	if err := importHistory(ctx, t.Engine.History, tenant, ta, history); err != nil {
+		return n, fmt.Errorf("the history: %w", err)
 	}
 	if len(st.Timers) > 0 || len(st.Sequences) > 0 {
 		if tr == nil {
@@ -469,9 +502,25 @@ func verify(ctx context.Context, t *tool, tenant port.Tenant) (int, []string, er
 			n++
 			ti := sc.Type(r.Type)
 			id, _ := vals.Append(nil, a, idType(r.Type), r.ID)
-			if _, err := vals.AppendFields(nil, a, ti.Fields, r.State); err != nil {
+			state, err := vals.AppendFields(nil, a, ti.Fields, r.State)
+			if err != nil {
 				problems = append(problems, fmt.Sprintf("%s %s: does not read as the model's type: %v", ti.Name, id, err))
 				continue
+			}
+			refs := map[string]fileValue{}
+			if err := fieldFiles(sc, ti.Fields, state, refs); err != nil {
+				problems = append(problems, fmt.Sprintf("%s %s: %v", ti.Name, id, err))
+			}
+			for _, fid := range sortedFileIDs(refs) {
+				if t.Engine.Files == nil {
+					problems = append(problems, fmt.Sprintf("%s %s: refers to the file %s, the engine has no file store", ti.Name, id, fid))
+					continue
+				}
+				if _, err := t.Engine.Files.Stat(ctx, tenant, fid); errors.Is(err, kind.ErrNoFile) {
+					problems = append(problems, fmt.Sprintf("%s %s: the file %s is not in the store", ti.Name, id, fid))
+				} else if err != nil && !errors.Is(err, kind.ErrTestFile) {
+					return err
+				}
 			}
 			fields := a.Fields(r.State)
 			for _, ix := range ti.Indexes {

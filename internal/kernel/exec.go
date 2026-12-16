@@ -32,7 +32,7 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (*kind.C
 	call := req.Call
 	call.Caller.Tenant = string(req.Tenant)
 	call.Now = k.clock.Now(req.Tenant).Add(port.Offset(ctx))
-	call.Contexts = k.cfg.Contexts
+	call.Contexts = k.contexts()
 	k.features(req.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	if req.Idempotency != "" {
 		if res, err := k.remembered(ctx, req.Tenant, req.Idempotency, call.Now); res != nil || err != nil {
@@ -165,7 +165,10 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		k.forgotten(ctx, tenant, s, out)
 		return res, nil
 	}
-	return nil, fmt.Errorf("%w: the command was not committed in %d attempts", port.ErrConflict, k.cfg.Retries)
+	// The record contended for now (its own repeats after an outage among
+	// them): the transports answer 503, and the apps repeat it with its
+	// key a moment later.
+	return nil, fmt.Errorf("%w: %w: the command was not committed in %d attempts", port.ErrUnavailable, port.ErrConflict, k.cfg.Retries)
 }
 
 // conflictPause is a random pause before a repeat after a version
@@ -214,7 +217,7 @@ func (k *Kernel) reject(ctx context.Context, tenant port.Tenant, call reasonr.Co
 // into synchronous and asynchronous ones.
 func (k *Kernel) unit(s *reasonr.Schema, now time.Time, out *reasonr.Outcome, key string, fired reasonr.Value, res *kind.CommandResult) *kind.Unit {
 	w := out.Work
-	u := &kind.Unit{Arena: out.Arena, Work: w, Projections: w.Projections, Now: now, FiredTimer: fired, Contexts: k.cfg.Contexts}
+	u := &kind.Unit{Arena: out.Arena, Work: w, Projections: w.Projections, Now: now, FiredTimer: fired, Contexts: k.contexts()}
 	if key != "" {
 		u.Idempotency, u.Result, u.Expires = key, res, now.Add(k.cfg.IdempotencyTTL)
 	}
@@ -354,7 +357,7 @@ func (k *Kernel) Deliver(ctx context.Context, tenant port.Tenant, a *reasonr.Are
 		return nil, err
 	}
 	call := reasonr.CommandCall{
-		Entity: t, ID: id, Command: ev, Args: args, Arena: a, Event: true, Contexts: k.cfg.Contexts,
+		Entity: t, ID: id, Command: ev, Args: args, Arena: a, Event: true, Contexts: k.contexts(),
 		Caller: reasonr.Caller{Kind: reasonr.CallerMigration, Subject: reasonr.None, Tenant: string(tenant)},
 		Now:    k.clock.Now(tenant),
 	}

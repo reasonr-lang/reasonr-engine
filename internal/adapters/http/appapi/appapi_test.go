@@ -32,10 +32,15 @@ func (c catalog) UI(sc *reasonr.Schema) *reasonr.Model { return c[sc] }
 type counting struct {
 	kind.Executor
 	queries atomic.Int32
+	// fail is the queries' error, nil — none.
+	fail error
 }
 
 func (c *counting) Query(ctx context.Context, r *kind.QueryRequest) (*reasonr.QueryOutcome, error) {
 	c.queries.Add(1)
+	if c.fail != nil {
+		return nil, c.fail
+	}
 	return c.Executor.Query(ctx, r)
 }
 
@@ -80,6 +85,7 @@ func newEnvWith(t *testing.T, opts appapi.Options) *env {
 }
 
 type response struct {
+	model  string // the Reasonr-Model header
 	status int
 	body   map[string]any
 	raw    string
@@ -106,7 +112,7 @@ func (e *env) doAs(method, path, who, actAs, body string) response {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
-	r := response{status: resp.StatusCode, raw: string(raw)}
+	r := response{status: resp.StatusCode, raw: string(raw), model: resp.Header.Get(appapi.ModelHeader)}
 	_ = json.Unmarshal(raw, &r.body)
 	return r
 }
@@ -218,6 +224,10 @@ func TestScreenData(t *testing.T) {
 		if es, _ := nodes(r)[edit].(map[string]any); es != nil && es["hidden"] == true {
 			t.Errorf("%s: Edit is hidden with status == searching: %s", who, r.raw)
 		}
+	}
+	// The parameters come back as their types read them.
+	if ps, _ := e.ok(e.do("GET", "/app/Admin/AdminOrder?orderId="+o1, adminS, "")).body["params"].(map[string]any); ps["orderId"] != o1 {
+		t.Errorf("screen parameters: %v", ps)
 	}
 	before := e.x.queries.Load()
 	r := e.ok(e.do("GET", "/app/Admin/AdminOrder?orderId="+o1, staff, ""))

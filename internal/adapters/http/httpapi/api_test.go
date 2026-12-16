@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -274,6 +275,14 @@ func TestStatuses(t *testing.T) {
 	r = e.do("GET", "/api/Customer/Profile?after=5", as("Customer", c1), "")
 	if r.status != 503 || r.header.Get("Retry-After") == "" || errorName(r) != "notReady" {
 		t.Errorf("notReady: %d %s", r.status, r.raw)
+	}
+	// The store switching over (compiler plan 0046): 503, which the apps
+	// repeat; a command too, with its idempotency key.
+	x.queryErr, x.commandErr = fmt.Errorf("load: %w", port.ErrUnavailable), fmt.Errorf("commit: %w", port.ErrUnavailable)
+	for _, r := range []response{e.do("GET", "/api/Customer/Profile", as("Customer", c1), ""), e.do("POST", "/api/Driver/"+d1+"/GoOnline", as("Driver", d1), ``)} {
+		if r.status != 503 || r.header.Get("Retry-After") == "" || r.body["error"] != "unavailable" {
+			t.Errorf("unavailable: %d %s", r.status, r.raw)
+		}
 	}
 }
 

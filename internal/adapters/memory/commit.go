@@ -149,6 +149,7 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 	if result != nil {
 		sp.remember(u, result)
 	}
+	seal.Publish()
 	return pos, nil
 }
 
@@ -495,6 +496,7 @@ func (s *Store) PutEntities(ctx context.Context, tenant port.Tenant, a *reasonr.
 			return err
 		}
 	}
+	seal.Publish()
 	return nil
 }
 

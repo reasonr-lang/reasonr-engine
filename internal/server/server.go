@@ -170,8 +170,12 @@ type common struct {
 	snap string
 	// plan prints what the schemas' change would do instead of doing it
 	// (reasonrd migrate --plan).
-	plan   bool
-	stdout io.Writer
+	plan bool
+	// refuseRows refuses a plan whose locks make writes wait on a table
+	// of more rows (reasonrd migrate --plan --refuse-rows); nil or < 0 —
+	// none refused.
+	refuseRows *int64
+	stdout     io.Writer
 }
 
 func newCommon(name string, stderr io.Writer) *common {
@@ -290,6 +294,7 @@ func (c *common) planSchemas(ctx context.Context, stderr io.Writer) int {
 	}
 	sort.Strings(names)
 	out := c.stdout
+	var refused []string
 	for _, name := range names {
 		ss, ok := c.engine.Stores[name].(ports.SchemaStore)
 		if !ok {
@@ -324,6 +329,7 @@ func (c *common) planSchemas(ctx context.Context, stderr io.Writer) int {
 				continue
 			}
 			var total time.Duration
+			var blocked []string
 			for _, st := range plan.Steps {
 				total += st.Took
 				times := ""
@@ -331,6 +337,19 @@ func (c *common) planSchemas(ctx context.Context, stderr io.Writer) int {
 					times = fmt.Sprintf(" ×%d", st.Times)
 				}
 				fmt.Fprintf(out, "  %s%s (%s)\n", st.Statement, times, st.Took.Round(time.Millisecond))
+				// The locks writes wait on, held until the migration commits
+				// (compiler plan 0046).
+				for _, lk := range st.Blocks {
+					waits := "writes"
+					if lk.Reads {
+						waits = "reads and writes"
+					}
+					fmt.Fprintf(out, "    ! %s to %s (about %d rows) wait from here until the commit (%s)\n", waits, lk.Table, lk.Rows, lk.Mode)
+					blocked = append(blocked, lk.Table)
+					if c.refuseRows != nil && *c.refuseRows >= 0 && lk.Rows > *c.refuseRows {
+						refused = append(refused, fmt.Sprintf("%s (about %d rows)", lk.Table, lk.Rows))
+					}
+				}
 			}
 			tables := make([]string, 0, len(plan.Rewrite))
 			for t := range plan.Rewrite {
@@ -340,12 +359,25 @@ func (c *common) planSchemas(ctx context.Context, stderr io.Writer) int {
 			for _, t := range tables {
 				fmt.Fprintf(out, "  then %s: %d rows rewritten\n", t, plan.Rewrite[t])
 			}
-			if len(plan.Steps) == 0 && len(tables) == 0 {
+			if len(plan.Later) > 0 {
+				fmt.Fprintln(out, "  after the transaction, taking no lock writes wait on:")
+				for _, st := range plan.Later {
+					fmt.Fprintf(out, "    %s\n", st.Statement)
+				}
+			}
+			if len(plan.Steps) == 0 && len(tables) == 0 && len(plan.Later) == 0 {
 				fmt.Fprintln(out, "  nothing to change")
 			} else {
 				fmt.Fprintf(out, "  %d statements, %s in a transaction rolled back\n", len(plan.Steps), total.Round(time.Millisecond))
 			}
+			if len(blocked) > 0 {
+				fmt.Fprintf(out, "  writes wait on %s for the transaction's time\n", strings.Join(blocked, ", "))
+			}
 		}
+	}
+	if len(refused) > 0 {
+		fmt.Fprintf(stderr, "reasonrd: the migration makes writes wait on %s: above --refuse-rows %d; split the change (compiler plan 0046)\n", strings.Join(refused, ", "), *c.refuseRows)
+		return 1
 	}
 	return 0
 }
@@ -469,8 +501,10 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	name := c.fs.String("run", "", "a manual migration of the model")
 	plan := c.fs.Bool("plan", false, "print what bringing the stores to the models would do, without doing it: the statements and their time in a transaction rolled back, the rows rewritten (run it on a copy, a drill's restore)")
 	c.plan = hasFlag(args, "plan")
+	c.refuseRows = c.fs.Int64("refuse-rows", -1, "with --plan: exit 1 when a statement makes writes wait, until the migration commits, on a table of more rows than this (the pipeline's limit, compiler plan 0046)")
 	c.stdout = stdout
 	tenant := c.fs.String("tenant", "", "a data tenant; by default — all with this migration")
+	finish := c.fs.Bool("finish", false, "after a rollout: fill again the key columns the migration added on tables with rows, which the previous release did not write while it ran (compiler plan 0046)")
 	// An engine that runs elsewhere (another process): migrate works through
 	// it as a tool process, a manual migration goes through the kind; when the
 	// configuration does not say how to reach it, only the store schema.
@@ -490,6 +524,27 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := c.engine.EnsureTopics(ctx, true); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
+	}
+	if *finish {
+		names := make([]string, 0, len(c.engine.Stores))
+		for name := range c.engine.Stores {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			kf, ok := c.engine.Stores[name].(ports.KeyFinisher)
+			if !ok {
+				continue
+			}
+			for _, mi := range c.models {
+				n, err := kf.FinishKeys(ctx, mi.name, mi.model.Schema(), mi.tenants)
+				if err != nil {
+					fmt.Fprintf(stderr, "reasonrd: store %s, model %s: %v\n", name, mi.name, err)
+					return 1
+				}
+				c.log.Info("the keys are filled again after the rollout", "store", name, "model", mi.name, "rows", n)
+			}
+		}
 	}
 	if *name == "" {
 		c.log.Info("the store schema is brought up to the models", "models", len(c.models))

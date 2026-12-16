@@ -132,6 +132,15 @@ type Role struct {
 	Run  func(ctx context.Context) error
 }
 
+// Readiness is an engine whose process is ready only at times (compiler
+// plan 0046): a process that keeps state — of a role with state — is
+// ready once it has caught up with the others, and an update moves to the
+// next instance only then. /readyz answers 503 while Ready returns an
+// error.
+type Readiness interface {
+	Ready(ctx context.Context) error
+}
+
 // Host is the shared part of the engine a kind gets.
 type Host interface {
 	// Config is engine.yaml; Settings is the kind's section in it.
@@ -240,6 +249,9 @@ type KernelConfig struct {
 	IdempotencyTTL  time.Duration
 	// Contexts are the bounded contexts the process serves; nil — all.
 	Contexts []string
+	// ContextsOf, when set, gives them now in place of Contexts: a kind
+	// whose parts take bounded contexts from each other while they run.
+	ContextsOf func() []string
 	// OnRequests is called after a unit with external requests.
 	OnRequests func()
 	// Notify gets the notifications of each committed unit (the bus).
@@ -326,6 +338,7 @@ type MemoryStore interface {
 	EffectSource
 	RequestQueue
 	StateTransfer
+	ContextTransfer
 	EntitySink
 	port.FeatureStore
 	// Position is the last committed position; StartPositions continues the
@@ -348,6 +361,10 @@ type MemoryStore interface {
 	UniqueKey(tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, in *reasonr.IndexInfo, state, id reasonr.Value) (key string, taken, ok bool, err error)
 	Evict(ctx context.Context, tenant port.Tenant, evict func(t reasonr.TypeRef, key string, last port.Position) bool) map[reasonr.TypeRef][]string
 	DropTenant(ctx context.Context, t port.Tenant) error
+	// Translate re-encodes a tenant's state from the schema numbers of
+	// tr.From() into those of the program its catalog gives it now: a kind
+	// that changes a running tenant's program (RFC §32).
+	Translate(t port.Tenant, tr *reasonr.Translator) error
 }
 
 // FeatureResolver is the feature flag rollout: the flags of a caller,

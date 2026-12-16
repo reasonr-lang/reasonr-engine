@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
@@ -29,6 +30,29 @@ type EventLog interface {
 	Reached(ctx context.Context, tenant port.Tenant, after port.Position) (bool, error)
 }
 
+// HistoryImporter is a store of entity histories (the event store, else the
+// main store) that takes the history a logical import brings (RFC §32):
+// reasonrd import archives it, histories read it after the tenant's own
+// events, nothing reacts to it.
+type HistoryImporter interface {
+	ImportHistory(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []ImportedEvent) error
+	// ExportHistory passes every event of the tenant to fn: the archive in
+	// its order, then the tenant's own events by position.
+	ExportHistory(ctx context.Context, tenant port.Tenant, fn func(port.EventRecord) error) error
+}
+
+// ImportedEvent is an event of an imported history: the entity, the event
+// (a method of its type), its arguments (personal ones none), when, and
+// its number in the archive (from 1, in the order of time).
+type ImportedEvent struct {
+	Type  reasonr.TypeRef
+	ID    reasonr.Value
+	Event reasonr.MethodRef
+	Args  reasonr.Value
+	At    time.Time
+	Seq   int
+}
+
 // EventsConsumer is the effect stream consumer that writes the event store:
 // its cursor is the position up to which the events are written.
 const EventsConsumer = "events"
@@ -46,7 +70,7 @@ func ParseHistoryCursor(s string) (port.HistoryCursor, error) {
 	p, q, ok := strings.Cut(s, ".")
 	pos, err1 := strconv.ParseUint(p, 10, 64)
 	seq, err2 := strconv.Atoi(q)
-	if !ok || err1 != nil || err2 != nil || pos == 0 || seq < 0 {
+	if !ok || err1 != nil || err2 != nil || seq < 0 || pos == 0 && seq == 0 {
 		return port.HistoryCursor{}, fmt.Errorf("invalid history cursor %q", s)
 	}
 	return port.HistoryCursor{Position: port.Position(pos), Seq: seq}, nil

@@ -1,0 +1,59 @@
+package host
+
+import (
+	"context"
+	"time"
+
+	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/ports"
+	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/port"
+)
+
+// UnavailableWait is how long a request the store answered unavailable for
+// now is repeated before the transports answer 503 (compiler plan 0046,
+// Z4): a primary's switchover lasts about a second, which then costs the
+// user that second rather than the apps' growing waits between repeats.
+var UnavailableWait = 3 * time.Second
+
+// unavailableRetry repeats a request, every 100 ms, while the store is
+// unavailable for now. A query always; a command only with its
+// idempotency key: its response is stored with its unit of work, so a
+// commit whose answer was lost is not made twice.
+type unavailableRetry struct {
+	kind.Executor
+}
+
+func (r unavailableRetry) Command(ctx context.Context, req *kind.CommandRequest) (*kind.CommandResult, error) {
+	if req.Idempotency == "" {
+		return r.Executor.Command(ctx, req)
+	}
+	return repeatUnavailable(ctx, func() (*kind.CommandResult, error) { return r.Executor.Command(ctx, req) })
+}
+
+func (r unavailableRetry) Query(ctx context.Context, req *kind.QueryRequest) (*reasonr.QueryOutcome, error) {
+	return repeatUnavailable(ctx, func() (*reasonr.QueryOutcome, error) { return r.Executor.Query(ctx, req) })
+}
+
+// Features keeps the executor's feature flags visible to the transports.
+func (r unavailableRetry) Features() kind.FeatureSource {
+	if fx, ok := r.Executor.(ports.FeatureExecutor); ok {
+		return fx.Features()
+	}
+	return nil
+}
+
+func repeatUnavailable[T any](ctx context.Context, f func() (T, error)) (T, error) {
+	deadline := time.Now().Add(UnavailableWait)
+	for {
+		v, err := f()
+		if err == nil || !port.Unavailable(err) || !time.Now().Before(deadline) {
+			return v, err
+		}
+		select {
+		case <-ctx.Done():
+			return v, err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}

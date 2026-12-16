@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
@@ -43,6 +45,10 @@ type Data struct {
 	// 0027): a change signal of other types does not reread the screen.
 	// Empty — no live node, or one whose reads are unknown.
 	Reads []string `json:"reads,omitempty"`
+	// Params are the screen parameters as their types read them: a string
+	// id written without quotes (?dealId=2019) is the string "2019" here,
+	// and the app passes it on as such.
+	Params map[string]json.RawMessage `json:"params,omitempty"`
 }
 
 type loader struct {
@@ -96,7 +102,25 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		s.fail(w, r, l.err)
 		return
 	}
-	data, err := json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes)})
+	params := map[string]json.RawMessage{}
+	for _, p := range sc.Params {
+		v, given := l.params[p.Name]
+		if !given || v == reasonr.None {
+			continue
+		}
+		t, err := typeOf(q.sc, p.Type)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		b, err := q.codec.Append(nil, q.a, t, v)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		params[p.Name] = b
+	}
+	data, err := json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes), Params: params})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -130,7 +154,12 @@ func (s *Server) screenParams(w http.ResponseWriter, r *http.Request, q *req, sc
 			out[p.Name] = reasonr.None
 			continue
 		}
-		v, err := q.codec.Decode(q.a, t, jsonText(raw[0]))
+		var v reasonr.Value
+		for _, text := range paramTexts(raw[0]) {
+			if v, err = q.codec.Decode(q.a, t, text); err == nil {
+				break
+			}
+		}
 		if err != nil {
 			invalid(w, p.Name, "type")
 			return nil, false
@@ -140,13 +169,17 @@ func (s *Server) screenParams(w http.ResponseWriter, r *http.Request, q *req, sc
 	return out, true
 }
 
-// jsonText is a parameter value as JSON: a bare string is quoted.
-func jsonText(s string) []byte {
+// paramTexts are the readings of a parameter value as JSON, in order: the
+// value itself when it is JSON, then the value as a string. A string
+// written without quotes may read as JSON of another type — the id 2019
+// of a record from an external system is a number — and a string
+// parameter takes it as written.
+func paramTexts(s string) [][]byte {
+	quoted, _ := json.Marshal(s)
 	if json.Valid([]byte(s)) {
-		return []byte(s)
+		return [][]byte{[]byte(s), quoted}
 	}
-	b, _ := json.Marshal(s)
-	return b
+	return [][]byte{quoted}
 }
 
 func (l *loader) state(id int) *State {
@@ -359,7 +392,7 @@ func (l *loader) query(n *reasonr.UINode) bool {
 		l.state(n.ID).Pending = true
 		return false
 	}
-	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant, After: l.after,
+	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant, After: l.after, Schema: q.sc,
 		Call: reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: q.a, Caller: q.caller}})
 	if err != nil {
 		l.err = err
@@ -533,7 +566,7 @@ func (l *loader) value(a reasonr.UIArg, r *row) (reasonr.Value, bool) {
 		v, ok := l.params[a.Field]
 		return v, ok
 	case reasonr.UIFromMe:
-		return l.q.caller.Subject, l.q.caller.Subject.Kind != reasonr.KindNone
+		return l.me(a.Type)
 	case reasonr.UIFromData:
 		if d, ok := l.data[a.Node]; ok {
 			return l.recordField(d, a.Field)
@@ -548,6 +581,40 @@ func (l *loader) value(a reasonr.UIArg, r *row) (reasonr.Value, bool) {
 		}
 	}
 	return reasonr.None, false
+}
+
+// me is the caller's identifier as the actor the layout reads it as: in
+// an app one user enters as several actors (Crm.Staff, Surveys.Staff are
+// both Auth.User), me on a Surveys screen is Surveys.Staff with the same
+// identifier.
+func (l *loader) me(want string) (reasonr.Value, bool) {
+	me := l.q.caller.Subject
+	if me.Kind == reasonr.KindNone {
+		return reasonr.None, false
+	}
+	ti := l.q.sc.Lookup(strings.TrimSuffix(strings.TrimSuffix(want, "?"), ".Id"))
+	if ti == nil || ti.Ref == me.Type {
+		return me, true
+	}
+	if ti.ActsAs(l.q.caller.Actor) || oneUser(l.q.sc, ti, l.q.caller.Actor) {
+		me.Type = ti.Ref
+	}
+	return me, true
+}
+
+// oneUser reports whether actor t and the caller's actor are acted as by
+// one actor: the same user in two bounded contexts.
+func oneUser(sc *reasonr.Schema, t *reasonr.TypeInfo, actor reasonr.TypeRef) bool {
+	c := sc.Type(actor)
+	if c == nil {
+		return false
+	}
+	for _, x := range t.Callers {
+		if slices.Contains(c.Callers, x) {
+			return true
+		}
+	}
+	return false
 }
 
 // recordField is a value object field by name.
@@ -614,11 +681,18 @@ func invalidBody(path, rule string) []byte {
 	return body
 }
 
-// fail answers 500 and logs the reason.
+// fail answers 500 and logs the reason; a store unavailable for now 503,
+// which the apps repeat.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, port.ErrNotReady) {
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"notReady"}]}`))
+		return
+	}
+	if port.Unavailable(err) {
+		s.log.Warn("appapi: the store is unavailable for now", "path", r.URL.Path, "error", err)
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"unavailable"}]}`))
 		return
 	}
 	s.log.Error("appapi", "path", r.URL.Path, "error", err)

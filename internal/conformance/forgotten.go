@@ -62,8 +62,9 @@ func testPersonalTimers(t *testing.T, sf Factory) {
 }
 
 // testPersonalReplay: a response by idempotency key keeps the personal
-// arguments of notifications and errors encrypted; a command repeated after
-// forget gets none in them.
+// arguments of notifications encrypted; a command repeated after forget
+// gets none in them. An error carries no personal argument (E0908): its
+// response repeats as it was.
 func testPersonalReplay(t *testing.T, sf Factory) {
 	f := newPersonal(t, sf)
 	p1 := f.id("Person")
@@ -76,14 +77,14 @@ func testPersonalReplay(t *testing.T, sf Factory) {
 			notes = append(notes, textOf(res.Arena, res.Arena.Elems(n.Args.Value())[0]))
 		}
 		for _, be := range res.Errors {
-			errs = append(errs, textOf(res.Arena, res.Arena.Elems(be.Args.Value())[0]))
+			errs = append(errs, be.Name)
 		}
 		return notes, errs, res.Replayed
 	}
 	if notes, _, _ := call("call-ok", false); !slices.Equal(notes, []string{phoneA}) {
 		t.Fatalf("notifications: %v", notes)
 	}
-	if _, errs, _ := call("call-fail", true); !slices.Equal(errs, []string{phoneA}) {
+	if _, errs, _ := call("call-fail", true); !slices.Equal(errs, []string{"wrongPhone"}) {
 		t.Fatalf("errors: %v", errs)
 	}
 	f.noPlaintext(phoneA)
@@ -96,7 +97,7 @@ func testPersonalReplay(t *testing.T, sf Factory) {
 	if notes, _, replayed := call("call-ok", false); !replayed || !slices.Equal(notes, []string{"none"}) {
 		t.Errorf("a repeated notification after forget: %v, replayed %v", notes, replayed)
 	}
-	if _, errs, replayed := call("call-fail", true); !replayed || !slices.Equal(errs, []string{"none"}) {
+	if _, errs, replayed := call("call-fail", true); !replayed || !slices.Equal(errs, []string{"wrongPhone"}) {
 		t.Errorf("a repeated error after forget: %v, replayed %v", errs, replayed)
 	}
 }

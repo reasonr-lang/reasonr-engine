@@ -40,7 +40,20 @@ func placeOf(nodes []reasonr.UINode, id int, place *reasonr.UINode) (*reasonr.UI
 	return nil, false
 }
 
+// appRoot names the app's root layout in a place's address: /app/{app}/_app/{node}.
+const appRoot = "_app"
+
 func placeNode(r *http.Request, q *req) (*reasonr.UIScreen, *reasonr.UINode) {
+	if r.PathValue("screen") == appRoot {
+		// The app's root layout: the menu and what stands beside it — a
+		// primitive there may call its command parameter (presence).
+		sc := &reasonr.UIScreen{Nodes: q.app.Nodes}
+		ref := r.PathValue("node")
+		if id, err := strconv.Atoi(ref); err == nil {
+			return sc, sc.Node(id)
+		}
+		return sc, byKey(sc.Nodes, ref)
+	}
 	sc := q.model.UI().Screen(r.PathValue("screen"))
 	if sc == nil || !contains(q.app.Screens, sc.Name) {
 		return nil, nil
@@ -119,7 +132,7 @@ func (s *Server) placeQuery(w http.ResponseWriter, r *http.Request, q *req) {
 		invalidArgs(w, err)
 		return
 	}
-	out, err := s.x.Query(r.Context(), &kind.QueryRequest{Tenant: q.tenant, After: after, Via: via,
+	out, err := s.x.Query(r.Context(), &kind.QueryRequest{Tenant: q.tenant, After: after, Via: via, Schema: q.sc,
 		Call: reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: q.a, Caller: q.caller}})
 	if err != nil {
 		s.fail(w, r, err)
@@ -151,21 +164,39 @@ func (s *Server) placeQuery(w http.ResponseWriter, r *http.Request, q *req) {
 	writeJSON(w, http.StatusOK, data)
 }
 
-// command is the body of a place POST: the target and the command arguments in canonical JSON.
+// command is the body of a place POST: the target and the command arguments
+// in canonical JSON, and the screen's parameters when the layout computes
+// the target from them.
 type command struct {
-	Target json.RawMessage `json:"target"`
-	Args   json.RawMessage `json:"args"`
+	Target json.RawMessage            `json:"target"`
+	Args   json.RawMessage            `json:"args"`
+	Params map[string]json.RawMessage `json:"params"`
 }
 
-// placeCommand is POST /app/{app}/{screen}/{node}: a place command; the
-// response is as in the model API (RFC §31.3).
+// placeCommand is POST /app/{app}/{screen}/{node}[?param=name]: a place
+// command, or a primitive's command parameter (a board moving a card) that
+// the primitive calls for a row of its data; the response is as in the
+// model API (RFC §31.3).
 func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 	sc, n := placeNode(r, q)
-	if n == nil || n.Bind == nil || !n.Bind.Command {
+	if n == nil {
 		http.NotFound(w, r)
 		return
 	}
-	ti, mi := methodOf(q.sc, n.Bind)
+	bind := n.Bind
+	if name := r.URL.Query().Get("param"); name != "" {
+		bind = nil
+		for _, pv := range n.Params {
+			if pv.Name == name && pv.Command != nil {
+				bind = pv.Command
+			}
+		}
+	}
+	if bind == nil || !bind.Command {
+		http.NotFound(w, r)
+		return
+	}
+	ti, mi := methodOf(q.sc, bind)
 	if mi == nil || ti.ID == reasonr.IDNone {
 		http.NotFound(w, r)
 		return
@@ -195,10 +226,17 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 		return
 	}
 	id := reasonr.None // a create command: the engine issues the identifier
-	if t := n.Bind.Target; t != nil && t.From == reasonr.UIFromExpr && t.Expr != nil && !mi.Create {
-		// A target the layout computes, such as a constant identifier
-		// ([Policy.Id("policy")].SetCap): the server's, not the client's.
-		l := &loader{s: s, q: q, ctx: r.Context(), data: map[int]typed{}, out: map[string]*State{}}
+	if t := bind.Target; t != nil && t.From == reasonr.UIFromExpr && t.Expr != nil && !mi.Create {
+		// A target the layout computes — a constant identifier
+		// ([Policy.Id("policy")].SetCap), or one from the screen's
+		// parameters and me ([WeekPlan.Id(WeekKey(seller, monday))].Set):
+		// the server's, not the client's.
+		params, ok := s.bodyParams(q, sc, body.Params)
+		if !ok {
+			invalid(w, "params", "type")
+			return
+		}
+		l := &loader{s: s, q: q, ctx: r.Context(), params: params, data: map[int]typed{}, out: map[string]*State{}}
 		if v, ok := l.expr(t.Expr, nil); ok && l.err == nil && v.Kind == reasonr.KindID && v.Type == ti.Ref {
 			id = v
 		}
@@ -233,7 +271,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 			cw.id, _ = q.codec.Append(nil, q.a, reasonr.Type{Kind: reasonr.KindID, Ref: ti.Ref}, id)
 		}
 	}
-	res, err := s.x.Command(r.Context(), &kind.CommandRequest{Tenant: q.tenant, Idempotency: r.Header.Get("Idempotency-Key"),
+	res, err := s.x.Command(r.Context(), &kind.CommandRequest{Tenant: q.tenant, Idempotency: r.Header.Get("Idempotency-Key"), Schema: q.sc,
 		Call: reasonr.CommandCall{Entity: ti.Ref, ID: id, Command: mi.Ref, Args: args, Arena: q.a, Caller: q.caller}})
 	if err != nil {
 		s.fail(w, r, err)
@@ -329,4 +367,27 @@ func (s *Server) actorText(q *req) string {
 		return ""
 	}
 	return ti.Name + ":" + strings.Trim(string(b), `"`)
+}
+
+// bodyParams decodes the screen parameters a command's body carries, by
+// the screen's types; a parameter not sent is none.
+func (s *Server) bodyParams(q *req, sc *reasonr.UIScreen, raw map[string]json.RawMessage) (map[string]reasonr.Value, bool) {
+	out := map[string]reasonr.Value{}
+	for _, p := range sc.Params {
+		v, given := raw[p.Name]
+		if !given || string(v) == "null" {
+			out[p.Name] = reasonr.None
+			continue
+		}
+		t, err := typeOf(q.sc, p.Type)
+		if err != nil {
+			return nil, false
+		}
+		x, err := q.codec.Decode(q.a, t, v)
+		if err != nil {
+			return nil, false
+		}
+		out[p.Name] = x
+	}
+	return out, true
 }

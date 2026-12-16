@@ -35,7 +35,11 @@ func TestHistoryPage(t *testing.T) {
 	if c, err := ParseHistoryCursor("7.2"); err != nil || c != (port.HistoryCursor{Position: 7, Seq: 2}) || !c.Before(7, 1) || c.Before(7, 2) || !c.Before(3, 9) {
 		t.Errorf("cursor 7.2: %+v %v", c, err)
 	}
-	for _, bad := range []string{"x", "0.1", "7", "7.-1", "7.x"} {
+	// a cursor in the archived history (port.HistoryArchive): position 0
+	if c, err := ParseHistoryCursor("0.3"); err != nil || c != (port.HistoryCursor{Position: 0, Seq: 3}) || !c.Before(0, 2) || c.Before(0, 3) || c.Before(1, 0) {
+		t.Errorf("cursor 0.3: %+v %v", c, err)
+	}
+	for _, bad := range []string{"x", "0.0", "7", "7.-1", "7.x"} {
 		if _, err := ParseHistoryCursor(bad); err == nil {
 			t.Errorf("cursor %q is accepted", bad)
 		}

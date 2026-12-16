@@ -19,6 +19,9 @@ import (
 // that acts as a configurable actor through an ACL (actor Employee =
 // Auth.User) holds that actor's permissions, as the kernel checks.
 func (l *loader) permitted(ti *reasonr.TypeInfo, mi *reasonr.MethodInfo) bool {
+	if acting.ByRole(l.q.caller, mi) {
+		return true // a role the caller holds admits it, as the kernel checks
+	}
 	held := l.grants(acting.As(l.q.sc, l.q.caller, ti, mi))
 	return held == nil || !mi.Public || l.q.sc.Permits(held, ti, mi)
 }
@@ -48,7 +51,7 @@ func (l *loader) grants(c reasonr.Caller) map[string]bool {
 	}
 	actor := c.Actor
 	c.Kind = reasonr.CallerMigration // the grants query is private
-	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant,
+	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant, Schema: q.sc,
 		Call: reasonr.QueryCall{Type: actor, Query: m.Ref, Args: q.a.Record(0, c.Subject), Arena: q.a, Caller: c}})
 	if err != nil {
 		return nil

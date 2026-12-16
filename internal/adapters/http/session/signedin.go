@@ -75,7 +75,7 @@ func (n *SignedIn) Call(ctx context.Context, token string, claims map[string]any
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	res, err := n.X.Command(ctx, &kind.CommandRequest{Tenant: tenant,
+	res, err := n.X.Command(ctx, &kind.CommandRequest{Tenant: tenant, Schema: sc,
 		Call: reasonr.CommandCall{Entity: ti.Ref, ID: caller.Subject, Command: mi.Ref, Args: rec, Arena: a, Caller: caller}})
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)

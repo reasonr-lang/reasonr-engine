@@ -75,6 +75,17 @@ func (m *Memory) Put(_ context.Context, tenant port.Tenant, name, media, owner s
 	return f, nil
 }
 
+// Restore stores a file with its value, taken (kind.FileRestorer).
+func (m *Memory) Restore(_ context.Context, tenant port.Tenant, f reasonr.File, data []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.files[tenant] == nil {
+		m.files[tenant] = map[string]memFile{}
+	}
+	m.files[tenant][f.ID] = memFile{f: f, data: data, at: time.Now(), attached: true}
+	return nil
+}
+
 func (m *Memory) Open(_ context.Context, tenant port.Tenant, id string) (io.ReadCloser, reasonr.File, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -184,6 +195,22 @@ func (d *Dir) Put(_ context.Context, tenant port.Tenant, name, media, owner stri
 		return reasonr.File{}, err
 	}
 	return f, os.WriteFile(p+".json", meta, 0o640)
+}
+
+// Restore stores a file with its value, taken (kind.FileRestorer).
+func (d *Dir) Restore(_ context.Context, tenant port.Tenant, f reasonr.File, data []byte) error {
+	p, err := d.path(tenant, f.ID)
+	if err != nil {
+		return fmt.Errorf("files: the identifier %q of a restored file: %w", f.ID, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		return err
+	}
+	meta, _ := json.Marshal(dirMeta{File: f, At: time.Now().UTC(), Attached: true})
+	if err := os.WriteFile(p, data, 0o640); err != nil {
+		return err
+	}
+	return os.WriteFile(p+".json", meta, 0o640)
 }
 
 func (d *Dir) meta(tenant port.Tenant, id string) (dirMeta, error) {
@@ -310,6 +337,15 @@ func (t Test) Open(ctx context.Context, tenant port.Tenant, id string) (io.ReadC
 		data = []byte("A test's file: " + name + "\n")
 	}
 	return io.NopCloser(bytes.NewReader(data)), reasonr.File{ID: id, Media: media, Size: int64(len(data)), Name: name}, nil
+}
+
+// Restore passes a restored file to the store under the test one.
+func (t Test) Restore(ctx context.Context, tenant port.Tenant, f reasonr.File, data []byte) error {
+	r, ok := t.FileStore.(kind.FileRestorer)
+	if !ok {
+		return errors.New("files: the store takes no restored files")
+	}
+	return r.Restore(ctx, tenant, f, data)
 }
 
 // Owner returns kind.ErrTestFile for a test's file.

@@ -37,7 +37,7 @@ func (k *Kernel) Fire(ctx context.Context, t *kind.LeasedTimer) (*kind.CommandRe
 	}
 	call := reasonr.CommandCall{
 		Entity: t.Entity, ID: t.EntityID, Command: t.Command, Args: t.Args, Arena: t.Arena,
-		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: now, Contexts: k.cfg.Contexts,
+		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: now, Contexts: k.contexts(),
 	}
 	k.features(t.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	if !t.Prepared {
@@ -96,7 +96,7 @@ func (k *Kernel) PrepareTimer(ctx context.Context, t *kind.LeasedTimer) (*kind.C
 	ctx = port.WithOffset(ctx, t.Offset)
 	call := reasonr.CommandCall{
 		Entity: t.Entity, ID: t.EntityID, Command: t.Command, Args: t.Args, Arena: t.Arena,
-		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: k.clock.Now(t.Tenant).Add(t.Offset), Contexts: k.cfg.Contexts,
+		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: k.clock.Now(t.Tenant).Add(t.Offset), Contexts: k.contexts(),
 	}
 	k.features(t.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	if res, err := k.prepare(ctx, interp, t.Tenant, &call); res != nil || err != nil {

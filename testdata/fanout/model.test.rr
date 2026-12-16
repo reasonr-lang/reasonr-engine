@@ -33,3 +33,14 @@ test "A cancelled fan-out stops"
     clock(+1s)
   then
     Unit.Notified(atBase: "north").as(admin).matches(count: 0)
+
+test "A new run of a fan-out replaces the old one, even at the same instant"
+  given
+    for i in range(3)
+      [new Unit.Id].Join(at: "north").as(admin)
+    [a1].Publish(body: "first", atBase: "north").as(admin)
+    [a1].Publish(body: "second", atBase: "north").as(admin)
+  when
+    clock(+1s)
+  then
+    Unit.Heard(atBase: "north", text: "second").as(admin).matches(count: 3)

@@ -10,6 +10,7 @@ package port
 
 import (
 	"errors"
+	"fmt"
 )
 
 // Tenant is a data tenant: the isolation key of rows in stores (RFC §21.1).
@@ -42,6 +43,12 @@ var (
 	ErrNotReady = errors.New("the projections have not caught up with the position")
 	// ErrUnknownTenant: the data tenant has no model.
 	ErrUnknownTenant = errors.New("unknown tenant")
+	// ErrDeletedTenant: this process deleted the data tenant (an ephemeral
+	// test tenant); it is an ErrUnknownTenant too. A unit of work of an
+	// unknown tenant that is not deleted belongs to a process that knows
+	// it (another release during a rollout): the effect stream waits for
+	// it rather than passing it by (compiler plan 0046).
+	ErrDeletedTenant = fmt.Errorf("deleted: %w", ErrUnknownTenant)
 
 	// ErrMisdirected: the type belongs to a bounded context this engine
 	// process does not serve (contexts in engine.yaml, RFC §23.2).
@@ -49,4 +56,34 @@ var (
 	// ErrPermanent: the recipient rejected the effect (for example, HTTP
 	// 4xx); a retry will not help, the effect goes to dead letters.
 	ErrPermanent = errors.New("the recipient rejected the effect")
+	// ErrUnavailable: the store cannot be reached for now — its primary
+	// switching over, restarting, being updated; the same request a moment
+	// later may pass. The HTTP transports answer it 503 with Retry-After,
+	// which the apps repeat (a command with its idempotency key, so a
+	// commit whose answer was lost is not made twice). An adapter wraps it
+	// or recognises its driver's errors by RegisterUnavailable.
+	ErrUnavailable = errors.New("the store is unavailable for now")
 )
+
+var unavailable []func(error) bool
+
+// RegisterUnavailable adds a recognition of a driver's errors that mean
+// ErrUnavailable: an adapter's, in its init.
+func RegisterUnavailable(f func(error) bool) { unavailable = append(unavailable, f) }
+
+// Unavailable reports whether err means the store is unavailable for now:
+// ErrUnavailable, or an error an adapter recognises so.
+func Unavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return true
+	}
+	for _, f := range unavailable {
+		if f(err) {
+			return true
+		}
+	}
+	return false
+}

@@ -41,6 +41,11 @@ type CommandRequest struct {
 	// commands outside the kernel admitted it (Admitter), and its prepare
 	// ran there — so the kernel does not run prepare again (plan 0026).
 	Prepared bool
+	// Schema is the schema the transport encoded the call with (the
+	// executor's Schema at the request's start); nil — the executor's
+	// current one. A kind that changes a tenant's program while running
+	// translates a call of the previous one (RFC §32).
+	Schema *reasonr.Schema
 }
 
 // CommandResult is a command response. The values lie in Arena and are
@@ -87,6 +92,9 @@ type QueryRequest struct {
 	// permitted that method may run the search without its own permission.
 	// The search's access and scopes still apply.
 	Via *Method
+	// Schema is the schema the transport encoded the call with, as
+	// CommandRequest's.
+	Schema *reasonr.Schema
 }
 
 // Method names a method of a type.
@@ -158,6 +166,13 @@ type FileStore interface {
 	// Sweep deletes the uploads no command took that were stored before
 	// the time, and returns how many.
 	Sweep(ctx context.Context, before time.Time) (int, error)
+}
+
+// FileRestorer is a file store that takes a file with its value as it is:
+// reasonrd import brings back the files of an export with their
+// identifiers (RFC §32). A restored file is taken: the sweep keeps it.
+type FileRestorer interface {
+	Restore(ctx context.Context, tenant port.Tenant, f reasonr.File, data []byte) error
 }
 
 // FileOwner is who uploads a file: the caller's subject and roles, as the

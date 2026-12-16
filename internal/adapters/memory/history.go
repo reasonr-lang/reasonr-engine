@@ -56,7 +56,7 @@ func (s *Store) History(_ context.Context, tenant port.Tenant, a *reasonr.Arena,
 		rec.Seq = i
 		recs = append(recs, rec)
 	}
-	return kind.HistoryPage(recs, size)
+	return kind.HistoryPage(s.withArchive(tenant, t, reasonr.AppendValue(nil, a, id), before, recs, size), size)
 }
 
 // journalHistory reads an entity's events newest first from the units of
@@ -92,5 +92,5 @@ func (s *Store) journalHistory(tenant port.Tenant, units []kind.CommittedUnit, a
 			}
 		}
 	}
-	return kind.HistoryPage(recs, size)
+	return kind.HistoryPage(s.withArchive(tenant, t, key, before, recs, size), size)
 }

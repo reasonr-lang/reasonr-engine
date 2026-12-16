@@ -28,6 +28,12 @@ type SchemaPlanner interface {
 	PlanSchema(ctx context.Context, model string, s *reasonr.Schema, tenants []port.Tenant) (*port.SchemaPlan, error)
 }
 
+// KeyFinisher is a SchemaStore that fills again the key columns a
+// migration added on tables with rows (reasonrd migrate --finish).
+type KeyFinisher interface {
+	FinishKeys(ctx context.Context, model string, s *reasonr.Schema, tenants []port.Tenant) (int64, error)
+}
+
 // EventStore is the event store (audit, analytics).
 type EventStore interface {
 	// Append appends the events of units of work; a repeated unit (by

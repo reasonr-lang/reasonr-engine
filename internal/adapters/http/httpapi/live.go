@@ -226,7 +226,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, tenant port.Tenant
 		if err != nil {
 			return nil, err
 		}
-		out, err := s.x.Query(ctx, &kind.QueryRequest{Tenant: tenant, After: after,
+		out, err := s.x.Query(ctx, &kind.QueryRequest{Tenant: tenant, After: after, Schema: sc,
 			Call: reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: a, Caller: caller}})
 		if err != nil {
 			return nil, err
