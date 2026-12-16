@@ -104,7 +104,7 @@ func New(interp reasonr.Interpreter, opts Options) *Engine {
 	e.flags = features.New(flagStore, e.hub, nil)
 	k, err := kernel.New(kernel.Config{
 		Programs: programs, Store: e.store, Timers: e.store, Hub: e.hub, Clock: e.clock, Features: e.flags,
-		Analytics:        &streamAnalytics{an: NewAnalytics(programs), source: e.store},
+		Analytics:        newStreamAnalytics(programs, e.store),
 		UUID:             func() [16]byte { return seeded(opts.Seed, ids.Add(1)) },
 		CheckDeterminism: opts.CheckDeterminism, BeforeCommit: opts.BeforeCommit,
 	})

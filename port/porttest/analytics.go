@@ -21,9 +21,10 @@ func RunAnalytics(t *testing.T, open func(t *testing.T) port.AnalyticsStore) {
 	t.Run("repeats", func(t *testing.T) { analyticsRepeats(t, open(t)) })
 	t.Run("replace", func(t *testing.T) { analyticsReplace(t, open(t)) })
 	t.Run("new column", func(t *testing.T) { analyticsNewColumn(t, open(t)) })
+	t.Run("scopes", func(t *testing.T) { analyticsScopes(t, open(t)) })
 }
 
-var orderTable = port.AnalyticsTable{Type: "Shop.Order", ID: port.AUUID, Columns: []port.AnalyticsColumn{
+var orderTable = port.AnalyticsTable{Type: "Shop.Order", ID: port.AUUID, Scope: []port.AnalyticsColumn{{Name: "base", Kind: port.AString}}, Columns: []port.AnalyticsColumn{
 	{Name: "classCode", Kind: port.AEnum},
 	{Name: "amount", Kind: port.ADecimal},
 	{Name: "late", Kind: port.AInt},
@@ -35,6 +36,7 @@ var orderTable = port.AnalyticsTable{Type: "Shop.Order", ID: port.AUUID, Columns
 func analyticsLayout() *port.AnalyticsLayout {
 	t := orderTable
 	t.Columns = append([]port.AnalyticsColumn(nil), orderTable.Columns...)
+	t.Scope = append([]port.AnalyticsColumn(nil), orderTable.Scope...)
 	return &port.AnalyticsLayout{Model: "base", Tables: []port.AnalyticsTable{t}}
 }
 
@@ -238,7 +240,7 @@ func analyticsReplace(t *testing.T, s port.AnalyticsStore) {
 	for i := range archived {
 		archived[i].Position, archived[i].Seq = 0, i+1 // the archived history of an import
 	}
-	if err := s.ReplaceAnalytics(ctx, tenant, l, []port.AnalyticsRows{{Tenant: tenant, Table: tab, Rows: archived}}, 9); err != nil {
+	if err := s.ReplaceAnalytics(ctx, tenant, l, []port.AnalyticsRows{{Tenant: tenant, Table: tab, Rows: archived}}, nil, 9); err != nil {
 		t.Fatal(err)
 	}
 	run(t, s, tenant, &port.AggQuery{Table: tab, Totals: true, Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil),
@@ -266,4 +268,35 @@ func analyticsNewColumn(t *testing.T, s port.AnalyticsStore) {
 	}
 	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Totals: true, Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil),
 		agg(port.AggSum, port.ADecimal, col("tip"), nil), agg(port.AggCount, port.AInt, nil, op(port.AggIsNone, col("tip")))}}, "[6 2 5]")
+}
+
+// analyticsScopes: a scoped search counts the rows of the entities whose
+// current scope fields pass — a later version replaces an earlier one, an
+// earlier one does not replace a later; an entity without its fields is
+// not counted.
+func analyticsScopes(t *testing.T, s port.AnalyticsStore) {
+	tenant, l := setup(t, s)
+	ctx := context.Background()
+	tab := &l.Tables[0]
+	scope := func(n byte, base string, version port.Position) port.ScopeRow {
+		return port.ScopeRow{ID: uuidOf(n), Version: version, Values: []port.Scalar{base}}
+	}
+	batch := func(rows ...port.ScopeRow) {
+		t.Helper()
+		if err := s.AppendAnalytics(ctx, &port.AnalyticsBatch{Applied: map[port.Tenant]port.Position{tenant: 6},
+			Scopes: []port.ScopeRows{{Tenant: tenant, Table: tab, Rows: rows}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch(scope(1, "north", 1), scope(2, "south", 2), scope(3, "north", 3), scope(4, "north", 4))
+	batch(scope(4, "south", 5), scope(1, "south", 0)) // 4 moved; an old version of 1 changes nothing
+	north := op(port.AggEq, col("@base"), val(port.AString, "north"))
+	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Totals: true, Scope: north,
+		Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil), agg(port.AggSum, port.ADecimal, col("amount"), nil)}}, "[2 15.5]")
+	// Granted scopes join with ||; denied — no row.
+	either := op(port.AggOr, north, op(port.AggIn, col("@base"), &port.AggExpr{Op: port.AggValue, Kind: port.AString, Values: []port.Scalar{"east", "south"}}))
+	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Totals: true, Scope: either,
+		Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil)}}, "[4]")
+	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Totals: true, Scope: val(port.ABool, false),
+		Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil)}}, "[0]")
 }

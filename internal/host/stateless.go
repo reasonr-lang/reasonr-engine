@@ -428,6 +428,10 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	if e.Analytics != nil {
+		// The entities' current fields the scopes read come from the main store.
+		if u, ok := e.Analytics.(interface{ UseReader(kind.Reader) }); ok {
+			u.UseReader(main)
+		}
 		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.coordinator()}
 	}
 	if h, ok := stores[cfg.Events].(kind.History); ok && cfg.Events != "" {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/storekit"
 	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -27,6 +28,8 @@ type analyticsLayout struct {
 	byType map[reasonr.TypeRef]*port.AnalyticsTable
 	// cols are, by type and event, the column of each parameter's path.
 	cols map[reasonr.TypeRef][][]paramColumn
+	// scope are, by type, the field paths of its Scope columns.
+	scope map[reasonr.TypeRef][]reasonr.FieldPath
 }
 
 // paramColumn is the column a parameter's path fills.
@@ -37,7 +40,7 @@ type paramColumn struct {
 
 func newAnalyticsLayout(name string, s *reasonr.Schema) *analyticsLayout {
 	l := &analyticsLayout{layout: port.AnalyticsLayout{Model: name}, byType: map[reasonr.TypeRef]*port.AnalyticsTable{},
-		cols: map[reasonr.TypeRef][][]paramColumn{}}
+		cols: map[reasonr.TypeRef][][]paramColumn{}, scope: map[reasonr.TypeRef][]reasonr.FieldPath{}}
 	for i := range s.Types {
 		ti := &s.Types[i]
 		if ti.Kind != reasonr.TypeEntity && ti.Kind != reasonr.TypeActor || ti.Virtual {
@@ -78,6 +81,28 @@ func newAnalyticsLayout(name string, s *reasonr.Schema) *analyticsLayout {
 		if !has {
 			continue
 		}
+		// The current fields the type's scopes read (a sensitive one is not
+		// kept: a scoped search over it is refused).
+		seen := map[string]bool{}
+		for i := range s.Scopes {
+			sc := &s.Scopes[i]
+			if sc.Type != ti.Ref {
+				continue
+			}
+			for _, c := range sc.Conds {
+				name, ft, ok := fieldPathOf(s, ti, c.Field)
+				if !ok || seen[name] {
+					continue
+				}
+				k, ok := scalarKind(s, ft)
+				if !ok {
+					continue
+				}
+				seen[name] = true
+				t.Scope = append(t.Scope, port.AnalyticsColumn{Name: name, Kind: k})
+				l.scope[ti.Ref] = append(l.scope[ti.Ref], c.Field)
+			}
+		}
 		l.layout.Tables = append(l.layout.Tables, t)
 		l.cols[ti.Ref] = events
 	}
@@ -86,6 +111,26 @@ func newAnalyticsLayout(name string, s *reasonr.Schema) *analyticsLayout {
 		l.byType[s.Lookup(t.Type).Ref] = t
 	}
 	return l
+}
+
+// fieldPathOf is a field path's name (route.from) and type; not ok for a
+// sensitive field.
+func fieldPathOf(s *reasonr.Schema, ti *reasonr.TypeInfo, path reasonr.FieldPath) (string, reasonr.Type, bool) {
+	var names []string
+	var t reasonr.Type
+	owner := ti
+	for _, f := range path {
+		if owner == nil || int(f) >= len(owner.Fields) {
+			return "", t, false
+		}
+		fi := &owner.Fields[f]
+		if fi.Personal != nil {
+			return "", t, false
+		}
+		names, t = append(names, fi.Name), fi.Type
+		owner = s.Type(fi.Type.Ref)
+	}
+	return strings.Join(names, "."), t, len(names) > 0
 }
 
 // flatten calls fn for each column of a field: a scalar's own, a value
@@ -194,7 +239,14 @@ type Analytics struct {
 	db      port.AnalyticsStore
 	catalog kind.Catalog
 	an      analyticsState
+	// reader gives the entities' current fields their scopes read (the
+	// main store); nil — none kept, and a scoped search sees no row.
+	reader kind.Reader
 }
+
+// UseReader sets the store of the entities whose current fields the
+// scopes read.
+func (x *Analytics) UseReader(r kind.Reader) { x.reader = r }
 
 // NewAnalytics returns the analytics over an analytics store.
 func NewAnalytics(db port.AnalyticsStore, catalog kind.Catalog) *Analytics {
@@ -230,8 +282,19 @@ func (s *Store) analytics() (*Analytics, error) {
 	if !ok {
 		return nil, errNoPort("analytics")
 	}
-	s.anOnce.Do(func() { s.anX = NewAnalytics(db, s.catalog) })
+	s.anOnce.Do(func() {
+		s.anX = NewAnalytics(db, s.catalog)
+		s.anX.UseReader(s)
+	})
 	return s.anX, nil
+}
+
+// UseReader sets the store of the entities whose scope fields the
+// analytics keep: the main store, when this one is not.
+func (s *Store) UseReader(r kind.Reader) {
+	if x, err := s.analytics(); err == nil {
+		x.UseReader(r)
+	}
 }
 
 // AppendRows writes the rows of the units' events (kind.Analytics).
@@ -310,6 +373,8 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 	}
 	groups := map[key]*port.AnalyticsRows{}
 	var order []key
+	scopes := map[key]*port.ScopeRows{}
+	var scopeOrder []key
 	for i := range units {
 		u := &units[i]
 		sc, l, err := x.analyticsOf(ctx, db, u.Tenant)
@@ -343,15 +408,59 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 				}
 				rows.Rows = append(rows.Rows, row)
 			}
+			if len(t.Scope) == 0 || x.reader == nil {
+				continue
+			}
+			sr, err := x.scopeRow(ctx, sc, l, u.Tenant, ee.Type, u.Arena, ee.ID, id, u.Position)
+			if err != nil {
+				return err
+			}
+			srs := scopes[k]
+			if srs == nil {
+				srs = &port.ScopeRows{Tenant: u.Tenant, Table: t}
+				scopes[k] = srs
+				scopeOrder = append(scopeOrder, k)
+			}
+			srs.Rows = append(srs.Rows, sr)
 		}
 	}
 	for _, k := range order {
 		b.Rows = append(b.Rows, *groups[k])
 	}
+	for _, k := range scopeOrder {
+		b.Scopes = append(b.Scopes, *scopes[k])
+	}
 	if len(b.Applied) == 0 {
 		return nil
 	}
 	return db.AppendAnalytics(ctx, b)
+}
+
+// scopeRow is an entity's current scope fields, read from the main store.
+func (x *Analytics) scopeRow(ctx context.Context, sc *reasonr.Schema, l *analyticsLayout, tenant port.Tenant, typ reasonr.TypeRef,
+	a *reasonr.Arena, idv reasonr.Value, id port.Scalar, pos port.Position) (port.ScopeRow, error) {
+	la := reasonr.NewArena()
+	lid := la.Copy(a, idv)
+	state, _, exists, err := x.reader.Load(ctx, tenant, la, typ, lid)
+	if err != nil {
+		return port.ScopeRow{}, err
+	}
+	row := port.ScopeRow{ID: id, Version: pos, Values: make([]port.Scalar, len(l.scope[typ]))}
+	if !exists {
+		return row, nil
+	}
+	for i, path := range l.scope[typ] {
+		v := storekit.At(la, state.Value(), lid, path)
+		if v.Kind == reasonr.KindNone {
+			continue
+		}
+		x, err := valueScalar(sc, la, v)
+		if err != nil {
+			return row, err
+		}
+		row.Values[i] = x
+	}
+	return row, nil
 }
 
 // analyticsRow is an event's row: the columns its parameters' paths fill.
@@ -519,7 +628,94 @@ func (x *Analytics) query(ctx context.Context, tenant port.Tenant, a *reasonr.Ar
 	for _, k := range spec.Sort {
 		q.Sort = append(q.Sort, port.AggSortKey{Agg: k.Agg, Index: k.Index, Desc: k.Desc})
 	}
+	if spec.Scope != nil {
+		if q.Scope, err = scopeExpr(sc, a, t, l, spec); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	return db, sc, q, nil
+}
+
+var condAggOps = map[reasonr.CondOp]port.AggOp{reasonr.OpEq: port.AggEq, reasonr.OpNe: port.AggNe, reasonr.OpLt: port.AggLt,
+	reasonr.OpLe: port.AggLe, reasonr.OpGt: port.AggGt, reasonr.OpGe: port.AggGe}
+
+// scopeExpr is the caller's scopes as a condition over the Scope columns:
+// the conditions with &&, then one group of the granted ones with ||.
+func scopeExpr(sc *reasonr.Schema, a *reasonr.Arena, t *port.AnalyticsTable, l *analyticsLayout, spec *reasonr.AggSpec) (*port.AggExpr, error) {
+	s := spec.Scope
+	if s.Deny {
+		return &port.AggExpr{Op: port.AggValue, Kind: port.ABool, Value: false}, nil
+	}
+	ti := sc.Type(spec.Type)
+	conds := func(cs []reasonr.Cond) (*port.AggExpr, error) {
+		var out *port.AggExpr
+		for _, c := range cs {
+			name, _, ok := fieldPathOf(sc, ti, c.Field)
+			if !ok || t.ScopeColumn(name) == nil {
+				return nil, fmt.Errorf("analytics: %s: a scope reads a field the analytics do not keep", ti.Name)
+			}
+			col := &port.AggExpr{Op: port.AggColumn, Column: "@" + name}
+			val := &port.AggExpr{Op: port.AggValue}
+			var e *port.AggExpr
+			if c.Op == reasonr.OpIn {
+				for _, x := range a.Elems(c.Value) {
+					v, err := valueScalar(sc, a, x)
+					if err != nil {
+						return nil, err
+					}
+					val.Values = append(val.Values, v)
+				}
+				if val.Values == nil {
+					val.Values = []port.Scalar{}
+				}
+				val.Kind = t.ScopeColumn(name).Kind
+				e = &port.AggExpr{Op: port.AggIn, Args: []*port.AggExpr{col, val}}
+			} else {
+				op, ok := condAggOps[c.Op]
+				if !ok {
+					return nil, fmt.Errorf("analytics: a scope's condition %v", c.Op)
+				}
+				v, err := valueScalar(sc, a, c.Value)
+				if err != nil {
+					return nil, err
+				}
+				val.Value, val.Kind = v, t.ScopeColumn(name).Kind
+				e = &port.AggExpr{Op: op, Args: []*port.AggExpr{col, val}}
+			}
+			if out == nil {
+				out = e
+			} else {
+				out = &port.AggExpr{Op: port.AggAnd, Args: []*port.AggExpr{out, e}}
+			}
+		}
+		if out == nil {
+			out = &port.AggExpr{Op: port.AggValue, Kind: port.ABool, Value: true}
+		}
+		return out, nil
+	}
+	out, err := conds(s.Conds)
+	if err != nil {
+		return nil, err
+	}
+	if s.Any != nil {
+		var any *port.AggExpr
+		for _, g := range s.Any {
+			e, err := conds(g)
+			if err != nil {
+				return nil, err
+			}
+			if any == nil {
+				any = e
+			} else {
+				any = &port.AggExpr{Op: port.AggOr, Args: []*port.AggExpr{any, e}}
+			}
+		}
+		if any == nil {
+			any = &port.AggExpr{Op: port.AggValue, Kind: port.ABool, Value: false}
+		}
+		out = &port.AggExpr{Op: port.AggAnd, Args: []*port.AggExpr{out, any}}
+	}
+	return out, nil
 }
 
 // group is a store's group as a record of the keys, then the aggregates.
@@ -786,7 +982,61 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.Compare(out[i].Table.Type, out[j].Table.Type) < 0 })
-	return db.ReplaceAnalytics(ctx, tenant, &l.layout, out, upto)
+	scopes, err := x.allScopes(ctx, sc, l, tenant)
+	if err != nil {
+		return err
+	}
+	return db.ReplaceAnalytics(ctx, tenant, &l.layout, out, scopes, upto)
+}
+
+// allScopes are the current scope fields of every entity of the types with
+// scopes, read from the main store.
+func (x *Analytics) allScopes(ctx context.Context, sc *reasonr.Schema, l *analyticsLayout, tenant port.Tenant) ([]port.ScopeRows, error) {
+	if x.reader == nil {
+		return nil, nil
+	}
+	var out []port.ScopeRows
+	for typ, paths := range l.scope {
+		if len(paths) == 0 {
+			continue
+		}
+		t := l.byType[typ]
+		la := reasonr.NewArena()
+		rows, err := x.reader.Find(ctx, tenant, la, &reasonr.FindSpec{Type: typ, Index: reasonr.NoIndex, Limit: -1, Cursor: reasonr.None})
+		if err != nil {
+			return nil, err
+		}
+		srs := port.ScopeRows{Tenant: tenant, Table: t}
+		for _, rec := range la.Elems(rows.Records) {
+			fields := la.Elems(rec)
+			if len(fields) == 0 {
+				continue
+			}
+			idv := fields[len(fields)-1]
+			m := la.Mark()
+			for _, f := range fields[:len(fields)-1] {
+				la.Push(f)
+			}
+			state := la.End(reasonr.KindRecord, typ, m)
+			id, err := idScalar(la, idv)
+			if err != nil {
+				return nil, err
+			}
+			row := port.ScopeRow{ID: id, Values: make([]port.Scalar, len(paths))}
+			for i, path := range paths {
+				v := storekit.At(la, state, idv, path)
+				if v.Kind == reasonr.KindNone {
+					continue
+				}
+				if row.Values[i], err = valueScalar(sc, la, v); err != nil {
+					return nil, err
+				}
+			}
+			srs.Rows = append(srs.Rows, row)
+		}
+		out = append(out, srs)
+	}
+	return out, nil
 }
 
 var (

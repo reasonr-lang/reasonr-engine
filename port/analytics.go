@@ -47,6 +47,10 @@ type AnalyticsTable struct {
 	Type    string
 	ID      AnalyticsKind
 	Columns []AnalyticsColumn
+	// Scope are the entity's current fields the scopes of the type read
+	// (compiler plan 0029): the store keeps them by id beside the rows, and
+	// a scoped search joins them (AggQuery.Scope reads them as @<field>).
+	Scope []AnalyticsColumn
 }
 
 // Column returns the column of a name, or nil.
@@ -54,6 +58,16 @@ func (t *AnalyticsTable) Column(name string) *AnalyticsColumn {
 	for i := range t.Columns {
 		if t.Columns[i].Name == name {
 			return &t.Columns[i]
+		}
+	}
+	return nil
+}
+
+// ScopeColumn returns the Scope column of a name, or nil.
+func (t *AnalyticsTable) ScopeColumn(name string) *AnalyticsColumn {
+	for i := range t.Scope {
+		if t.Scope[i].Name == name {
+			return &t.Scope[i]
 		}
 	}
 	return nil
@@ -92,6 +106,24 @@ type AnalyticsRows struct {
 type AnalyticsBatch struct {
 	Rows    []AnalyticsRows
 	Applied map[Tenant]Position
+	// Scopes are the current fields of the entities the units changed, by
+	// the tables' Scope: a row replaces the entity's older one (Version).
+	Scopes []ScopeRows
+}
+
+// ScopeRows are the entities' current scope fields of one type of a tenant.
+type ScopeRows struct {
+	Tenant Tenant
+	Table  *AnalyticsTable
+	Rows   []ScopeRow
+}
+
+// ScopeRow is an entity's current scope fields, in Table.Scope order, as of
+// position Version.
+type ScopeRow struct {
+	ID      Scalar
+	Version Position
+	Values  []Scalar
 }
 
 // AggOp is an aggregate search's expression node (compiler: model.AggOp).
@@ -191,6 +223,9 @@ type AggQuery struct {
 	// Stream: every group, passed to fn of AggregateStream as the store
 	// reads them (no limit of 100).
 	Stream bool
+	// Scope is the caller's scopes over the entity's current fields
+	// (columns @<field> of Table.Scope); nil — every row.
+	Scope *AggExpr
 }
 
 // AggResult is an aggregate search's groups, each its keys then its
@@ -213,8 +248,9 @@ type AnalyticsStore interface {
 	AnalyticsApplied(ctx context.Context, tenant Tenant) (Position, error)
 	Aggregate(ctx context.Context, tenant Tenant, q *AggQuery) (*AggResult, error)
 	// ReplaceAnalytics drops a tenant's rows of the layout and writes rows
-	// anew (reasonrd analytics rebuild), applied up to upto.
-	ReplaceAnalytics(ctx context.Context, tenant Tenant, l *AnalyticsLayout, rows []AnalyticsRows, upto Position) error
+	// anew (reasonrd analytics rebuild), applied up to upto, and its
+	// entities' scope fields.
+	ReplaceAnalytics(ctx context.Context, tenant Tenant, l *AnalyticsLayout, rows []AnalyticsRows, scopes []ScopeRows, upto Position) error
 	// AggregateStream runs a stream's search (q.Stream): fn gets each group
 	// as the database sends it; a slow fn makes the store read slower, so
 	// the database's answer waits in its socket, not in memory.

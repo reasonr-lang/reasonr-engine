@@ -279,40 +279,71 @@ func (e *scopedEnv) Find(ctx context.Context, a *reasonr.Arena, q *reasonr.FindS
 	return rows, nil
 }
 
-// Aggregate runs an aggregate search (compiler plan 0047) for a caller
-// whose scopes do not filter the type; a scoped report waits for the
-// scope tables of the analytics store, so it is refused rather than summed
-// over rows the caller may not see.
+// Aggregate runs an aggregate search (compiler plan 0047) over the rows
+// of the entities the caller's scopes let it see — by their current
+// fields, as a search finds them (decision D8).
 func (e *scopedEnv) Aggregate(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
 	ae, ok := e.Env.(reasonr.AnalyticsEnv)
 	if !ok {
 		return reasonr.AggRows{}, errors.New("an aggregate search: the env has no analytics")
 	}
-	f, err := e.s.of(ctx, s.Type)
+	scoped, err := e.aggScope(ctx, a, s)
 	if err != nil {
 		return reasonr.AggRows{}, err
 	}
-	if f != nil {
-		return reasonr.AggRows{}, errors.New("an aggregate search of a type the caller's scopes filter: the analytics store's scope tables are not built yet (compiler plan 0047, A6)")
-	}
-	return ae.Aggregate(ctx, a, s)
+	return ae.Aggregate(ctx, a, scoped)
 }
 
-// AggregateStream runs a stream's search for a caller whose scopes do not
-// filter the type (as Aggregate).
+// AggregateStream runs a stream's search under the caller's scopes.
 func (e *scopedEnv) AggregateStream(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpec, fn func(ga *reasonr.Arena, group reasonr.Value) error) error {
 	se, ok := e.Env.(reasonr.StreamEnv)
 	if !ok {
 		return errors.New("an aggregate search: the env has no streams")
 	}
-	f, err := e.s.of(ctx, s.Type)
+	scoped, err := e.aggScope(ctx, a, s)
 	if err != nil {
 		return err
 	}
-	if f != nil {
-		return errors.New("an aggregate search of a type the caller's scopes filter: the analytics store's scope tables are not built yet (compiler plan 0047, A6)")
+	return se.AggregateStream(ctx, a, scoped, fn)
+}
+
+// aggScope is the search with the caller's scopes on its type. A scope
+// over a sensitive field cannot be kept beside the analytics rows, so such
+// a report is refused for the caller.
+func (e *scopedEnv) aggScope(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpec) (*reasonr.AggSpec, error) {
+	f, err := e.s.of(ctx, s.Type)
+	if err != nil || f == nil {
+		return s, err
 	}
-	return se.AggregateStream(ctx, a, s, fn)
+	sc := &reasonr.AggScope{Deny: f.deny, Conds: e.s.where(f, a)}
+	for _, g := range f.any {
+		conds := make([]reasonr.Cond, len(g))
+		for i, c := range g {
+			c.Value = a.Copy(f.consts, c.Value)
+			conds[i] = c
+		}
+		sc.Any = append(sc.Any, conds)
+	}
+	ti := e.s.interp.Schema().Type(s.Type)
+	check := func(conds []reasonr.Cond) error {
+		for _, c := range conds {
+			if len(c.Field) > 0 && int(c.Field[0]) < len(ti.Fields) && ti.Fields[c.Field[0]].Personal != nil {
+				return fmt.Errorf("%s: the caller's scope reads the sensitive field %s, which the analytics do not keep", ti.Name, ti.Fields[c.Field[0]].Name)
+			}
+		}
+		return nil
+	}
+	if err := check(sc.Conds); err != nil {
+		return nil, err
+	}
+	for _, g := range sc.Any {
+		if err := check(g); err != nil {
+			return nil, err
+		}
+	}
+	out := *s
+	out.Scope = sc
+	return &out, nil
 }
 
 func (e *scopedEnv) Load(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) (reasonr.Record, uint64, bool, error) {

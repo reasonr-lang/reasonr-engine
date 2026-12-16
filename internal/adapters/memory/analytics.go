@@ -3,9 +3,11 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/storekit"
 	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -18,7 +20,14 @@ type Analytics struct {
 	catalog kind.Catalog
 	mu      sync.Mutex
 	tenants map[port.Tenant]*analytics
+	// reader gives the entities' current fields a caller's scopes read
+	// (compiler plan 0047, A6); nil — a scoped search is refused.
+	reader kind.Reader
 }
+
+// UseReader sets the store of the entities whose current fields the
+// callers' scopes read.
+func (x *Analytics) UseReader(r kind.Reader) { x.reader = r }
 
 // analytics are a tenant's rows.
 type analytics struct {
@@ -80,7 +89,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 						args[j] = an.a.Copy(u.Arena, src[j])
 					}
 				}
-				an.rows = append(an.rows, reasonr.AggRow{Event: ev.Name, ID: id, At: u.At, Position: int64(u.Position), Seq: int(ev.Seq), Args: args})
+				an.rows = append(an.rows, reasonr.AggRow{Type: ee.Type, Event: ev.Name, ID: id, At: u.At, Position: int64(u.Position), Seq: int(ev.Seq), Args: args})
 			}
 		}
 		an.applied = u.Position
@@ -98,13 +107,81 @@ func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reason
 	an := x.tenant(tenant)
 	an.mu.RLock()
 	defer an.mu.RUnlock()
-	return reasonr.AggregateRows(a, sc, spec, an.a, func(yield func(*reasonr.AggRow) bool) {
+	visible, err := x.visible(ctx, tenant, a, an.a, spec)
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	var failed error
+	rows, err := reasonr.AggregateRows(a, sc, spec, an.a, func(yield func(*reasonr.AggRow) bool) {
 		for i := range an.rows {
-			if !yield(&an.rows[i]) {
+			ok, err := visible(&an.rows[i])
+			if err != nil {
+				failed = err
+				return
+			}
+			if ok && !yield(&an.rows[i]) {
 				return
 			}
 		}
 	})
+	if failed != nil {
+		return reasonr.AggRows{}, failed
+	}
+	return rows, err
+}
+
+// visible tells the rows of the entities a caller's scopes let it see, by
+// their current fields (decision D8): each entity read once.
+func (x *Analytics) visible(ctx context.Context, tenant port.Tenant, a, ra *reasonr.Arena, spec *reasonr.AggSpec) (func(*reasonr.AggRow) (bool, error), error) {
+	sc := spec.Scope
+	if sc == nil {
+		return func(*reasonr.AggRow) (bool, error) { return true, nil }, nil
+	}
+	if sc.Deny {
+		return func(*reasonr.AggRow) (bool, error) { return false, nil }, nil
+	}
+	if x.reader == nil {
+		return nil, errors.New("analytics: no store of the entities to apply the caller's scopes")
+	}
+	seen := map[string]bool{}
+	la := reasonr.NewArena()
+	return func(r *reasonr.AggRow) (bool, error) {
+		if r.Type != spec.Type {
+			return false, nil // another type's row: the search reads none of them
+		}
+		key := idKey(ra, r.ID)
+		if ok, done := seen[key]; done {
+			return ok, nil
+		}
+		la.Reset()
+		id := la.Copy(ra, r.ID)
+		state, _, exists, err := x.reader.Load(ctx, tenant, la, spec.Type, id)
+		if err != nil {
+			return false, err
+		}
+		ok := exists && storekit.Matches(la, state.Value(), id, a, sc.Conds)
+		if ok && sc.Any != nil {
+			any := false
+			for _, g := range sc.Any {
+				if storekit.Matches(la, state.Value(), id, a, g) {
+					any = true
+					break
+				}
+			}
+			ok = any
+		}
+		seen[key] = ok
+		return ok, nil
+	}, nil
+}
+
+// idKey is an identifier's key in a map.
+func idKey(a *reasonr.Arena, id reasonr.Value) string {
+	v := a.Unbox(id, 0)
+	if v.Kind == reasonr.KindString {
+		return "s" + a.Text(v)
+	}
+	return fmt.Sprintf("%d:%d:%d", v.Kind, v.Lo, v.Hi)
 }
 
 // AggregateStream runs a stream's search: the reference computes every
@@ -132,6 +209,9 @@ func (s *Store) AppendRows(ctx context.Context, units []kind.CommittedUnit) erro
 	return s.analyticsStore().AppendRows(ctx, units)
 }
 
+// UseReader sets the store of the entities the callers' scopes read.
+func (s *Store) UseReader(r kind.Reader) { s.analyticsStore().UseReader(r) }
+
 // AggregateStream runs a stream's search over the store's analytics rows.
 func (s *Store) AggregateStream(ctx context.Context, tenant port.Tenant, sa *reasonr.Arena, spec *reasonr.AggSpec, fn func(a *reasonr.Arena, group reasonr.Value) error) error {
 	return s.analyticsStore().AggregateStream(ctx, tenant, sa, spec, fn)
@@ -143,7 +223,10 @@ func (s *Store) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Ar
 }
 
 func (s *Store) analyticsStore() *Analytics {
-	s.analyticsOnce.Do(func() { s.analytics = NewAnalytics(s.catalog) })
+	s.analyticsOnce.Do(func() {
+		s.analytics = NewAnalytics(s.catalog)
+		s.analytics.UseReader(s)
+	})
 	return s.analytics
 }
 
@@ -210,7 +293,7 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 				args[j] = an.a.Copy(a, src[j])
 			}
 		}
-		an.rows = append(an.rows, reasonr.AggRow{Event: ev.Event, ID: an.a.Copy(a, ev.ID), At: ev.At, Position: int64(ev.Position), Seq: ev.Seq, Args: args})
+		an.rows = append(an.rows, reasonr.AggRow{Type: ev.Type, Event: ev.Event, ID: an.a.Copy(a, ev.ID), At: ev.At, Position: int64(ev.Position), Seq: ev.Seq, Args: args})
 	}
 	x.mu.Lock()
 	x.tenants[tenant] = an
@@ -221,4 +304,10 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 // ReplaceRows takes the store's analytics rows of a tenant anew.
 func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []kind.AnalyticsEvent, upto port.Position) error {
 	return s.analyticsStore().ReplaceRows(ctx, tenant, a, events, upto)
+}
+
+func newStreamAnalytics(c kind.Catalog, store Backend) *streamAnalytics {
+	an := NewAnalytics(c)
+	an.UseReader(store)
+	return &streamAnalytics{an: an, source: store}
 }
