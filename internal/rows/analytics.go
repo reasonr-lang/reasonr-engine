@@ -30,6 +30,8 @@ type analyticsLayout struct {
 	cols map[reasonr.TypeRef][][]paramColumn
 	// scope are, by type, the field paths of its Scope columns.
 	scope map[reasonr.TypeRef][]reasonr.FieldPath
+	// rollups are the layout's rollups by name.
+	rollups map[string]*port.RollupTable
 }
 
 // paramColumn is the column a parameter's path fills.
@@ -109,6 +111,31 @@ func newAnalyticsLayout(name string, s *reasonr.Schema) *analyticsLayout {
 	for i := range l.layout.Tables {
 		t := &l.layout.Tables[i]
 		l.byType[s.Lookup(t.Type).Ref] = t
+	}
+	for _, r := range s.Rollups {
+		rt := port.RollupTable{Name: r.Name}
+		for i, k := range r.Keys {
+			kk, _ := scalarKind(s, r.KeyTypes[i])
+			rt.Keys = append(rt.Keys, port.AnalyticsColumn{Name: k, Kind: kk})
+		}
+		for _, m := range r.Measures {
+			fn, _ := reasonr.AggFuncByName(m.Func)
+			mc := port.RollupMeasureColumn{Name: m.Name, Func: port.AggFunc(fn)}
+			switch m.Func {
+			case "count":
+				mc.Kind = port.AInt
+			case "countDistinct":
+				mc.Kind, _ = scalarKind(s, reasonr.Type{Kind: m.Kind})
+			default:
+				mc.Kind, _ = scalarKind(s, m.Result)
+			}
+			rt.Measures = append(rt.Measures, mc)
+		}
+		l.layout.Rollups = append(l.layout.Rollups, rt)
+	}
+	l.rollups = map[string]*port.RollupTable{}
+	for i := range l.layout.Rollups {
+		l.rollups[l.layout.Rollups[i].Name] = &l.layout.Rollups[i]
 	}
 	return l
 }
@@ -224,6 +251,25 @@ type analyticsState struct {
 	mu      sync.Mutex
 	layouts map[*reasonr.Schema]*analyticsLayout
 	ensured map[ensureKey]bool
+	// specs are the rollups' templates by schema, their values in arenas
+	// of their own (arenas).
+	specs  map[*reasonr.Schema][]reasonr.RollupSpec
+	arenas map[*reasonr.Schema]*reasonr.Arena
+}
+
+// static is the arena a schema's rollups' templates live in.
+func (s *analyticsState) static(sc *reasonr.Schema) *reasonr.Arena {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.arenas == nil {
+		s.arenas = map[*reasonr.Schema]*reasonr.Arena{}
+	}
+	a := s.arenas[sc]
+	if a == nil {
+		a = reasonr.NewArena()
+		s.arenas[sc] = a
+	}
+	return a
 }
 
 type ensureKey struct {
@@ -430,10 +476,160 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 	for _, k := range scopeOrder {
 		b.Scopes = append(b.Scopes, *scopes[k])
 	}
+	// The rollups' deltas of the units the store has not applied.
+	byTenant := map[port.Tenant][]*kind.CommittedUnit{}
+	var tenants []port.Tenant
+	for i := range units {
+		u := &units[i]
+		if _, ok := b.Applied[u.Tenant]; !ok {
+			continue
+		}
+		if _, seen := byTenant[u.Tenant]; !seen {
+			tenants = append(tenants, u.Tenant)
+		}
+		byTenant[u.Tenant] = append(byTenant[u.Tenant], u)
+	}
+	for _, tenant := range tenants {
+		sc, l, err := x.analyticsOf(ctx, db, tenant)
+		if err != nil {
+			return err
+		}
+		if len(l.layout.Rollups) == 0 {
+			continue
+		}
+		applied, err := db.AnalyticsApplied(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		ra := reasonr.NewArena()
+		var rows []reasonr.AggRow
+		for _, u := range byTenant[tenant] {
+			if u.Position <= applied {
+				continue
+			}
+			rows = appendAggRows(rows, sc, ra, u.Arena, u.Entities, u.At, u.Position)
+		}
+		ds, err := x.rollupDeltas(ctx, tenant, sc, l, ra, rows)
+		if err != nil {
+			return err
+		}
+		b.Rollups = append(b.Rollups, ds...)
+	}
 	if len(b.Applied) == 0 {
 		return nil
 	}
 	return db.AppendAnalytics(ctx, b)
+}
+
+// appendAggRows adds the rows of entities' events, copied into arena ra:
+// the reference computes the rollups' deltas over them.
+func appendAggRows(rows []reasonr.AggRow, sc *reasonr.Schema, ra, a *reasonr.Arena, entities []kind.EntityEvents, at time.Time, pos port.Position) []reasonr.AggRow {
+	for _, ee := range entities {
+		ti := sc.Type(ee.Type)
+		if ti == nil {
+			continue
+		}
+		id := ra.Copy(a, ee.ID)
+		for _, ev := range ee.Events {
+			if int(ev.Name) >= len(ti.Methods) {
+				continue
+			}
+			params := ti.Methods[ev.Name].Params
+			src := a.Fields(ev.Args)
+			args := make([]reasonr.Value, len(params))
+			for j := range params {
+				if j < len(src) && params[j].Personal == nil {
+					args[j] = ra.Copy(a, src[j])
+				}
+			}
+			rows = append(rows, reasonr.AggRow{Type: ee.Type, Event: ev.Name, ID: id, At: at, Position: int64(pos), Seq: int(ev.Seq), Args: args})
+		}
+	}
+	return rows
+}
+
+// rollupDeltas are the rollups' groups over rows, as the store adds them.
+func (x *Analytics) rollupDeltas(ctx context.Context, tenant port.Tenant, sc *reasonr.Schema, l *analyticsLayout, ra *reasonr.Arena, rows []reasonr.AggRow) ([]port.RollupDeltas, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	specs, err := x.rollupSpecs(ctx, tenant, sc)
+	if err != nil {
+		return nil, err
+	}
+	var out []port.RollupDeltas
+	for i := range specs {
+		r := &specs[i]
+		rt := l.rollups[r.Name]
+		if rt == nil {
+			continue
+		}
+		ga := reasonr.NewArena()
+		ga.SetStatic(x.an.static(sc).Static())
+		groups, err := reasonr.AggregateRollupGroups(ga, sc, r, ra, func(yield func(*reasonr.AggRow) bool) {
+			for j := range rows {
+				if !yield(&rows[j]) {
+					return
+				}
+			}
+		})
+		if err != nil {
+			return nil, fmt.Errorf("rollup %s: %w", r.Name, err)
+		}
+		d := port.RollupDeltas{Tenant: tenant, Rollup: rt}
+		for _, g := range ga.Elems(groups.Groups) {
+			vals := ga.Elems(g)
+			row := make([]port.Scalar, len(vals))
+			for k, v := range vals {
+				if v.Kind == reasonr.KindNone {
+					continue
+				}
+				x, err := valueScalar(sc, ga, v)
+				if err != nil {
+					return nil, fmt.Errorf("rollup %s: %w", r.Name, err)
+				}
+				row[k] = x
+			}
+			d.Groups = append(d.Groups, row)
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// rollupSpecs are a tenant's program's rollups, made once per schema.
+func (x *Analytics) rollupSpecs(ctx context.Context, tenant port.Tenant, sc *reasonr.Schema) ([]reasonr.RollupSpec, error) {
+	x.an.mu.Lock()
+	if rs, ok := x.an.specs[sc]; ok {
+		x.an.mu.Unlock()
+		return rs, nil
+	}
+	x.an.mu.Unlock()
+	ip, ok := x.catalog.(interface {
+		Interpreter(t port.Tenant) (reasonr.Interpreter, error)
+	})
+	if !ok {
+		return nil, errors.New("analytics: no program to read the rollups from")
+	}
+	interp, err := ip.Interpreter(tenant)
+	if err != nil {
+		return nil, err
+	}
+	rr, ok := interp.(reasonr.Rolluper)
+	if !ok {
+		return nil, nil
+	}
+	rs, err := rr.Rollups(ctx, x.an.static(sc))
+	if err != nil {
+		return nil, err
+	}
+	x.an.mu.Lock()
+	if x.an.specs == nil {
+		x.an.specs = map[*reasonr.Schema][]reasonr.RollupSpec{}
+	}
+	x.an.specs[sc] = rs
+	x.an.mu.Unlock()
+	return rs, nil
 }
 
 // scopeRow is an entity's current scope fields, read from the main store.
@@ -590,6 +786,11 @@ func (x *Analytics) query(ctx context.Context, tenant port.Tenant, a *reasonr.Ar
 		return nil, nil, nil, fmt.Errorf("analytics: %s has no rows", sc.Type(spec.Type).Name)
 	}
 	q := &port.AggQuery{Table: t, Totals: spec.Totals, Page: spec.Page, Size: spec.Size, Limit: spec.Limit, Stream: spec.Stream}
+	if spec.Rollup != "" {
+		if q.Rollup = l.rollups[spec.Rollup]; q.Rollup == nil {
+			return nil, nil, nil, fmt.Errorf("analytics: no rollup %s", spec.Rollup)
+		}
+	}
 	if spec.Event != reasonr.AllEvents {
 		q.Event = sc.Type(spec.Type).Methods[spec.Event].Name
 	}
@@ -986,7 +1187,16 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 	if err != nil {
 		return err
 	}
-	return db.ReplaceAnalytics(ctx, tenant, &l.layout, out, scopes, upto)
+	ra := reasonr.NewArena()
+	var all []reasonr.AggRow
+	for _, ev := range events {
+		all = appendAggRows(all, sc, ra, a, []kind.EntityEvents{{Type: ev.Type, ID: ev.ID, Events: []reasonr.Event{{Name: ev.Event, Args: ev.Args, Seq: uint32(ev.Seq)}}}}, ev.At, ev.Position)
+	}
+	rollups, err := x.rollupDeltas(ctx, tenant, sc, l, ra, all)
+	if err != nil {
+		return err
+	}
+	return db.ReplaceAnalytics(ctx, tenant, &l.layout, out, scopes, rollups, upto)
 }
 
 // allScopes are the current scope fields of every entity of the types with
@@ -1045,3 +1255,90 @@ var (
 	_ kind.Analytics          = (*Analytics)(nil)
 	_ kind.AnalyticsRebuilder = (*Analytics)(nil)
 )
+
+// CheckRollups compares each rollup a tenant's store keeps with the same
+// search over the rows (reasonrd analytics check): it returns the groups
+// that differ, a line each.
+func (x *Analytics) CheckRollups(ctx context.Context, tenant port.Tenant) ([]string, error) {
+	db, err := x.analyticsDB()
+	if err != nil {
+		return nil, err
+	}
+	sc, l, err := x.analyticsOf(ctx, db, tenant)
+	if err != nil {
+		return nil, err
+	}
+	specs, err := x.rollupSpecs(ctx, tenant, sc)
+	if err != nil {
+		return nil, err
+	}
+	var diffs []string
+	for i := range specs {
+		r := &specs[i]
+		rt := l.rollups[r.Name]
+		if rt == nil {
+			continue
+		}
+		// The rows: the rollup's own search.
+		rowsSpec := *r.Spec
+		rowsSpec.Stream = true
+		a := reasonr.NewArena()
+		a.SetStatic(x.an.static(sc).Static())
+		_, _, rq, err := x.query(ctx, tenant, a, &rowsSpec)
+		if err != nil {
+			return nil, err
+		}
+		want := map[string]string{}
+		if err := db.AggregateStream(ctx, tenant, rq, func(g []port.Scalar) error {
+			want[fmt.Sprint(g[:len(r.Spec.Keys)])] = fmt.Sprint(g[len(r.Spec.Keys):])
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		// The rollup: its groups as they are.
+		q := &port.AggQuery{Table: rq.Table, Rollup: rt, Stream: true}
+		for _, k := range rt.Keys {
+			q.Keys = append(q.Keys, &port.AggExpr{Op: port.AggColumn, Column: k.Name})
+			q.KeyKinds = append(q.KeyKinds, k.Kind)
+		}
+		for _, m := range rt.Measures {
+			fn := port.AggFn{Func: m.Func, Kind: m.Kind, Arg: &port.AggExpr{Op: port.AggColumn, Column: m.Name}}
+			switch m.Func {
+			case port.AggCount:
+				fn.Func = port.AggSum
+			case port.AggCountDistinct:
+			}
+			q.Aggs = append(q.Aggs, fn)
+		}
+		got := map[string]string{}
+		if err := db.AggregateStream(ctx, tenant, q, func(g []port.Scalar) error {
+			got[fmt.Sprint(g[:len(rt.Keys)])] = fmt.Sprint(g[len(rt.Keys):])
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		for k, w := range want {
+			if g, ok := got[k]; !ok {
+				diffs = append(diffs, fmt.Sprintf("%s %s: the rows have %s, the rollup has no group", r.Name, k, w))
+			} else if g != w {
+				diffs = append(diffs, fmt.Sprintf("%s %s: the rows have %s, the rollup %s", r.Name, k, w, g))
+			}
+		}
+		for k, g := range got {
+			if _, ok := want[k]; !ok {
+				diffs = append(diffs, fmt.Sprintf("%s %s: the rollup has %s, the rows no group", r.Name, k, g))
+			}
+		}
+	}
+	sort.Strings(diffs)
+	return diffs, nil
+}
+
+// CheckRollups compares the store's rollups with its rows.
+func (s *Store) CheckRollups(ctx context.Context, tenant port.Tenant) ([]string, error) {
+	x, err := s.analytics()
+	if err != nil {
+		return nil, err
+	}
+	return x.CheckRollups(ctx, tenant)
+}

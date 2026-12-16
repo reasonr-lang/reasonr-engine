@@ -79,6 +79,50 @@ func (t *AnalyticsTable) ScopeColumn(name string) *AnalyticsColumn {
 type AnalyticsLayout struct {
 	Model  string
 	Tables []AnalyticsTable
+	// Rollups are the model's rollups (A7): the groups the store keeps.
+	Rollups []RollupTable
+}
+
+// RollupTable is a rollup's groups: its keys and its measures. The store
+// adds the engine's deltas to them: counts and sums added, minimums the
+// least, maximums the greatest, a distinct count's values kept as a set.
+type RollupTable struct {
+	Name     string
+	Keys     []AnalyticsColumn
+	Measures []RollupMeasureColumn
+}
+
+// RollupMeasureColumn is a rollup's measure: its aggregate and the kind of
+// its values (a distinct count's: of the values counted).
+type RollupMeasureColumn struct {
+	Name string
+	Func AggFunc
+	Kind AnalyticsKind
+}
+
+// Column returns the key or measure of a name: its kind and whether it is
+// a measure, or false.
+func (r *RollupTable) Column(name string) (AnalyticsKind, bool, bool) {
+	for _, k := range r.Keys {
+		if k.Name == name {
+			return k.Kind, false, true
+		}
+	}
+	for _, m := range r.Measures {
+		if m.Name == name {
+			return m.Kind, true, true
+		}
+	}
+	return 0, false, false
+}
+
+// RollupDeltas are what a batch adds to a tenant's rollup: per group, its
+// keys then its measures' deltas (a distinct count's: its values, a
+// []Scalar).
+type RollupDeltas struct {
+	Tenant Tenant
+	Rollup *RollupTable
+	Groups [][]Scalar
 }
 
 // AnalyticsRow is an event's row.
@@ -109,6 +153,10 @@ type AnalyticsBatch struct {
 	// Scopes are the current fields of the entities the units changed, by
 	// the tables' Scope: a row replaces the entity's older one (Version).
 	Scopes []ScopeRows
+	// Rollups are the batch's deltas of the rollups: a store applies them
+	// with the rows and the positions, once (the engine leaves out the
+	// units at or below a tenant's applied position).
+	Rollups []RollupDeltas
 }
 
 // ScopeRows are the entities' current scope fields of one type of a tenant.
@@ -226,6 +274,9 @@ type AggQuery struct {
 	// Scope is the caller's scopes over the entity's current fields
 	// (columns @<field> of Table.Scope); nil — every row.
 	Scope *AggExpr
+	// Rollup is the rollup the search reads (A7): its columns are its keys
+	// and measures by name; Table is then its source's.
+	Rollup *RollupTable
 }
 
 // AggResult is an aggregate search's groups, each its keys then its
@@ -250,7 +301,7 @@ type AnalyticsStore interface {
 	// ReplaceAnalytics drops a tenant's rows of the layout and writes rows
 	// anew (reasonrd analytics rebuild), applied up to upto, and its
 	// entities' scope fields.
-	ReplaceAnalytics(ctx context.Context, tenant Tenant, l *AnalyticsLayout, rows []AnalyticsRows, scopes []ScopeRows, upto Position) error
+	ReplaceAnalytics(ctx context.Context, tenant Tenant, l *AnalyticsLayout, rows []AnalyticsRows, scopes []ScopeRows, rollups []RollupDeltas, upto Position) error
 	// AggregateStream runs a stream's search (q.Stream): fn gets each group
 	// as the database sends it; a slow fn makes the store read slower, so
 	// the database's answer waits in its socket, not in memory.

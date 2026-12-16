@@ -22,6 +22,9 @@ func analyticsCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 	if len(args) > 0 && args[0] == "bi" {
 		return biCommand(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "check" {
+		return checkAnalyticsCommand(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "rebuild" {
 		fmt.Fprintln(stderr, "reasonrd analytics rebuild --config engine.yaml --model <dir> [--tenant t]: the analytics rows taken anew from the event store")
 		fmt.Fprintln(stderr, "reasonrd analytics bi --config engine.yaml --model <dir> --tenant t [--out file]: a read-only user of the tenant's analytics for its BI")
@@ -142,5 +145,40 @@ func biCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 0
 	}
 	fmt.Fprint(stdout, out)
+	return 0
+}
+
+// checkAnalyticsCommand is reasonrd analytics check (A7): each rollup the
+// store keeps compared with the same search over the rows.
+func checkAnalyticsCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	f, ok := parseBackup("analytics check", args, stderr, "")
+	if !ok {
+		return 2
+	}
+	t, code := openTool(ctx, "analytics check", f.config, f.model, false, stderr)
+	if t == nil {
+		return code
+	}
+	defer t.Engine.Close()
+	ck, ok := t.Engine.Analytics.(interface {
+		CheckRollups(ctx context.Context, tenant port.Tenant) ([]string, error)
+	})
+	if !ok {
+		fmt.Fprintln(stderr, "reasonrd analytics check: the analytics store keeps no rollups to check")
+		return 1
+	}
+	diffs, err := ck.CheckRollups(ctx, port.Tenant(f.tenant))
+	if err != nil {
+		fmt.Fprintf(stderr, "reasonrd analytics check: %v\n", err)
+		return 1
+	}
+	for _, d := range diffs {
+		fmt.Fprintln(stdout, d)
+	}
+	if len(diffs) > 0 {
+		fmt.Fprintf(stderr, "reasonrd analytics check: tenant %s: %d groups differ — reasonrd analytics rebuild takes the rollups anew\n", f.tenant, len(diffs))
+		return 1
+	}
+	fmt.Fprintf(stdout, "reasonrd analytics check: tenant %s: the rollups equal the rows\n", f.tenant)
 	return 0
 }

@@ -315,6 +315,10 @@ func (e *scopedEnv) aggScope(ctx context.Context, a *reasonr.Arena, s *reasonr.A
 	if err != nil || f == nil {
 		return s, err
 	}
+	if s.Rollup != "" {
+		// A rollup's groups mix the entities: it is not read under scopes.
+		return nil, fmt.Errorf("rollup %s: its groups mix the entities the caller's scopes tell apart; read the rows", s.Rollup)
+	}
 	sc := &reasonr.AggScope{Deny: f.deny, Conds: e.s.where(f, a)}
 	for _, g := range f.any {
 		conds := make([]reasonr.Cond, len(g))

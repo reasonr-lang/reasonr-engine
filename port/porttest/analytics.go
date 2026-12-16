@@ -22,6 +22,7 @@ func RunAnalytics(t *testing.T, open func(t *testing.T) port.AnalyticsStore) {
 	t.Run("replace", func(t *testing.T) { analyticsReplace(t, open(t)) })
 	t.Run("new column", func(t *testing.T) { analyticsNewColumn(t, open(t)) })
 	t.Run("scopes", func(t *testing.T) { analyticsScopes(t, open(t)) })
+	t.Run("rollups", func(t *testing.T) { analyticsRollups(t, open(t)) })
 }
 
 var orderTable = port.AnalyticsTable{Type: "Shop.Order", ID: port.AUUID, Scope: []port.AnalyticsColumn{{Name: "base", Kind: port.AString}}, Columns: []port.AnalyticsColumn{
@@ -240,7 +241,7 @@ func analyticsReplace(t *testing.T, s port.AnalyticsStore) {
 	for i := range archived {
 		archived[i].Position, archived[i].Seq = 0, i+1 // the archived history of an import
 	}
-	if err := s.ReplaceAnalytics(ctx, tenant, l, []port.AnalyticsRows{{Tenant: tenant, Table: tab, Rows: archived}}, nil, 9); err != nil {
+	if err := s.ReplaceAnalytics(ctx, tenant, l, []port.AnalyticsRows{{Tenant: tenant, Table: tab, Rows: archived}}, nil, nil, 9); err != nil {
 		t.Fatal(err)
 	}
 	run(t, s, tenant, &port.AggQuery{Table: tab, Totals: true, Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil),
@@ -299,4 +300,56 @@ func analyticsScopes(t *testing.T, s port.AnalyticsStore) {
 		Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil)}}, "[4]")
 	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Totals: true, Scope: val(port.ABool, false),
 		Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil)}}, "[0]")
+}
+
+var ordersByDay = port.RollupTable{Name: "OrdersByDay",
+	Keys: []port.AnalyticsColumn{{Name: "day", Kind: port.ADate}, {Name: "classCode", Kind: port.AEnum}},
+	Measures: []port.RollupMeasureColumn{{Name: "orders", Func: port.AggCount, Kind: port.AInt}, {Name: "amount", Func: port.AggSum, Kind: port.ADecimal},
+		{Name: "late", Func: port.AggMax, Kind: port.AInt}, {Name: "buyers", Func: port.AggCountDistinct, Kind: port.AUUID}}}
+
+// analyticsRollups: deltas add up per group — counts and sums added, the
+// greatest maximum, distinct values merged, a none key a group of its own
+// — and a read re-groups them, filtered by the keys.
+func analyticsRollups(t *testing.T, s port.AnalyticsStore) {
+	ctx := context.Background()
+	tenant, l := anTenant(), analyticsLayout()
+	l.Rollups = []port.RollupTable{ordersByDay}
+	r := &l.Rollups[0]
+	if err := s.EnsureAnalytics(ctx, l, []port.Tenant{tenant}); err != nil {
+		t.Fatal(err)
+	}
+	day := func(s string) time.Time { return ts(s + "T00:00:00Z") }
+	buyers := func(ns ...byte) []port.Scalar {
+		var out []port.Scalar
+		for _, n := range ns {
+			out = append(out, uuidOf(n))
+		}
+		return out
+	}
+	add := func(pos port.Position, groups ...[]port.Scalar) {
+		t.Helper()
+		if err := s.AppendAnalytics(ctx, &port.AnalyticsBatch{Applied: map[port.Tenant]port.Position{tenant: pos},
+			Rollups: []port.RollupDeltas{{Tenant: tenant, Rollup: r, Groups: groups}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(1, []port.Scalar{day("2026-10-01"), "economy", int64(1), "10.00", int64(0), buyers(1)},
+		[]port.Scalar{day("2026-10-02"), "economy", int64(2), "25.50", int64(7), buyers(2, 3)})
+	add(2, []port.Scalar{day("2026-10-02"), "economy", int64(1), "4.50", int64(9), buyers(2, 5)},
+		[]port.Scalar{day("2026-10-02"), "comfort", int64(1), "30.00", nil, buyers(4)},
+		[]port.Scalar{nil, "comfort", int64(1), "1.00", int64(0), buyers(6)})
+	read := func(where *port.AggExpr, want string) {
+		t.Helper()
+		run(t, s, tenant, &port.AggQuery{Table: &l.Tables[0], Rollup: r, Limit: 10, Where: where,
+			Keys: []*port.AggExpr{col("classCode")}, KeyKinds: []port.AnalyticsKind{port.AEnum},
+			Aggs: []port.AggFn{agg(port.AggSum, port.AInt, col("orders"), nil), agg(port.AggSum, port.ADecimal, col("amount"), nil),
+				agg(port.AggMax, port.AInt, col("late"), nil), agg(port.AggCountDistinct, port.AUUID, col("buyers"), nil)},
+			Sort: []port.AggSortKey{{Index: 0}},
+		}, want)
+	}
+	read(nil, "[comfort 2 31 0 2][economy 4 40 9 4]")
+	read(op(port.AggEq, col("day"), val(port.ADate, day("2026-10-02"))), "[comfort 1 30 none 1][economy 3 30 9 3]")
+	run(t, s, tenant, &port.AggQuery{Table: &l.Tables[0], Rollup: r, Totals: true,
+		Aggs: []port.AggFn{agg(port.AggSum, port.AInt, col("orders"), nil), agg(port.AggCountDistinct, port.AUUID, col("buyers"), nil),
+			agg(port.AggCount, port.AInt, nil, nil)}}, "[6 6 4]")
 }

@@ -112,7 +112,7 @@ func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reason
 		return reasonr.AggRows{}, err
 	}
 	var failed error
-	rows, err := reasonr.AggregateRows(a, sc, spec, an.a, func(yield func(*reasonr.AggRow) bool) {
+	each := func(yield func(*reasonr.AggRow) bool) {
 		for i := range an.rows {
 			ok, err := visible(&an.rows[i])
 			if err != nil {
@@ -123,7 +123,17 @@ func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reason
 				return
 			}
 		}
-	})
+	}
+	var rows reasonr.AggRows
+	if spec.Rollup != "" {
+		r, err := x.rollup(ctx, tenant, spec.Rollup)
+		if err != nil {
+			return reasonr.AggRows{}, err
+		}
+		rows, err = reasonr.AggregateRollup(a, sc, r, spec, an.a, each)
+	} else {
+		rows, err = reasonr.AggregateRows(a, sc, spec, an.a, each)
+	}
 	if failed != nil {
 		return reasonr.AggRows{}, failed
 	}
@@ -173,6 +183,35 @@ func (x *Analytics) visible(ctx context.Context, tenant port.Tenant, a, ra *reas
 		seen[key] = ok
 		return ok, nil
 	}, nil
+}
+
+// rollup is a tenant's program's rollup: the reference makes its groups
+// anew from the rows at each read.
+func (x *Analytics) rollup(ctx context.Context, tenant port.Tenant, name string) (*reasonr.RollupSpec, error) {
+	ip, ok := x.catalog.(interface {
+		Interpreter(t port.Tenant) (reasonr.Interpreter, error)
+	})
+	if !ok {
+		return nil, errors.New("analytics: no program to read the rollups from")
+	}
+	interp, err := ip.Interpreter(tenant)
+	if err != nil {
+		return nil, err
+	}
+	rr, ok := interp.(reasonr.Rolluper)
+	if !ok {
+		return nil, errors.New("analytics: the program has no rollups")
+	}
+	rs, err := rr.Rollups(ctx, reasonr.NewArena())
+	if err != nil {
+		return nil, err
+	}
+	for i := range rs {
+		if rs[i].Name == name {
+			return &rs[i], nil
+		}
+	}
+	return nil, fmt.Errorf("analytics: no rollup %s", name)
 }
 
 // idKey is an identifier's key in a map.
