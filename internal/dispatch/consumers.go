@@ -150,6 +150,26 @@ func (e *Events) Moved() {
 	}
 }
 
+// Analytics appends the analytics rows of the units' events (compiler plan
+// 0047).
+type Analytics struct {
+	Store kind.Analytics
+}
+
+func (an *Analytics) Name() string { return kind.AnalyticsConsumer }
+
+func (an *Analytics) Deliver(ctx context.Context, u *kind.CommittedUnit, _ int, _ func(int, string) error) error {
+	if len(u.Entities) == 0 {
+		return nil
+	}
+	return an.Store.AppendRows(ctx, []kind.CommittedUnit{*u})
+}
+
+// DeliverBatch appends the rows of a batch in one operation.
+func (an *Analytics) DeliverBatch(ctx context.Context, units []kind.CommittedUnit) error {
+	return an.Store.AppendRows(ctx, units)
+}
+
 // Forgets is the forget journal (RFC §20.3): the subjects forgotten by
 // units of work, in the crypto.forget_log store.
 type Forgets struct {

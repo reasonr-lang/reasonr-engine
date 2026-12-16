@@ -31,6 +31,10 @@ type Config struct {
 	// name. A projection in the State store is synchronous, in another one asynchronous.
 	Projections map[string]string
 	Events      string // the event store; "" — not stored
+	// Analytics is the store of the analytics rows (compiler plan 0047):
+	// the aggregate searches read it; "" — none, unless the state store is
+	// in memory, which keeps them.
+	Analytics string
 	// Files is the directory of uploaded files (compiler plan 0028); "" —
 	// in memory.
 	Files string
@@ -186,7 +190,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -270,6 +274,14 @@ func Decode(data []byte) (*Config, error) {
 	}
 	if c.Events != "" {
 		if err := c.store(root, "events", c.Events); err != nil {
+			return nil, err
+		}
+	}
+	if c.Analytics, err = root.String("analytics", ""); err != nil {
+		return nil, err
+	}
+	if c.Analytics != "" {
+		if err := c.store(root, "analytics", c.Analytics); err != nil {
 			return nil, err
 		}
 	}

@@ -1,0 +1,162 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/port"
+)
+
+// Analytics keeps the analytics rows in memory (compiler plan 0047): a row
+// per event, its sensitive arguments none, in a tenant's own arena; an
+// aggregate search is the compiler's reference computation over them. It
+// is the reference the other analytics stores are compared with.
+type Analytics struct {
+	catalog kind.Catalog
+	mu      sync.Mutex
+	tenants map[port.Tenant]*analytics
+}
+
+// analytics are a tenant's rows.
+type analytics struct {
+	mu      sync.RWMutex
+	a       *reasonr.Arena
+	rows    []reasonr.AggRow
+	applied port.Position
+}
+
+// NewAnalytics returns an empty analytics store of the catalog's models.
+func NewAnalytics(c kind.Catalog) *Analytics {
+	return &Analytics{catalog: c, tenants: map[port.Tenant]*analytics{}}
+}
+
+func (x *Analytics) tenant(t port.Tenant) *analytics {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	an := x.tenants[t]
+	if an == nil {
+		an = &analytics{a: reasonr.NewArena()}
+		x.tenants[t] = an
+	}
+	return an
+}
+
+// AppendRows writes the rows of the units' events; a position already
+// written changes nothing.
+func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) error {
+	for i := range units {
+		u := &units[i]
+		sc, err := x.catalog.Schema(u.Tenant)
+		if errors.Is(err, port.ErrDeletedTenant) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		an := x.tenant(u.Tenant)
+		an.mu.Lock()
+		if u.Position <= an.applied {
+			an.mu.Unlock()
+			continue
+		}
+		for _, ee := range u.Entities {
+			ti := sc.Type(ee.Type)
+			if ti == nil {
+				continue
+			}
+			id := an.a.Copy(u.Arena, ee.ID)
+			for _, ev := range ee.Events {
+				if int(ev.Name) >= len(ti.Methods) {
+					continue
+				}
+				params := ti.Methods[ev.Name].Params
+				src := u.Arena.Fields(ev.Args)
+				args := make([]reasonr.Value, len(params))
+				for j := range params {
+					if j < len(src) && params[j].Personal == nil {
+						args[j] = an.a.Copy(u.Arena, src[j])
+					}
+				}
+				an.rows = append(an.rows, reasonr.AggRow{Event: ev.Name, ID: id, At: u.At, Position: int64(u.Position), Seq: int(ev.Seq), Args: args})
+			}
+		}
+		an.applied = u.Position
+		an.mu.Unlock()
+	}
+	return nil
+}
+
+// Aggregate runs an aggregate search over a tenant's rows.
+func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+	sc, err := x.catalog.Schema(tenant)
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	an := x.tenant(tenant)
+	an.mu.RLock()
+	defer an.mu.RUnlock()
+	return reasonr.AggregateRows(a, sc, spec, an.a, func(yield func(*reasonr.AggRow) bool) {
+		for i := range an.rows {
+			if !yield(&an.rows[i]) {
+				return
+			}
+		}
+	})
+}
+
+var _ kind.Analytics = (*Analytics)(nil)
+
+// AppendRows keeps the analytics rows of the store's own units (a main
+// store in memory keeps them too).
+func (s *Store) AppendRows(ctx context.Context, units []kind.CommittedUnit) error {
+	return s.analyticsStore().AppendRows(ctx, units)
+}
+
+// Aggregate runs an aggregate search over the store's analytics rows.
+func (s *Store) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+	return s.analyticsStore().Aggregate(ctx, tenant, a, spec)
+}
+
+func (s *Store) analyticsStore() *Analytics {
+	s.analyticsOnce.Do(func() { s.analytics = NewAnalytics(s.catalog) })
+	return s.analytics
+}
+
+// streamAnalytics is the analytics of an engine without an effect stream
+// (the memory engine of tests): an aggregate search first appends the
+// rows of the outbox entries it has not read.
+type streamAnalytics struct {
+	an     *Analytics
+	source kind.EffectSource
+	mu     sync.Mutex
+	read   port.Position
+}
+
+func (l *streamAnalytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+	if err := l.catchUp(ctx); err != nil {
+		return reasonr.AggRows{}, err
+	}
+	return l.an.Aggregate(ctx, tenant, a, spec)
+}
+
+func (l *streamAnalytics) Reached(context.Context, port.Tenant, port.Position) (bool, error) {
+	return true, nil // Aggregate reads the outbox up to its end first
+}
+
+func (l *streamAnalytics) catchUp(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for {
+		units, err := l.source.Read(ctx, l.read, 512)
+		if err != nil || len(units) == 0 {
+			return err
+		}
+		if err := l.an.AppendRows(ctx, units); err != nil {
+			return err
+		}
+		l.read = units[len(units)-1].Position
+	}
+}

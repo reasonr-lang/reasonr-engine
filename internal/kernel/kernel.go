@@ -58,6 +58,9 @@ type Config struct {
 	// Events is the event store histories are read from; nil — the main
 	// store keeps them (kind.History).
 	Events kind.EventLog
+	// Analytics is what aggregate searches read (compiler plan 0047); nil —
+	// they fail.
+	Analytics kind.AnalyticsLog
 	// IdempotencyTTL is how long a response by key is kept; 0 —
 	// DefaultIdempotencyTTL.
 	IdempotencyTTL time.Duration
@@ -490,6 +493,36 @@ func (e *env) Load(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRef, id 
 
 func (e *env) Find(ctx context.Context, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error) {
 	return e.reader(q.Type).Find(ctx, e.tenant, a, q)
+}
+
+// Aggregate runs an aggregate search (compiler plan 0047) on the analytics
+// store, once it has the query's After.
+func (e *env) Aggregate(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
+	an := e.k.cfg.Analytics
+	if an == nil {
+		return reasonr.AggRows{}, errors.New("an aggregate search needs the analytics store: set analytics in engine.yaml")
+	}
+	if e.after != 0 {
+		deadline := time.Now().Add(e.k.cfg.ConsistencyWait)
+		for {
+			ok, err := an.Reached(ctx, e.tenant, e.after)
+			if err != nil {
+				return reasonr.AggRows{}, err
+			}
+			if ok {
+				break
+			}
+			if time.Now().After(deadline) {
+				return reasonr.AggRows{}, fmt.Errorf("%w: the analytics rows of %d are not written", port.ErrNotReady, e.after)
+			}
+			select {
+			case <-ctx.Done():
+				return reasonr.AggRows{}, ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	return an.Aggregate(ctx, e.tenant, a, s)
 }
 
 // ExternalQuery answers an external query (compiler plan 0026).

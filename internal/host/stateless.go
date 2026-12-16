@@ -48,6 +48,9 @@ var Roles = []string{"api", "dispatch"}
 
 // Engine is a built engine.
 type Engine struct {
+	// Analytics is the store of the analytics rows (compiler plan 0047):
+	// analytics in engine.yaml, or a main store in memory; nil — none.
+	Analytics kind.Analytics
 	kind      kind.Engine // the engine kind opened on this host
 	kindName  string
 	host      *hostOf
@@ -407,6 +410,21 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if e.Requests != nil {
 		kc.External = newExternals(e.Requests.Default, e.Requests.Systems)
 	}
+	switch an, isAn := stores[cfg.Analytics].(kind.Analytics); {
+	case cfg.Analytics != "" && !isAn:
+		_ = e.Close()
+		return nil, fmt.Errorf("analytics: store %q cannot keep the analytics rows", cfg.Analytics)
+	case cfg.Analytics != "":
+		e.Analytics = an
+	default:
+		// A main store in memory keeps the analytics rows too (tests).
+		if an, ok := main.(*memory.Store); ok {
+			e.Analytics = an
+		}
+	}
+	if e.Analytics != nil {
+		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.coordinator()}
+	}
 	if h, ok := stores[cfg.Events].(kind.History); ok && cfg.Events != "" {
 		kc.Events = eventLog{store: h, coord: e.coordinator()}
 		e.History = h
@@ -701,6 +719,22 @@ func (l eventLog) History(ctx context.Context, tenant port.Tenant, a *reasonr.Ar
 
 func (l eventLog) Reached(ctx context.Context, _ port.Tenant, after port.Position) (bool, error) {
 	pos, err := l.coord.Cursor(ctx, dispatch.EventsConsumer)
+	return pos >= after, err
+}
+
+// analyticsLog is the analytics store a kernel reads, its rows reached by
+// the analytics consumer's cursor (compiler plan 0047).
+type analyticsLog struct {
+	store kind.Analytics
+	coord port.Coordinator
+}
+
+func (l analyticsLog) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
+	return l.store.Aggregate(ctx, tenant, a, s)
+}
+
+func (l analyticsLog) Reached(ctx context.Context, _ port.Tenant, after port.Position) (bool, error) {
+	pos, err := l.coord.Cursor(ctx, kind.AnalyticsConsumer)
 	return pos >= after, err
 }
 

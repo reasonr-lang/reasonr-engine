@@ -42,6 +42,9 @@ type Config struct {
 	Projections map[string]string
 	// Events is the event store (events:); "" — events are not stored.
 	Events string
+	// Analytics is the store of the analytics rows (analytics:, compiler
+	// plan 0047); "" — none.
+	Analytics string
 }
 
 // Limits are the kernel limits (limits: in engine.yaml).
@@ -271,6 +274,9 @@ type KernelConfig struct {
 	// Events is the event store histories are read from; nil — the main
 	// store keeps them (kind.History).
 	Events EventLog
+	// Analytics is what aggregate searches read (compiler plan 0047); nil —
+	// they fail.
+	Analytics AnalyticsLog
 }
 
 // ExternalQuerier answers the external queries of a model (compiler plan

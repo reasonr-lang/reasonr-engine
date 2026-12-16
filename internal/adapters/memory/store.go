@@ -35,6 +35,10 @@ type Store struct {
 
 	mu       sync.Mutex
 	spaces   map[port.Tenant]*space
+
+	// analytics are the tenants' analytics rows (compiler plan 0047).
+	analyticsOnce sync.Once
+	analytics     *Analytics
 	position port.Position
 	outbox   []outboxEntry        // values in their own arenas, personal ones as ciphertexts
 	wake     chan struct{}        // closes on a new outbox entry

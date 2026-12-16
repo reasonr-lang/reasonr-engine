@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -276,6 +277,25 @@ func (e *scopedEnv) Find(ctx context.Context, a *reasonr.Arena, q *reasonr.FindS
 	}
 	rows.Records = a.End(reasonr.KindList, 0, m)
 	return rows, nil
+}
+
+// Aggregate runs an aggregate search (compiler plan 0047) for a caller
+// whose scopes do not filter the type; a scoped report waits for the
+// scope tables of the analytics store, so it is refused rather than summed
+// over rows the caller may not see.
+func (e *scopedEnv) Aggregate(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
+	ae, ok := e.Env.(reasonr.AnalyticsEnv)
+	if !ok {
+		return reasonr.AggRows{}, errors.New("an aggregate search: the env has no analytics")
+	}
+	f, err := e.s.of(ctx, s.Type)
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	if f != nil {
+		return reasonr.AggRows{}, errors.New("an aggregate search of a type the caller's scopes filter: the analytics store's scope tables are not built yet (compiler plan 0047, A6)")
+	}
+	return ae.Aggregate(ctx, a, s)
 }
 
 func (e *scopedEnv) Load(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) (reasonr.Record, uint64, bool, error) {
