@@ -45,6 +45,9 @@ type Config struct {
 	// Analytics is the store of the analytics rows (analytics:, compiler
 	// plan 0047); "" — none.
 	Analytics string
+	// TenantAnalytics are the tenants whose analytics are in a store of
+	// their own (tenants.<t>.analytics): by tenant, the store.
+	TenantAnalytics map[string]string
 }
 
 // Limits are the kernel limits (limits: in engine.yaml).

@@ -42,7 +42,8 @@ func (h *hostOf) Config() *kind.Config { return PortConfig(h.cfg) }
 // PortConfig is the part of engine.yaml an engine kind reads (port.Config).
 func PortConfig(c *config.Config) *kind.Config {
 	return &kind.Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts,
-		Tenants: c.Tenants, Limits: kind.Limits(c.Limits), Projections: c.Projections, Events: c.Events, Analytics: c.Analytics}
+		Tenants: c.Tenants, Limits: kind.Limits(c.Limits), Projections: c.Projections, Events: c.Events, Analytics: c.Analytics,
+		TenantAnalytics: c.TenantAnalytics}
 }
 func (h *hostOf) Settings() *port.Node                   { return h.cfg.Settings }
 func (h *hostOf) Test() bool                             { return h.opts.Test }

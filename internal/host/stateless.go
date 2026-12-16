@@ -50,16 +50,20 @@ var Roles = []string{"api", "dispatch"}
 type Engine struct {
 	// Analytics is the store of the analytics rows (compiler plan 0047):
 	// analytics in engine.yaml, or a main store in memory; nil — none.
+	// With tenants placed apart it routes by tenant (ForTenant).
 	Analytics kind.Analytics
-	kind      kind.Engine // the engine kind opened on this host
-	kindName  string
-	host      *hostOf
-	Programs  *kernel.Programs
-	Store     kind.UnitStore
-	Timers    kind.TimerSource // nil — the main store cannot keep timers
-	Listeners []ports.Listener
-	Edge      ports.EdgeDeps
-	Log       *slog.Logger
+	// AnalyticsStores are the stores that can keep analytics rows, by
+	// name: a tenant's analytics move to one of them.
+	AnalyticsStores map[string]kind.Analytics
+	kind            kind.Engine // the engine kind opened on this host
+	kindName        string
+	host            *hostOf
+	Programs        *kernel.Programs
+	Store           kind.UnitStore
+	Timers          kind.TimerSource // nil — the main store cannot keep timers
+	Listeners       []ports.Listener
+	Edge            ports.EdgeDeps
+	Log             *slog.Logger
 	// Files keeps uploaded files; the api role sweeps the uploads no
 	// command took (compiler plan 0028).
 	Files kind.FileStore
@@ -411,21 +415,49 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if e.Requests != nil {
 		kc.External = newExternals(e.Requests.Default, e.Requests.Systems)
 	}
-	an, isAn := stores[cfg.Analytics].(kind.Analytics)
-	if _, wrapped := stores[cfg.Analytics].(*rows.Store); wrapped { // a row store keeps them if its store does
-		_, isAn = rows.As[port.AnalyticsStore](stores[cfg.Analytics])
+	// analyticsIn is a store as the keeper of the analytics rows.
+	analyticsIn := func(name string) (kind.Analytics, error) {
+		an, isAn := stores[name].(kind.Analytics)
+		if _, wrapped := stores[name].(*rows.Store); wrapped { // a row store keeps them if its store does
+			_, isAn = rows.As[port.AnalyticsStore](stores[name])
+		}
+		if !isAn {
+			return nil, fmt.Errorf("analytics: store %q cannot keep the analytics rows", name)
+		}
+		return an, nil
+	}
+	e.AnalyticsStores = map[string]kind.Analytics{}
+	for name := range stores {
+		if an, err := analyticsIn(name); err == nil {
+			e.AnalyticsStores[name] = an
+		}
 	}
 	switch {
-	case cfg.Analytics != "" && !isAn:
-		_ = e.Close()
-		return nil, fmt.Errorf("analytics: store %q cannot keep the analytics rows", cfg.Analytics)
 	case cfg.Analytics != "":
+		an, err := analyticsIn(cfg.Analytics)
+		if err != nil {
+			_ = e.Close()
+			return nil, err
+		}
 		e.Analytics = an
 	default:
 		// A main store in memory keeps the analytics rows too (tests).
 		if an, ok := main.(*memory.Store); ok {
 			e.Analytics = an
 		}
+	}
+	if len(cfg.TenantAnalytics) > 0 {
+		// The tenants placed apart (compiler plan 0047, A8).
+		ta := &tenantAnalytics{def: e.Analytics, by: map[port.Tenant]kind.Analytics{}}
+		for tenant, name := range cfg.TenantAnalytics {
+			an, err := analyticsIn(name)
+			if err != nil {
+				_ = e.Close()
+				return nil, fmt.Errorf("tenants.%s.analytics: %w", tenant, err)
+			}
+			ta.by[port.Tenant(tenant)] = an
+		}
+		e.Analytics = ta
 	}
 	if e.Analytics != nil {
 		// The entities' current fields the scopes read come from the main store.

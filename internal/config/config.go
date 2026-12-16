@@ -35,6 +35,9 @@ type Config struct {
 	// the aggregate searches read it; "" — none, unless the state store is
 	// in memory, which keeps them.
 	Analytics string
+	// TenantAnalytics are the tenants whose analytics are in a store of
+	// their own (tenants.<t>.analytics, plan 0047 A8): by tenant, the store.
+	TenantAnalytics map[string]string
 	// Files is the directory of uploaded files (compiler plan 0028); "" —
 	// in memory.
 	Files string
@@ -383,12 +386,25 @@ func Decode(data []byte) (*Config, error) {
 		c.Tenants = map[string]string{}
 		for i, name := range t.Keys {
 			v := t.Values[i]
-			if err := v.Only("extension", "demo"); err != nil {
+			if err := v.Only("extension", "demo", "analytics"); err != nil {
 				return nil, err
 			}
 			ext, err := v.String("extension", "")
 			if err != nil {
 				return nil, err
+			}
+			an, err := v.String("analytics", "")
+			if err != nil {
+				return nil, err
+			}
+			if an != "" {
+				if err := c.store(v, "tenants."+name+".analytics", an); err != nil {
+					return nil, err
+				}
+				if c.TenantAnalytics == nil {
+					c.TenantAnalytics = map[string]string{}
+				}
+				c.TenantAnalytics[name] = an
 			}
 			demo, err := v.Bool("demo", false)
 			if err != nil {
