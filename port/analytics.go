@@ -1,0 +1,215 @@
+package port
+
+import (
+	"context"
+	"time"
+)
+
+// Analytics (compiler plan 0047): the store keeps a row per event of every
+// entity — the event's fields flattened into columns (a value object's
+// fields: price.amount), the entity's id, the event's name, the unit's time,
+// its position and the event's number — and computes aggregate searches
+// over them. The engine converts the model's values into the scalars of
+// the columns before it calls the store, and the groups back after; the
+// store never needs the model. Every tenant's analytics is its own
+// database or schema: no table holds two tenants' rows.
+
+// AnalyticsKind is the kind of an analytics column's values; a scalar of
+// it is:
+type AnalyticsKind uint8
+
+const (
+	AInt       AnalyticsKind = iota // int64: int, bigint
+	AFloat                          // float64
+	ADecimal                        // string: the digits of a decimal (an exact 128-bit decimal)
+	AString                         // string
+	ABool                           // bool
+	AUUID                           // [16]byte
+	ADate                           // time.Time: the day at midnight UTC
+	ATimestamp                      // time.Time in UTC, microseconds kept
+	ADuration                       // int64: nanoseconds
+	AEnum                           // string: the value's name
+	ATime                           // int64: nanoseconds since midnight
+)
+
+// AnalyticsColumn is a column of a type's rows.
+type AnalyticsColumn struct {
+	Name string // the field's path: amount, price.amount
+	Kind AnalyticsKind
+	// List: a list or a set of the kind (an array).
+	List bool
+}
+
+// AnalyticsTable is the layout of an entity type's rows: the id's kind and
+// a column per field of each of its events (one column for a name the
+// events share with one type).
+type AnalyticsTable struct {
+	Type    string
+	ID      AnalyticsKind
+	Columns []AnalyticsColumn
+}
+
+// Column returns the column of a name, or nil.
+func (t *AnalyticsTable) Column(name string) *AnalyticsColumn {
+	for i := range t.Columns {
+		if t.Columns[i].Name == name {
+			return &t.Columns[i]
+		}
+	}
+	return nil
+}
+
+// AnalyticsLayout is a model's analytics layout: what the store creates.
+// A new column comes with a model's release; a column no event has any
+// more stays for the history.
+type AnalyticsLayout struct {
+	Model  string
+	Tables []AnalyticsTable
+}
+
+// AnalyticsRow is an event's row.
+type AnalyticsRow struct {
+	Position Position // 0: the archived history of an import
+	Seq      int      // the event's number in its unit (in the archive, its own)
+	Event    string
+	ID       Scalar
+	At       time.Time
+	// Values are the columns' values in Table.Columns order: nil — the event
+	// has no such field, or its value is none or sensitive.
+	Values []Scalar
+}
+
+// AnalyticsRows are rows of one type of a tenant.
+type AnalyticsRows struct {
+	Tenant Tenant
+	Table  *AnalyticsTable
+	Rows   []AnalyticsRow
+}
+
+// AnalyticsBatch is what the effect stream appends at once: the rows of
+// its units, then each tenant's position — the store records it as
+// applied in the same transaction, so a repeated batch adds nothing.
+type AnalyticsBatch struct {
+	Rows    []AnalyticsRows
+	Applied map[Tenant]Position
+}
+
+// AggOp is an aggregate search's expression node (compiler: model.AggOp).
+type AggOp uint8
+
+const (
+	AggColumn AggOp = iota
+	AggValue
+	AggKey
+	AggAgg
+	AggAdd
+	AggSub
+	AggMul
+	AggDiv
+	AggEq
+	AggNe
+	AggLt
+	AggLe
+	AggGt
+	AggGe
+	AggAnd
+	AggOr
+	AggNot
+	AggNeg
+	AggCoalesce
+	AggIn
+	AggIsNone
+	AggDateIn
+	AggHourIn
+	AggWeekIn
+	AggMonthIn
+	AggString
+)
+
+// AggExpr is an expression over a row or a group.
+type AggExpr struct {
+	Op     AggOp
+	Column string // AggColumn: an event's field path, or id, event, committedAt
+	// Value is AggValue's scalar of kind Kind (nil — none); a list's values
+	// are Values (in).
+	Value  Scalar
+	Values []Scalar
+	Kind   AnalyticsKind
+	Index  int // AggKey, AggAgg
+	Args   []*AggExpr
+}
+
+// AggFunc is an aggregate (compiler: model.AggFunc).
+type AggFunc uint8
+
+const (
+	AggCount AggFunc = iota
+	AggSum
+	AggAvg
+	AggMin
+	AggMax
+	AggCountDistinct
+	AggQuantile
+)
+
+// AggFn is an aggregate: its argument (nil for count), its condition, q of
+// a quantile, and the kind of its values.
+type AggFn struct {
+	Func AggFunc
+	Arg  *AggExpr
+	If   *AggExpr
+	Q    float64
+	Kind AnalyticsKind // the argument's kind; the result's for count (AInt)
+}
+
+// AggSortKey orders the groups by a key or an aggregate.
+type AggSortKey struct {
+	Agg   bool
+	Index int
+	Desc  bool
+}
+
+// AggQuery is an aggregate search of a tenant's rows of one type: the
+// rows of one event (Event) or of every one (""), the rows' condition,
+// the keys, the aggregates, the groups' condition, the order, and a page
+// (by Cursor, the store's own), a limit, or the totals (one group, even
+// of no rows). The order is total: after the sort keys, the keys.
+type AggQuery struct {
+	Table    *AnalyticsTable
+	Event    string
+	Where    *AggExpr
+	Keys     []*AggExpr
+	KeyKinds []AnalyticsKind
+	Aggs     []AggFn
+	Having   *AggExpr
+	Sort     []AggSortKey
+	Totals   bool
+	Page     bool
+	Size     int
+	Cursor   string
+	Limit    int
+}
+
+// AggResult is an aggregate search's groups, each its keys then its
+// aggregates as scalars of their kinds (an aggregate of no row: nil), and
+// the next page's cursor ("" at the end).
+type AggResult struct {
+	Groups [][]Scalar
+	Next   string
+}
+
+// AnalyticsStore is a store of analytics rows.
+type AnalyticsStore interface {
+	// EnsureAnalytics creates a tenant's database or schema, the tables and
+	// the columns of the layout that are missing.
+	EnsureAnalytics(ctx context.Context, l *AnalyticsLayout, tenants []Tenant) error
+	// AppendAnalytics writes a batch: a row whose position and number are
+	// written changes nothing.
+	AppendAnalytics(ctx context.Context, b *AnalyticsBatch) error
+	// AnalyticsApplied is the last position a tenant's rows were written up to.
+	AnalyticsApplied(ctx context.Context, tenant Tenant) (Position, error)
+	Aggregate(ctx context.Context, tenant Tenant, q *AggQuery) (*AggResult, error)
+	// ReplaceAnalytics drops a tenant's rows of the layout and writes rows
+	// anew (reasonrd analytics rebuild), applied up to upto.
+	ReplaceAnalytics(ctx context.Context, tenant Tenant, l *AnalyticsLayout, rows []AnalyticsRows, upto Position) error
+}

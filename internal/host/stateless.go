@@ -410,7 +410,11 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if e.Requests != nil {
 		kc.External = newExternals(e.Requests.Default, e.Requests.Systems)
 	}
-	switch an, isAn := stores[cfg.Analytics].(kind.Analytics); {
+	an, isAn := stores[cfg.Analytics].(kind.Analytics)
+	if _, wrapped := stores[cfg.Analytics].(*rows.Store); wrapped {
+		_, isAn = rows.As[port.AnalyticsStore](stores[cfg.Analytics])
+	}
+	switch {
 	case cfg.Analytics != "" && !isAn:
 		_ = e.Close()
 		return nil, fmt.Errorf("analytics: store %q cannot keep the analytics rows", cfg.Analytics)

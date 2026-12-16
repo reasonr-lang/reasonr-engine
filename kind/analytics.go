@@ -2,6 +2,7 @@ package kind
 
 import (
 	"context"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/port"
@@ -28,4 +29,25 @@ type Analytics interface {
 type AnalyticsLog interface {
 	Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error)
 	Reached(ctx context.Context, tenant port.Tenant, after port.Position) (bool, error)
+}
+
+// AnalyticsEvent is an event a rebuild writes as a row: the entity, the
+// event, its arguments (sensitive ones none), when, its position (0 for
+// the archived history of an import) and its number.
+type AnalyticsEvent struct {
+	Type     reasonr.TypeRef
+	ID       reasonr.Value
+	Event    reasonr.MethodRef
+	Args     reasonr.Record
+	At       time.Time
+	Position port.Position
+	Seq      int
+}
+
+// AnalyticsRebuilder is an analytics store that takes a tenant's rows anew
+// from the event store (reasonrd analytics rebuild): ReplaceRows drops the
+// tenant's rows and writes the events, each a row, then the rows stand at
+// position upto — the stream's rows up to it are already there.
+type AnalyticsRebuilder interface {
+	ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []AnalyticsEvent, upto port.Position) error
 }

@@ -27,6 +27,8 @@ type Store struct {
 
 	mu     sync.Mutex
 	models map[*reasonr.Schema]*model
+	// an are the analytics layouts (compiler plan 0047).
+	an analyticsState
 }
 
 var (

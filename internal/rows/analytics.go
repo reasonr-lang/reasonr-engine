@@ -1,0 +1,672 @@
+package rows
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/port"
+)
+
+// The analytics of a store of another repository (compiler plan 0047):
+// the rows of the units' events become scalars of the layout's columns,
+// an aggregate search becomes a port.AggQuery, and the groups come back
+// as the model's values by the template's types.
+
+// analyticsLayout is a model's analytics layout: a table per entity type
+// with events, a column per non-sensitive field of its events (a value
+// object's fields each a column of their own).
+type analyticsLayout struct {
+	layout port.AnalyticsLayout
+	byType map[reasonr.TypeRef]*port.AnalyticsTable
+	// cols are, by type and event, the column of each parameter's path.
+	cols map[reasonr.TypeRef][][]paramColumn
+}
+
+// paramColumn is the column a parameter's path fills.
+type paramColumn struct {
+	path   []int // the parameter's number, then a value object's fields
+	column int
+}
+
+func newAnalyticsLayout(name string, s *reasonr.Schema) *analyticsLayout {
+	l := &analyticsLayout{layout: port.AnalyticsLayout{Model: name}, byType: map[reasonr.TypeRef]*port.AnalyticsTable{},
+		cols: map[reasonr.TypeRef][][]paramColumn{}}
+	for i := range s.Types {
+		ti := &s.Types[i]
+		if ti.Kind != reasonr.TypeEntity && ti.Kind != reasonr.TypeActor || ti.Virtual {
+			continue
+		}
+		idKind, ok := idAnalyticsKind(s, ti)
+		if !ok {
+			continue
+		}
+		t := port.AnalyticsTable{Type: ti.Name, ID: idKind}
+		index := map[string]int{}
+		events := make([][]paramColumn, len(ti.Methods))
+		has := false
+		for m := range ti.Methods {
+			mi := &ti.Methods[m]
+			if mi.Kind != reasonr.MethodEvent {
+				continue
+			}
+			has = true
+			for p := range mi.Params {
+				pi := &mi.Params[p]
+				if pi.Personal != nil {
+					continue // sensitive data never enters the rows
+				}
+				flatten(s, pi.Name, pi.Type, []int{p}, func(name string, path []int, k port.AnalyticsKind, list bool) {
+					c, ok := index[name]
+					if !ok {
+						c = len(t.Columns)
+						index[name] = c
+						t.Columns = append(t.Columns, port.AnalyticsColumn{Name: name, Kind: k, List: list})
+					} else if t.Columns[c].Kind != k || t.Columns[c].List != list {
+						return // two events give the name two kinds: the compiler refuses to read it
+					}
+					events[m] = append(events[m], paramColumn{path: append([]int(nil), path...), column: c})
+				})
+			}
+		}
+		if !has {
+			continue
+		}
+		l.layout.Tables = append(l.layout.Tables, t)
+		l.cols[ti.Ref] = events
+	}
+	for i := range l.layout.Tables {
+		t := &l.layout.Tables[i]
+		l.byType[s.Lookup(t.Type).Ref] = t
+	}
+	return l
+}
+
+// flatten calls fn for each column of a field: a scalar's own, a value
+// object's fields' (price.amount), a list or set of scalars as an array.
+// Maps, files, bytes and lists of value objects have no column.
+func flatten(s *reasonr.Schema, name string, t reasonr.Type, path []int, fn func(name string, path []int, k port.AnalyticsKind, list bool)) {
+	switch t.Kind {
+	case reasonr.KindRecord:
+		vt := s.Type(t.Ref)
+		if vt == nil || vt.Kind != reasonr.TypeValue {
+			return
+		}
+		for i := range vt.Fields {
+			f := &vt.Fields[i]
+			if f.Personal != nil {
+				continue
+			}
+			flatten(s, name+"."+f.Name, f.Type, append(path, i), fn)
+		}
+		return
+	case reasonr.KindList, reasonr.KindSet:
+		if t.Elem == nil {
+			return
+		}
+		if k, ok := scalarKind(s, *t.Elem); ok {
+			fn(name, path, k, true)
+		}
+		return
+	}
+	if k, ok := scalarKind(s, t); ok {
+		fn(name, path, k, false)
+	}
+}
+
+// scalarKind is the analytics kind of a scalar type.
+func scalarKind(s *reasonr.Schema, t reasonr.Type) (port.AnalyticsKind, bool) {
+	switch t.Kind {
+	case reasonr.KindInt, reasonr.KindBigint:
+		return port.AInt, true
+	case reasonr.KindFloat:
+		return port.AFloat, true
+	case reasonr.KindDecimal:
+		return port.ADecimal, true
+	case reasonr.KindString:
+		return port.AString, true
+	case reasonr.KindBool:
+		return port.ABool, true
+	case reasonr.KindUUID:
+		return port.AUUID, true
+	case reasonr.KindDate:
+		return port.ADate, true
+	case reasonr.KindTimestamp:
+		return port.ATimestamp, true
+	case reasonr.KindDuration:
+		return port.ADuration, true
+	case reasonr.KindTime:
+		return port.ATime, true
+	case reasonr.KindEnum:
+		return port.AEnum, true
+	case reasonr.KindID:
+		if ti := s.Type(t.Ref); ti != nil {
+			return idAnalyticsKind(s, ti)
+		}
+	}
+	return 0, false
+}
+
+// idAnalyticsKind is the kind of a type's identifiers: a uuid, a sequence
+// number or a given string.
+func idAnalyticsKind(s *reasonr.Schema, ti *reasonr.TypeInfo) (port.AnalyticsKind, bool) {
+	switch ti.ID {
+	case reasonr.IDUUID:
+		return port.AUUID, true
+	case reasonr.IDSequence:
+		return port.AInt, true
+	case reasonr.IDGiven:
+		if ti.IDType == 0 {
+			return port.AString, true
+		}
+	case reasonr.IDDerived:
+		if base := s.Type(ti.IDType); base != nil && base.Ref != ti.Ref {
+			return idAnalyticsKind(s, base)
+		}
+	}
+	return 0, false
+}
+
+// analyticsState is the store's analytics: the layouts of the models,
+// ensured once per tenant and model.
+type analyticsState struct {
+	mu      sync.Mutex
+	layouts map[*reasonr.Schema]*analyticsLayout
+	ensured map[ensureKey]bool
+}
+
+type ensureKey struct {
+	tenant port.Tenant
+	schema *reasonr.Schema
+}
+
+func (s *Store) analyticsDB() (port.AnalyticsStore, error) {
+	db, ok := s.db.(port.AnalyticsStore)
+	if !ok {
+		return nil, errNoPort("analytics")
+	}
+	return db, nil
+}
+
+// analyticsOf is a tenant's analytics layout, its tables ensured.
+func (s *Store) analyticsOf(ctx context.Context, db port.AnalyticsStore, tenant port.Tenant) (*reasonr.Schema, *analyticsLayout, error) {
+	sc, err := s.catalog.Schema(tenant)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.an.mu.Lock()
+	if s.an.layouts == nil {
+		s.an.layouts, s.an.ensured = map[*reasonr.Schema]*analyticsLayout{}, map[ensureKey]bool{}
+	}
+	l := s.an.layouts[sc]
+	if l == nil {
+		l = newAnalyticsLayout(schemaName(s, sc), sc)
+		s.an.layouts[sc] = l
+	}
+	done := s.an.ensured[ensureKey{tenant, sc}]
+	s.an.mu.Unlock()
+	if !done {
+		if err := db.EnsureAnalytics(ctx, &l.layout, []port.Tenant{tenant}); err != nil {
+			return nil, nil, err
+		}
+		s.an.mu.Lock()
+		s.an.ensured[ensureKey{tenant, sc}] = true
+		s.an.mu.Unlock()
+	}
+	return sc, l, nil
+}
+
+// schemaName is a model's name for its layout: base or its extension.
+func schemaName(_ *Store, sc *reasonr.Schema) string {
+	if sc.Extension != "" {
+		return sc.Extension
+	}
+	return "base"
+}
+
+// AppendRows writes the rows of the units' events (kind.Analytics).
+func (s *Store) AppendRows(ctx context.Context, units []kind.CommittedUnit) error {
+	db, err := s.analyticsDB()
+	if err != nil {
+		return err
+	}
+	b := &port.AnalyticsBatch{Applied: map[port.Tenant]port.Position{}}
+	type key struct {
+		tenant port.Tenant
+		table  *port.AnalyticsTable
+	}
+	groups := map[key]*port.AnalyticsRows{}
+	var order []key
+	for i := range units {
+		u := &units[i]
+		sc, l, err := s.analyticsOf(ctx, db, u.Tenant)
+		if errors.Is(err, port.ErrDeletedTenant) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		b.Applied[u.Tenant] = max(b.Applied[u.Tenant], u.Position)
+		for _, ee := range u.Entities {
+			t := l.byType[ee.Type]
+			if t == nil {
+				continue
+			}
+			id, err := idScalar(u.Arena, ee.ID)
+			if err != nil {
+				return err
+			}
+			k := key{u.Tenant, t}
+			rows := groups[k]
+			if rows == nil {
+				rows = &port.AnalyticsRows{Tenant: u.Tenant, Table: t}
+				groups[k] = rows
+				order = append(order, k)
+			}
+			for _, ev := range ee.Events {
+				row, err := analyticsRow(sc, l, ee.Type, t, u.Arena, ev.Name, ev.Args, id, u.At, u.Position, int(ev.Seq))
+				if err != nil {
+					return err
+				}
+				rows.Rows = append(rows.Rows, row)
+			}
+		}
+	}
+	for _, k := range order {
+		b.Rows = append(b.Rows, *groups[k])
+	}
+	if len(b.Applied) == 0 {
+		return nil
+	}
+	return db.AppendAnalytics(ctx, b)
+}
+
+// analyticsRow is an event's row: the columns its parameters' paths fill.
+func analyticsRow(sc *reasonr.Schema, l *analyticsLayout, typ reasonr.TypeRef, t *port.AnalyticsTable, a *reasonr.Arena, ev reasonr.MethodRef,
+	args reasonr.Record, id port.Scalar, at time.Time, pos port.Position, seq int) (port.AnalyticsRow, error) {
+	ti := sc.Type(typ)
+	row := port.AnalyticsRow{Position: pos, Seq: seq, Event: ti.Methods[ev].Name, ID: id, At: at.UTC(), Values: make([]port.Scalar, len(t.Columns))}
+	events := l.cols[typ]
+	if int(ev) >= len(events) {
+		return row, nil
+	}
+	fields := a.Fields(args)
+	for _, pc := range events[ev] {
+		if pc.path[0] >= len(fields) {
+			continue
+		}
+		v := fields[pc.path[0]]
+		for _, f := range pc.path[1:] {
+			if v.Kind != reasonr.KindRecord || f >= a.Len(v) {
+				v = reasonr.None
+				break
+			}
+			v = a.Elems(v)[f]
+		}
+		if v.Kind == reasonr.KindNone {
+			continue
+		}
+		col := t.Columns[pc.column]
+		x, err := toScalar(sc, a, v, col)
+		if err != nil {
+			return row, fmt.Errorf("%s.%s %s: %w", ti.Name, row.Event, col.Name, err)
+		}
+		row.Values[pc.column] = x
+	}
+	return row, nil
+}
+
+// toScalar is a column's value as a scalar of its kind; a list's or a
+// set's as a []port.Scalar.
+func toScalar(sc *reasonr.Schema, a *reasonr.Arena, v reasonr.Value, col port.AnalyticsColumn) (port.Scalar, error) {
+	if col.List {
+		var out []port.Scalar
+		for _, e := range a.Elems(v) {
+			x, err := valueScalar(sc, a, e)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, x)
+		}
+		return out, nil
+	}
+	return valueScalar(sc, a, v)
+}
+
+// valueScalar is a scalar value as the analytics keep it.
+func valueScalar(sc *reasonr.Schema, a *reasonr.Arena, v reasonr.Value) (port.Scalar, error) {
+	switch v.Kind {
+	case reasonr.KindNone:
+		return nil, nil
+	case reasonr.KindInt, reasonr.KindBigint, reasonr.KindDuration, reasonr.KindTime:
+		return v.Int(), nil
+	case reasonr.KindFloat:
+		return v.Float(), nil
+	case reasonr.KindDecimal:
+		return v.Decimal().String(), nil
+	case reasonr.KindString:
+		return a.Text(v), nil
+	case reasonr.KindBool:
+		return v.Bool(), nil
+	case reasonr.KindUUID:
+		return v.UUID(), nil
+	case reasonr.KindDate:
+		return v.Date(), nil
+	case reasonr.KindTimestamp:
+		return v.Timestamp().UTC(), nil
+	case reasonr.KindEnum:
+		ti := sc.Type(v.Type)
+		if ti == nil || v.Index() >= len(ti.Enum) {
+			return nil, fmt.Errorf("an enumeration value %d", v.Index())
+		}
+		return ti.Enum[v.Index()], nil
+	case reasonr.KindID:
+		return idScalar(a, v)
+	case reasonr.KindList, reasonr.KindSet:
+		var out []port.Scalar
+		for _, e := range a.Elems(v) {
+			x, err := valueScalar(sc, a, e)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, x)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("a %s value has no analytics column", v.Kind)
+}
+
+// idScalar is an identifier's scalar: its uuid, number or string.
+func idScalar(a *reasonr.Arena, id reasonr.Value) (port.Scalar, error) {
+	if id.Kind != reasonr.KindID {
+		return valueScalar(nil, a, id)
+	}
+	inner := a.Unbox(id, 0)
+	switch inner.Kind {
+	case reasonr.KindUUID:
+		return inner.UUID(), nil
+	case reasonr.KindBigint, reasonr.KindInt:
+		return inner.Int(), nil
+	case reasonr.KindString:
+		return a.Text(inner), nil
+	}
+	return nil, fmt.Errorf("an identifier of a %s", inner.Kind)
+}
+
+// Aggregate runs an aggregate search on the store (kind.Analytics).
+func (s *Store) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+	db, err := s.analyticsDB()
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	sc, l, err := s.analyticsOf(ctx, db, tenant)
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	t := l.byType[spec.Type]
+	if t == nil {
+		return reasonr.AggRows{}, fmt.Errorf("analytics: %s has no rows", sc.Type(spec.Type).Name)
+	}
+	q := &port.AggQuery{Table: t, Totals: spec.Totals, Page: spec.Page, Size: spec.Size, Limit: spec.Limit}
+	if spec.Event != reasonr.AllEvents {
+		q.Event = sc.Type(spec.Type).Methods[spec.Event].Name
+	}
+	if spec.Cursor.Kind == reasonr.KindString {
+		q.Cursor = a.Text(spec.Cursor)
+	}
+	conv := &aggConv{sc: sc, a: a}
+	if q.Where, err = conv.expr(spec.Where); err != nil {
+		return reasonr.AggRows{}, err
+	}
+	if q.Having, err = conv.expr(spec.Having); err != nil {
+		return reasonr.AggRows{}, err
+	}
+	for i, k := range spec.Keys {
+		x, err := conv.expr(k)
+		if err != nil {
+			return reasonr.AggRows{}, err
+		}
+		q.Keys = append(q.Keys, x)
+		kk, _ := scalarKind(sc, spec.KeyTypes[i])
+		q.KeyKinds = append(q.KeyKinds, kk)
+	}
+	for _, f := range spec.Aggs {
+		fn := port.AggFn{Func: port.AggFunc(f.Func), Q: f.Q, Kind: port.AInt}
+		if fn.Arg, err = conv.expr(f.Arg); err != nil {
+			return reasonr.AggRows{}, err
+		}
+		if fn.If, err = conv.expr(f.If); err != nil {
+			return reasonr.AggRows{}, err
+		}
+		if f.Arg != nil {
+			fn.Kind, _ = scalarKind(sc, reasonr.Type{Kind: f.Kind})
+		}
+		q.Aggs = append(q.Aggs, fn)
+	}
+	for _, k := range spec.Sort {
+		q.Sort = append(q.Sort, port.AggSortKey{Agg: k.Agg, Index: k.Index, Desc: k.Desc})
+	}
+	res, err := db.Aggregate(ctx, tenant, q)
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	m := a.Mark()
+	for _, g := range res.Groups {
+		if len(g) != len(spec.Keys)+len(spec.Aggs) {
+			return reasonr.AggRows{}, fmt.Errorf("analytics: a group of %d values, %d expected", len(g), len(spec.Keys)+len(spec.Aggs))
+		}
+		gm := a.Mark()
+		for i := range spec.Keys {
+			v, err := fromScalar(sc, a, spec.KeyTypes[i], g[i])
+			if err != nil {
+				return reasonr.AggRows{}, fmt.Errorf("analytics: key %d: %w", i, err)
+			}
+			a.Push(v)
+		}
+		for i, f := range spec.Aggs {
+			v, err := fromScalar(sc, a, f.Result, g[len(spec.Keys)+i])
+			if err != nil {
+				return reasonr.AggRows{}, fmt.Errorf("analytics: %s: %w", f.Func, err)
+			}
+			a.Push(v)
+		}
+		a.Push(a.End(reasonr.KindRecord, spec.Type, gm))
+	}
+	out := reasonr.AggRows{Groups: a.End(reasonr.KindList, 0, m), Next: reasonr.None}
+	if res.Next != "" {
+		out.Next = a.String(res.Next)
+	}
+	return out, nil
+}
+
+// aggConv converts a search's expressions into the port's.
+type aggConv struct {
+	sc *reasonr.Schema
+	a  *reasonr.Arena
+}
+
+func (c *aggConv) expr(e *reasonr.AggExpr) (*port.AggExpr, error) {
+	if e == nil {
+		return nil, nil
+	}
+	out := &port.AggExpr{Op: port.AggOp(e.Op), Column: e.Column, Index: e.Index}
+	if e.Op == reasonr.AggValue {
+		v := e.Value
+		switch v.Kind {
+		case reasonr.KindList, reasonr.KindSet:
+			for _, x := range c.a.Elems(v) {
+				s, err := valueScalar(c.sc, c.a, x)
+				if err != nil {
+					return nil, err
+				}
+				out.Values = append(out.Values, s)
+				out.Kind, _ = scalarKind(c.sc, reasonr.Type{Kind: x.Kind, Ref: x.Type})
+			}
+		default:
+			s, err := valueScalar(c.sc, c.a, v)
+			if err != nil {
+				return nil, err
+			}
+			out.Value = s
+			out.Kind, _ = scalarKind(c.sc, reasonr.Type{Kind: v.Kind, Ref: v.Type})
+		}
+	}
+	for _, x := range e.Args {
+		y, err := c.expr(x)
+		if err != nil {
+			return nil, err
+		}
+		out.Args = append(out.Args, y)
+	}
+	return out, nil
+}
+
+// fromScalar is a store's scalar as a value of type t.
+func fromScalar(sc *reasonr.Schema, a *reasonr.Arena, t reasonr.Type, x port.Scalar) (reasonr.Value, error) {
+	if x == nil {
+		return reasonr.None, nil
+	}
+	bad := func() (reasonr.Value, error) { return reasonr.None, fmt.Errorf("a %T for a %s", x, t.Kind) }
+	switch t.Kind {
+	case reasonr.KindInt, reasonr.KindBigint, reasonr.KindDuration, reasonr.KindTime:
+		n, ok := toInt64(x)
+		if !ok {
+			return bad()
+		}
+		return reasonr.Value{Kind: t.Kind, Lo: uint64(n)}, nil
+	case reasonr.KindFloat:
+		switch f := x.(type) {
+		case float64:
+			return reasonr.Float(f), nil
+		case int64:
+			return reasonr.Float(float64(f)), nil
+		}
+		return bad()
+	case reasonr.KindDecimal:
+		switch d := x.(type) {
+		case string:
+			v, err := reasonr.ParseDec(d)
+			if err != nil {
+				return reasonr.None, err
+			}
+			return reasonr.Decimal(v), nil
+		case int64:
+			return reasonr.Decimal(reasonr.DecFromInt(d)), nil
+		}
+		return bad()
+	case reasonr.KindString:
+		if s, ok := x.(string); ok {
+			return a.String(s), nil
+		}
+		return bad()
+	case reasonr.KindBool:
+		if b, ok := x.(bool); ok {
+			return reasonr.Bool(b), nil
+		}
+		return bad()
+	case reasonr.KindUUID:
+		if u, ok := x.([16]byte); ok {
+			return reasonr.UUID(u), nil
+		}
+		return bad()
+	case reasonr.KindDate:
+		if d, ok := x.(time.Time); ok {
+			return reasonr.Date(d.Year(), d.Month(), d.Day()), nil
+		}
+		return bad()
+	case reasonr.KindTimestamp:
+		if d, ok := x.(time.Time); ok {
+			return reasonr.Timestamp(d.UTC()), nil
+		}
+		return bad()
+	case reasonr.KindEnum:
+		name, ok := x.(string)
+		ti := sc.Type(t.Ref)
+		if !ok || ti == nil {
+			return bad()
+		}
+		for i, n := range ti.Enum {
+			if n == name {
+				return reasonr.Enum(t.Ref, i), nil
+			}
+		}
+		return reasonr.None, fmt.Errorf("no value %s of %s", name, ti.Name)
+	case reasonr.KindID:
+		ti := sc.Type(t.Ref)
+		if ti == nil {
+			return bad()
+		}
+		switch v := x.(type) {
+		case [16]byte:
+			return reasonr.ID(t.Ref, reasonr.UUID(v)), nil
+		case int64:
+			return reasonr.ID(t.Ref, reasonr.Bigint(v)), nil
+		case string:
+			return a.ID(t.Ref, a.String(v)), nil
+		}
+		return bad()
+	}
+	return bad()
+}
+
+func toInt64(x port.Scalar) (int64, bool) {
+	switch n := x.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	}
+	return 0, false
+}
+
+// ReplaceRows takes a tenant's rows anew (kind.AnalyticsRebuilder).
+func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []kind.AnalyticsEvent, upto port.Position) error {
+	db, err := s.analyticsDB()
+	if err != nil {
+		return err
+	}
+	sc, l, err := s.analyticsOf(ctx, db, tenant)
+	if err != nil {
+		return err
+	}
+	byTable := map[*port.AnalyticsTable]*port.AnalyticsRows{}
+	for _, ev := range events {
+		t := l.byType[ev.Type]
+		if t == nil {
+			continue
+		}
+		id, err := idScalar(a, ev.ID)
+		if err != nil {
+			return err
+		}
+		row, err := analyticsRow(sc, l, ev.Type, t, a, ev.Event, ev.Args, id, ev.At, ev.Position, ev.Seq)
+		if err != nil {
+			return err
+		}
+		rows := byTable[t]
+		if rows == nil {
+			rows = &port.AnalyticsRows{Tenant: tenant, Table: t}
+			byTable[t] = rows
+		}
+		rows.Rows = append(rows.Rows, row)
+	}
+	var out []port.AnalyticsRows
+	for _, r := range byTable {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.Compare(out[i].Table.Type, out[j].Table.Type) < 0 })
+	return db.ReplaceAnalytics(ctx, tenant, &l.layout, out, upto)
+}
+
+var (
+	_ kind.Analytics          = (*Store)(nil)
+	_ kind.AnalyticsRebuilder = (*Store)(nil)
+)

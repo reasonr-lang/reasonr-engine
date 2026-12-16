@@ -160,3 +160,36 @@ func (l *streamAnalytics) catchUp(ctx context.Context) error {
 		l.read = units[len(units)-1].Position
 	}
 }
+
+// ReplaceRows takes a tenant's rows anew (reasonrd analytics rebuild).
+func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []kind.AnalyticsEvent, upto port.Position) error {
+	sc, err := x.catalog.Schema(tenant)
+	if err != nil {
+		return err
+	}
+	an := &analytics{a: reasonr.NewArena(), applied: upto}
+	for _, ev := range events {
+		ti := sc.Type(ev.Type)
+		if ti == nil || int(ev.Event) >= len(ti.Methods) {
+			continue
+		}
+		params := ti.Methods[ev.Event].Params
+		src := a.Fields(ev.Args)
+		args := make([]reasonr.Value, len(params))
+		for j := range params {
+			if j < len(src) && params[j].Personal == nil {
+				args[j] = an.a.Copy(a, src[j])
+			}
+		}
+		an.rows = append(an.rows, reasonr.AggRow{Event: ev.Event, ID: an.a.Copy(a, ev.ID), At: ev.At, Position: int64(ev.Position), Seq: ev.Seq, Args: args})
+	}
+	x.mu.Lock()
+	x.tenants[tenant] = an
+	x.mu.Unlock()
+	return nil
+}
+
+// ReplaceRows takes the store's analytics rows of a tenant anew.
+func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []kind.AnalyticsEvent, upto port.Position) error {
+	return s.analyticsStore().ReplaceRows(ctx, tenant, a, events, upto)
+}
