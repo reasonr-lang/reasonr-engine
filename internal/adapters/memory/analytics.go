@@ -224,16 +224,15 @@ func idKey(a *reasonr.Arena, id reasonr.Value) string {
 }
 
 // AggregateStream runs a stream's search: the reference computes every
-// group, then passes them one by one.
+// group, then passes them one by one. The groups go into the spec's arena:
+// its values — the query's arguments — are read while they are computed.
 func (x *Analytics) AggregateStream(ctx context.Context, tenant port.Tenant, sa *reasonr.Arena, spec *reasonr.AggSpec, fn func(a *reasonr.Arena, group reasonr.Value) error) error {
-	a := reasonr.NewArena()
-	a.SetStatic(sa.Static())
-	rows, err := x.Aggregate(ctx, tenant, a, spec)
+	rows, err := x.Aggregate(ctx, tenant, sa, spec)
 	if err != nil {
 		return err
 	}
-	for _, g := range a.Elems(rows.Groups) {
-		if err := fn(a, g); err != nil {
+	for _, g := range sa.Elems(rows.Groups) {
+		if err := fn(sa, g); err != nil {
 			return err
 		}
 	}

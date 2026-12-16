@@ -33,20 +33,20 @@ type Store struct {
 	keys    *pii.MemoryKeys
 	ring    *pii.Keyring
 
-	mu       sync.Mutex
-	spaces   map[port.Tenant]*space
+	mu     sync.Mutex
+	spaces map[port.Tenant]*space
 
 	// analytics are the tenants' analytics rows (compiler plan 0047).
 	analyticsOnce sync.Once
 	analytics     *Analytics
-	position port.Position
-	outbox   []outboxEntry        // values in their own arenas, personal ones as ciphertexts
-	wake     chan struct{}        // closes on a new outbox entry
-	timerSeq uint64               // the timer scheduling order
-	events   *Events              // the event store, when Store is an EventStore
-	forgets  []port.Forgotten     // the forget journal, when Store is a port.ForgetLog
-	features []port.FeatureRule   // the feature flag rollout (port.FeatureStore)
-	flagLog  []port.FeatureChange // the rollout change journal
+	position      port.Position
+	outbox        []outboxEntry        // values in their own arenas, personal ones as ciphertexts
+	wake          chan struct{}        // closes on a new outbox entry
+	timerSeq      uint64               // the timer scheduling order
+	events        *Events              // the event store, when Store is an EventStore
+	forgets       []port.Forgotten     // the forget journal, when Store is a port.ForgetLog
+	features      []port.FeatureRule   // the feature flag rollout (port.FeatureStore)
+	flagLog       []port.FeatureChange // the rollout change journal
 
 	archMu  sync.Mutex
 	archive map[port.Tenant][]archived // the imported history (kind.HistoryImporter)
