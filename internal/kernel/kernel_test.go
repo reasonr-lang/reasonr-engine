@@ -386,3 +386,39 @@ func TestOnRequests(t *testing.T) {
 		t.Fatalf("Ship: errors %v, woken %d times", res.Errors, woken)
 	}
 }
+
+// TestContextTransfer: the responses by key go to another store, which
+// keeps its own; a type dropped leaves no row, timer or counter of it.
+func TestContextTransfer(t *testing.T) {
+	f := newFixture(t, kernel.Config{}, false)
+	ctx := context.Background()
+	b := f.id("Box")
+	f.put(b, 3)
+	f.command("arm-1", admin, b, "Arm", reasonr.Duration(time.Hour)).Release()
+	keys, err := f.store.ExportKeys(ctx, tenant, start)
+	if err != nil || len(keys) != 1 || keys[0].Key != "arm-1" {
+		t.Fatalf("ExportKeys: %v %v", keys, err)
+	}
+	other := memory.NewStore(f.programs)
+	if err := other.ImportKeys(ctx, tenant, keys); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := other.Remembered(ctx, tenant, "arm-1", start, reasonr.NewArena()); err != nil || res == nil {
+		t.Fatalf("the imported response: %v %v", res, err)
+	}
+	if late, _ := f.store.ExportKeys(ctx, tenant, start.Add(1000*time.Hour)); len(late) != 0 {
+		t.Errorf("expired responses exported: %v", late)
+	}
+	if st, _ := f.store.ExportState(ctx, tenant, f.a); len(st.Timers) != 1 {
+		t.Fatalf("before: %d timers", len(st.Timers))
+	}
+	if err := f.store.DropTypes(ctx, tenant, []reasonr.TypeRef{b.Type}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, _ := f.store.Load(ctx, tenant, f.a, b.Type, b); ok {
+		t.Error("the row of the dropped type is left")
+	}
+	if st, _ := f.store.ExportState(ctx, tenant, f.a); len(st.Timers) != 0 {
+		t.Errorf("the timers of the dropped type are left: %d", len(st.Timers))
+	}
+}

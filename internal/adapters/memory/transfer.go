@@ -2,7 +2,9 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"sort"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
@@ -10,7 +12,10 @@ import (
 	"github.com/tycheg/reasonr-engine/port"
 )
 
-var _ kind.StateTransfer = (*Store)(nil)
+var (
+	_ kind.StateTransfer   = (*Store)(nil)
+	_ kind.ContextTransfer = (*Store)(nil)
+)
 
 // ExportState returns a tenant's live timers and counters
 // (port.StateTransfer).
@@ -78,6 +83,69 @@ func (s *Store) ImportSequences(_ context.Context, tenant port.Tenant, seqs map[
 	}
 	for t, v := range seqs {
 		sp.seqs[t] = max(sp.seqs[t], v)
+	}
+	return nil
+}
+
+// ExportKeys returns a tenant's responses by idempotency key live at now
+// (kind.ContextTransfer), in the order of their keys.
+func (s *Store) ExportKeys(_ context.Context, tenant port.Tenant, now time.Time) ([]kind.KeyedResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sp, err := s.space(tenant)
+	if err != nil {
+		return nil, err
+	}
+	var out []kind.KeyedResponse
+	for key, r := range sp.keys {
+		if r.expires.After(now) {
+			out = append(out, kind.KeyedResponse{Key: key, Data: slices.Clone(r.data), Expires: r.expires})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+// ImportKeys keeps the responses a tenant does not have by their keys
+// (kind.ContextTransfer).
+func (s *Store) ImportKeys(_ context.Context, tenant port.Tenant, keys []kind.KeyedResponse) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sp, err := s.space(tenant)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if _, ok := sp.keys[k.Key]; !ok {
+			sp.keys[k.Key] = &remembered{data: slices.Clone(k.Data), expires: k.Expires}
+		}
+	}
+	return nil
+}
+
+// DropTypes deletes a tenant's rows of types with their unique index
+// values, the timers on them and their counters (kind.ContextTransfer).
+func (s *Store) DropTypes(_ context.Context, tenant port.Tenant, types []reasonr.TypeRef) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sp, err := s.space(tenant)
+	if err != nil {
+		return err
+	}
+	for _, t := range types {
+		for key, r := range sp.rows[t] {
+			sp.unindex(r)
+			r.sealed, r.blind = nil, nil
+			sp.setSubjects(r)
+			delete(sp.rows[t], key)
+		}
+		delete(sp.rows, t)
+		delete(sp.seqs, t)
+	}
+	for id, tm := range sp.timers {
+		if slices.Contains(types, tm.entity) {
+			delete(sp.timers, id)
+		}
 	}
 	return nil
 }

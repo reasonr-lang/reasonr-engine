@@ -249,6 +249,9 @@ type KernelConfig struct {
 	IdempotencyTTL  time.Duration
 	// Contexts are the bounded contexts the process serves; nil — all.
 	Contexts []string
+	// ContextsOf, when set, gives them now in place of Contexts: a kind
+	// whose parts take bounded contexts from each other while they run.
+	ContextsOf func() []string
 	// OnRequests is called after a unit with external requests.
 	OnRequests func()
 	// Notify gets the notifications of each committed unit (the bus).
@@ -335,6 +338,7 @@ type MemoryStore interface {
 	EffectSource
 	RequestQueue
 	StateTransfer
+	ContextTransfer
 	EntitySink
 	port.FeatureStore
 	// Position is the last committed position; StartPositions continues the

@@ -271,6 +271,28 @@ type EngineState struct {
 	Sequences map[reasonr.TypeRef]int64
 }
 
+// ContextTransfer moves a bounded context's state between the parts of a
+// kind that take bounded contexts from each other while they run (one
+// moved between shards): the responses by idempotency key go with it, and
+// the part it left drops its rows, timers and counters.
+type ContextTransfer interface {
+	// ExportKeys returns a tenant's responses by idempotency key live at now.
+	ExportKeys(ctx context.Context, tenant port.Tenant, now time.Time) ([]KeyedResponse, error)
+	// ImportKeys keeps the responses a tenant does not have by their keys.
+	ImportKeys(ctx context.Context, tenant port.Tenant, keys []KeyedResponse) error
+	// DropTypes deletes a tenant's rows, their unique index values, the
+	// timers on them and the counters of the types.
+	DropTypes(ctx context.Context, tenant port.Tenant, types []reasonr.TypeRef) error
+}
+
+// KeyedResponse is a response stored by an idempotency key, as the store
+// keeps it, until Expires.
+type KeyedResponse struct {
+	Key     string
+	Data    []byte
+	Expires time.Time
+}
+
 // StateTransfer is a store from which a tenant's state is exported and
 // into which it is imported. Timers are imported with a unit of work
 // (UnitStore.Commit with Work.Timers): so their arguments are encrypted as usual.

@@ -68,6 +68,10 @@ type Config struct {
 	// commands and queries of others get port.ErrMisdirected, their ACL
 	// reactions do not enter this process's units of work; nil — all.
 	Contexts []string
+	// ContextsOf, when set, gives them now in place of Contexts: a kind
+	// whose parts take bounded contexts from each other while they run
+	// (one moved between shards). nil from it — all.
+	ContextsOf func() []string
 	// CheckDeterminism: run each command twice and compare the results
 	// (reasonrd test --check-determinism).
 	CheckDeterminism bool
@@ -527,7 +531,8 @@ func (e *env) NewID(ctx context.Context, _ *reasonr.Arena, t reasonr.TypeRef) (r
 // (Config.Contexts); otherwise port.ErrMisdirected. Types outside bounded
 // contexts (a flat module) are its own.
 func (k *Kernel) local(s *reasonr.Schema, t reasonr.TypeRef) error {
-	if k.cfg.Contexts == nil {
+	contexts := k.contexts()
+	if contexts == nil {
 		return nil
 	}
 	ti := s.Type(t)
@@ -535,8 +540,17 @@ func (k *Kernel) local(s *reasonr.Schema, t reasonr.TypeRef) error {
 		return nil
 	}
 	cx, _, ok := strings.Cut(ti.Name, ".")
-	if !ok || slices.Contains(k.cfg.Contexts, cx) {
+	if !ok || slices.Contains(contexts, cx) {
 		return nil
 	}
 	return fmt.Errorf("%w: %s is in bounded context %s", port.ErrMisdirected, ti.Name, cx)
+}
+
+// contexts are the bounded contexts the process serves now (Config); nil
+// — all.
+func (k *Kernel) contexts() []string {
+	if k.cfg.ContextsOf != nil {
+		return k.cfg.ContextsOf()
+	}
+	return k.cfg.Contexts
 }
