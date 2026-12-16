@@ -11,6 +11,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -61,6 +62,9 @@ type Config struct {
 	// Analytics is what aggregate searches read (compiler plan 0047); nil —
 	// they fail.
 	Analytics kind.AnalyticsLog
+	// AnalyticsPage and AnalyticsStream bound an aggregate search's time;
+	// 0 — 10 s and 10 min.
+	AnalyticsPage, AnalyticsStream time.Duration
 	// IdempotencyTTL is how long a response by key is kept; 0 —
 	// DefaultIdempotencyTTL.
 	IdempotencyTTL time.Duration
@@ -498,31 +502,63 @@ func (e *env) Find(ctx context.Context, a *reasonr.Arena, q *reasonr.FindSpec) (
 // Aggregate runs an aggregate search (compiler plan 0047) on the analytics
 // store, once it has the query's After.
 func (e *env) Aggregate(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
+	an, err := e.analytics(ctx)
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(e.k.cfg.AnalyticsPage, 10*time.Second))
+	defer cancel()
+	rows, err := an.Aggregate(ctx, e.tenant, a, s)
+	return rows, tooHeavy(ctx, err)
+}
+
+// tooHeavy is an aggregate search's error: past its limit, ErrTooHeavy.
+func tooHeavy(ctx context.Context, err error) error {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %v", port.ErrTooHeavy, err)
+	}
+	return err
+}
+
+// AggregateStream runs a stream's search (compiler plan 0047), once the
+// store has the query's After.
+func (e *env) AggregateStream(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpec, fn func(ga *reasonr.Arena, group reasonr.Value) error) error {
+	an, err := e.analytics(ctx)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(e.k.cfg.AnalyticsStream, 10*time.Minute))
+	defer cancel()
+	return tooHeavy(ctx, an.AggregateStream(ctx, e.tenant, a, s, fn))
+}
+
+// analytics is the analytics store once its rows have the query's After.
+func (e *env) analytics(ctx context.Context) (kind.AnalyticsLog, error) {
 	an := e.k.cfg.Analytics
 	if an == nil {
-		return reasonr.AggRows{}, errors.New("an aggregate search needs the analytics store: set analytics in engine.yaml")
+		return nil, errors.New("an aggregate search needs the analytics store: set analytics in engine.yaml")
 	}
-	if e.after != 0 {
-		deadline := time.Now().Add(e.k.cfg.ConsistencyWait)
-		for {
-			ok, err := an.Reached(ctx, e.tenant, e.after)
-			if err != nil {
-				return reasonr.AggRows{}, err
-			}
-			if ok {
-				break
-			}
-			if time.Now().After(deadline) {
-				return reasonr.AggRows{}, fmt.Errorf("%w: the analytics rows of %d are not written", port.ErrNotReady, e.after)
-			}
-			select {
-			case <-ctx.Done():
-				return reasonr.AggRows{}, ctx.Err()
-			case <-time.After(time.Millisecond):
-			}
+	if e.after == 0 {
+		return an, nil
+	}
+	deadline := time.Now().Add(e.k.cfg.ConsistencyWait)
+	for {
+		ok, err := an.Reached(ctx, e.tenant, e.after)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return an, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("%w: the analytics rows of %d are not written", port.ErrNotReady, e.after)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Millisecond):
 		}
 	}
-	return an.Aggregate(ctx, e.tenant, a, s)
 }
 
 // ExternalQuery answers an external query (compiler plan 0026).

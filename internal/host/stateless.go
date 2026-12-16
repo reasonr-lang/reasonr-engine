@@ -404,6 +404,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	kc := kernel.Config{
 		Programs: programs, Store: main, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
+		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
 		Logger: log, Metrics: metrics, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
 		Files: deps.Files, FileLinks: deps.FileLinks, Changes: changes,
 	}
@@ -735,6 +736,10 @@ type analyticsLog struct {
 
 func (l analyticsLog) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
 	return l.store.Aggregate(ctx, tenant, a, s)
+}
+
+func (l analyticsLog) AggregateStream(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec, fn func(ga *reasonr.Arena, group reasonr.Value) error) error {
+	return l.store.AggregateStream(ctx, tenant, a, s, fn)
 }
 
 func (l analyticsLog) Reached(ctx context.Context, _ port.Tenant, after port.Position) (bool, error) {

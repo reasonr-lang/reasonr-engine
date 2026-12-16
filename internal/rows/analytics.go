@@ -466,21 +466,21 @@ func idScalar(a *reasonr.Arena, id reasonr.Value) (port.Scalar, error) {
 	return nil, fmt.Errorf("an identifier of a %s", inner.Kind)
 }
 
-// Aggregate runs an aggregate search on the store (kind.Analytics).
-func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+// query converts an aggregate search into the store's query.
+func (x *Analytics) query(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (port.AnalyticsStore, *reasonr.Schema, *port.AggQuery, error) {
 	db, err := x.analyticsDB()
 	if err != nil {
-		return reasonr.AggRows{}, err
+		return nil, nil, nil, err
 	}
 	sc, l, err := x.analyticsOf(ctx, db, tenant)
 	if err != nil {
-		return reasonr.AggRows{}, err
+		return nil, nil, nil, err
 	}
 	t := l.byType[spec.Type]
 	if t == nil {
-		return reasonr.AggRows{}, fmt.Errorf("analytics: %s has no rows", sc.Type(spec.Type).Name)
+		return nil, nil, nil, fmt.Errorf("analytics: %s has no rows", sc.Type(spec.Type).Name)
 	}
-	q := &port.AggQuery{Table: t, Totals: spec.Totals, Page: spec.Page, Size: spec.Size, Limit: spec.Limit}
+	q := &port.AggQuery{Table: t, Totals: spec.Totals, Page: spec.Page, Size: spec.Size, Limit: spec.Limit, Stream: spec.Stream}
 	if spec.Event != reasonr.AllEvents {
 		q.Event = sc.Type(spec.Type).Methods[spec.Event].Name
 	}
@@ -489,27 +489,27 @@ func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reason
 	}
 	conv := &aggConv{sc: sc, a: a}
 	if q.Where, err = conv.expr(spec.Where); err != nil {
-		return reasonr.AggRows{}, err
+		return nil, nil, nil, err
 	}
 	if q.Having, err = conv.expr(spec.Having); err != nil {
-		return reasonr.AggRows{}, err
+		return nil, nil, nil, err
 	}
 	for i, k := range spec.Keys {
-		x, err := conv.expr(k)
+		e, err := conv.expr(k)
 		if err != nil {
-			return reasonr.AggRows{}, err
+			return nil, nil, nil, err
 		}
-		q.Keys = append(q.Keys, x)
+		q.Keys = append(q.Keys, e)
 		kk, _ := scalarKind(sc, spec.KeyTypes[i])
 		q.KeyKinds = append(q.KeyKinds, kk)
 	}
 	for _, f := range spec.Aggs {
 		fn := port.AggFn{Func: port.AggFunc(f.Func), Q: f.Q, Kind: port.AInt}
 		if fn.Arg, err = conv.expr(f.Arg); err != nil {
-			return reasonr.AggRows{}, err
+			return nil, nil, nil, err
 		}
 		if fn.If, err = conv.expr(f.If); err != nil {
-			return reasonr.AggRows{}, err
+			return nil, nil, nil, err
 		}
 		if f.Arg != nil {
 			fn.Kind, _ = scalarKind(sc, reasonr.Type{Kind: f.Kind})
@@ -519,37 +519,93 @@ func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reason
 	for _, k := range spec.Sort {
 		q.Sort = append(q.Sort, port.AggSortKey{Agg: k.Agg, Index: k.Index, Desc: k.Desc})
 	}
+	return db, sc, q, nil
+}
+
+// group is a store's group as a record of the keys, then the aggregates.
+func group(sc *reasonr.Schema, a *reasonr.Arena, spec *reasonr.AggSpec, g []port.Scalar) (reasonr.Value, error) {
+	if len(g) != len(spec.Keys)+len(spec.Aggs) {
+		return reasonr.None, fmt.Errorf("analytics: a group of %d values, %d expected", len(g), len(spec.Keys)+len(spec.Aggs))
+	}
+	gm := a.Mark()
+	for i := range spec.Keys {
+		v, err := fromScalar(sc, a, spec.KeyTypes[i], g[i])
+		if err != nil {
+			a.Drop(gm)
+			return reasonr.None, fmt.Errorf("analytics: key %d: %w", i, err)
+		}
+		a.Push(v)
+	}
+	for i, f := range spec.Aggs {
+		v, err := fromScalar(sc, a, f.Result, g[len(spec.Keys)+i])
+		if err != nil {
+			a.Drop(gm)
+			return reasonr.None, fmt.Errorf("analytics: %s: %w", f.Func, err)
+		}
+		a.Push(v)
+	}
+	return a.End(reasonr.KindRecord, spec.Type, gm), nil
+}
+
+// Aggregate runs an aggregate search on the store (kind.Analytics).
+func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+	db, sc, q, err := x.query(ctx, tenant, a, spec)
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
 	res, err := db.Aggregate(ctx, tenant, q)
 	if err != nil {
 		return reasonr.AggRows{}, err
 	}
 	m := a.Mark()
 	for _, g := range res.Groups {
-		if len(g) != len(spec.Keys)+len(spec.Aggs) {
-			return reasonr.AggRows{}, fmt.Errorf("analytics: a group of %d values, %d expected", len(g), len(spec.Keys)+len(spec.Aggs))
+		v, err := group(sc, a, spec, g)
+		if err != nil {
+			a.Drop(m)
+			return reasonr.AggRows{}, err
 		}
-		gm := a.Mark()
-		for i := range spec.Keys {
-			v, err := fromScalar(sc, a, spec.KeyTypes[i], g[i])
-			if err != nil {
-				return reasonr.AggRows{}, fmt.Errorf("analytics: key %d: %w", i, err)
-			}
-			a.Push(v)
-		}
-		for i, f := range spec.Aggs {
-			v, err := fromScalar(sc, a, f.Result, g[len(spec.Keys)+i])
-			if err != nil {
-				return reasonr.AggRows{}, fmt.Errorf("analytics: %s: %w", f.Func, err)
-			}
-			a.Push(v)
-		}
-		a.Push(a.End(reasonr.KindRecord, spec.Type, gm))
+		a.Push(v)
 	}
 	out := reasonr.AggRows{Groups: a.End(reasonr.KindList, 0, m), Next: reasonr.None}
 	if res.Next != "" {
 		out.Next = a.String(res.Next)
 	}
 	return out, nil
+}
+
+// streamChunk is how many groups share an arena: it is reset after them,
+// so a stream's memory stays the same however long it is.
+const streamChunk = 1024
+
+// AggregateStream runs a stream's search: the store's groups as they come,
+// each in the arena of its chunk.
+func (x *Analytics) AggregateStream(ctx context.Context, tenant port.Tenant, sa *reasonr.Arena, spec *reasonr.AggSpec, fn func(a *reasonr.Arena, group reasonr.Value) error) error {
+	db, sc, q, err := x.query(ctx, tenant, sa, spec)
+	if err != nil {
+		return err
+	}
+	a := reasonr.NewArena()
+	a.SetStatic(sa.Static())
+	n := 0
+	return db.AggregateStream(ctx, tenant, q, func(g []port.Scalar) error {
+		if n++; n%streamChunk == 0 {
+			a.Reset()
+		}
+		v, err := group(sc, a, spec, g)
+		if err != nil {
+			return err
+		}
+		return fn(a, v)
+	})
+}
+
+// AggregateStream runs a stream's search on the store (kind.Analytics).
+func (s *Store) AggregateStream(ctx context.Context, tenant port.Tenant, sa *reasonr.Arena, spec *reasonr.AggSpec, fn func(a *reasonr.Arena, group reasonr.Value) error) error {
+	x, err := s.analytics()
+	if err != nil {
+		return err
+	}
+	return x.AggregateStream(ctx, tenant, sa, spec, fn)
 }
 
 // aggConv converts a search's expressions into the port's.

@@ -110,6 +110,10 @@ type Limits struct {
 	Retries         int
 	ConsistencyWait time.Duration
 	IdempotencyTTL  time.Duration
+	// AnalyticsPage and AnalyticsStream are how long an aggregate search
+	// may run, a page's and a stream's (compiler plan 0047): past it the
+	// query stops with tooHeavy. 0 — 10 s and 10 min.
+	AnalyticsPage, AnalyticsStream time.Duration
 }
 
 // Retry is the retry strategy of external requests (integrations.retry);
@@ -420,7 +424,7 @@ func Decode(data []byte) (*Config, error) {
 		c.Metrics, c.Traces = t.Get("metrics"), t.Get("traces")
 	}
 	if l := root.Get("limits"); l != nil {
-		if err := l.Only("retries", "consistency_wait", "idempotency_ttl"); err != nil {
+		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream"); err != nil {
 			return nil, err
 		}
 		if c.Limits.Retries, err = l.Int("retries", 0); err != nil {
@@ -430,6 +434,12 @@ func Decode(data []byte) (*Config, error) {
 			return nil, err
 		}
 		if c.Limits.IdempotencyTTL, err = l.Duration("idempotency_ttl", 0); err != nil {
+			return nil, err
+		}
+		if c.Limits.AnalyticsPage, err = l.Duration("analytics_page", 0); err != nil {
+			return nil, err
+		}
+		if c.Limits.AnalyticsStream, err = l.Duration("analytics_stream", 0); err != nil {
 			return nil, err
 		}
 	}

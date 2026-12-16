@@ -22,12 +22,16 @@ type Analytics interface {
 	AppendRows(ctx context.Context, units []CommittedUnit) error
 	// Aggregate runs an aggregate search over a tenant's rows.
 	Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error)
+	// AggregateStream runs a stream's search: fn gets each group in the
+	// arena of its chunk, valid until fn returns.
+	AggregateStream(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec, fn func(ga *reasonr.Arena, group reasonr.Value) error) error
 }
 
 // AnalyticsLog is the analytics a kernel's queries read: the store and
 // whether its rows reached a position (a query's after).
 type AnalyticsLog interface {
 	Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error)
+	AggregateStream(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec, fn func(ga *reasonr.Arena, group reasonr.Value) error) error
 	Reached(ctx context.Context, tenant port.Tenant, after port.Position) (bool, error)
 }
 

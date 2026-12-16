@@ -107,12 +107,34 @@ func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reason
 	})
 }
 
+// AggregateStream runs a stream's search: the reference computes every
+// group, then passes them one by one.
+func (x *Analytics) AggregateStream(ctx context.Context, tenant port.Tenant, sa *reasonr.Arena, spec *reasonr.AggSpec, fn func(a *reasonr.Arena, group reasonr.Value) error) error {
+	a := reasonr.NewArena()
+	a.SetStatic(sa.Static())
+	rows, err := x.Aggregate(ctx, tenant, a, spec)
+	if err != nil {
+		return err
+	}
+	for _, g := range a.Elems(rows.Groups) {
+		if err := fn(a, g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 var _ kind.Analytics = (*Analytics)(nil)
 
 // AppendRows keeps the analytics rows of the store's own units (a main
 // store in memory keeps them too).
 func (s *Store) AppendRows(ctx context.Context, units []kind.CommittedUnit) error {
 	return s.analyticsStore().AppendRows(ctx, units)
+}
+
+// AggregateStream runs a stream's search over the store's analytics rows.
+func (s *Store) AggregateStream(ctx context.Context, tenant port.Tenant, sa *reasonr.Arena, spec *reasonr.AggSpec, fn func(a *reasonr.Arena, group reasonr.Value) error) error {
+	return s.analyticsStore().AggregateStream(ctx, tenant, sa, spec, fn)
 }
 
 // Aggregate runs an aggregate search over the store's analytics rows.
@@ -140,6 +162,13 @@ func (l *streamAnalytics) Aggregate(ctx context.Context, tenant port.Tenant, a *
 		return reasonr.AggRows{}, err
 	}
 	return l.an.Aggregate(ctx, tenant, a, spec)
+}
+
+func (l *streamAnalytics) AggregateStream(ctx context.Context, tenant port.Tenant, sa *reasonr.Arena, spec *reasonr.AggSpec, fn func(a *reasonr.Arena, group reasonr.Value) error) error {
+	if err := l.catchUp(ctx); err != nil {
+		return err
+	}
+	return l.an.AggregateStream(ctx, tenant, sa, spec, fn)
 }
 
 func (l *streamAnalytics) Reached(context.Context, port.Tenant, port.Position) (bool, error) {

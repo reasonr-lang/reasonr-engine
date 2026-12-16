@@ -81,7 +81,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 	return kind.KernelConfig{Programs: kc.Programs, Store: kc.Store, Async: kc.Async, Timers: kc.Timers, Hub: kc.Hub, Clock: kc.Clock,
 		UUID: kc.UUID, Retries: kc.Retries, ConsistencyWait: kc.ConsistencyWait, IdempotencyTTL: kc.IdempotencyTTL, Contexts: kc.Contexts, ContextsOf: kc.ContextsOf,
 		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Metrics: kc.Metrics, Features: kc.Features, External: kc.External, Files: kc.Files,
-		Events: kc.Events, Analytics: kc.Analytics}
+		Events: kc.Events, Analytics: kc.Analytics, AnalyticsPage: kc.AnalyticsPage, AnalyticsStream: kc.AnalyticsStream}
 }
 
 func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) { return NewKernel(c) }
@@ -91,7 +91,7 @@ func NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
 	return kernel.New(kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
 		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts, ContextsOf: c.ContextsOf,
 		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Features: c.Features, Changes: c.Changes,
-		Events: c.Events, Analytics: c.Analytics})
+		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream})
 }
 
 func (h *hostOf) NewMemoryStore(catalog kind.Catalog, o kind.MemoryOptions) kind.MemoryStore {

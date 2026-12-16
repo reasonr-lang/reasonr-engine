@@ -309,6 +309,9 @@ func (s *Server) failCommand(w http.ResponseWriter, r *http.Request, c *call, er
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"notReady"}]}`))
 	case errors.Is(err, port.ErrUnknownTenant):
 		unauthorized(w, err.Error())
+	case errors.Is(err, port.ErrTooHeavy):
+		// A report past its time (compiler plan 0047): narrow it, or read it as a stream.
+		writeJSON(w, http.StatusUnprocessableEntity, []byte(`{"status":"rejected","errors":[{"name":"tooHeavy"}]}`))
 	case errors.Is(err, port.ErrMisdirected):
 		// Another engine process serves the bounded context (RFC §23.2).
 		writeJSON(w, http.StatusMisdirectedRequest, []byte(`{"status":"rejected","errors":[{"name":"misdirected"}]}`))
@@ -487,6 +490,11 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 		invalidFrom(w, err, "")
 		return
 	}
+	if mi.Stream {
+		// stream<T>: the items as the store reads them (compiler plan 0047).
+		s.stream(w, r, c, tenant, caller, a, sc, schema, ti, mi, args, port.Position(after))
+		return
+	}
 	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		s.live(w, r, tenant, caller, a, sc, ti, mi, body)
 		return
@@ -525,7 +533,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 // JSON in the parameter; PageRequest from the size and cursor parameters. A
 // repeated or unknown parameter is a rule violation.
 func queryArgs(params []reasonr.FieldInfo, q url.Values) (body []byte, path, rule string) {
-	known := map[string]bool{"after": true, "access_token": true}
+	known := map[string]bool{"after": true, "access_token": true, "format": true} // format: a stream's (compiler plan 0047)
 	b := []byte{'{'}
 	n := 0
 	add := func(name string, raw []byte) {

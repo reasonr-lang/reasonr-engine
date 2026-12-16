@@ -52,6 +52,9 @@ type Limits struct {
 	Retries         int
 	ConsistencyWait time.Duration
 	IdempotencyTTL  time.Duration
+	// AnalyticsPage and AnalyticsStream bound an aggregate search's time
+	// (compiler plan 0047); 0 — 10 s and 10 min.
+	AnalyticsPage, AnalyticsStream time.Duration
 }
 
 // Projection returns the store of the projection name (the model's full
@@ -277,6 +280,9 @@ type KernelConfig struct {
 	// Analytics is what aggregate searches read (compiler plan 0047); nil —
 	// they fail.
 	Analytics AnalyticsLog
+	// AnalyticsPage and AnalyticsStream bound an aggregate search's time;
+	// 0 — 10 s and 10 min.
+	AnalyticsPage, AnalyticsStream time.Duration
 }
 
 // ExternalQuerier answers the external queries of a model (compiler plan

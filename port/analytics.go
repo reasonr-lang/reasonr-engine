@@ -188,6 +188,9 @@ type AggQuery struct {
 	Size     int
 	Cursor   string
 	Limit    int
+	// Stream: every group, passed to fn of AggregateStream as the store
+	// reads them (no limit of 100).
+	Stream bool
 }
 
 // AggResult is an aggregate search's groups, each its keys then its
@@ -212,4 +215,8 @@ type AnalyticsStore interface {
 	// ReplaceAnalytics drops a tenant's rows of the layout and writes rows
 	// anew (reasonrd analytics rebuild), applied up to upto.
 	ReplaceAnalytics(ctx context.Context, tenant Tenant, l *AnalyticsLayout, rows []AnalyticsRows, upto Position) error
+	// AggregateStream runs a stream's search (q.Stream): fn gets each group
+	// as the database sends it; a slow fn makes the store read slower, so
+	// the database's answer waits in its socket, not in memory.
+	AggregateStream(ctx context.Context, tenant Tenant, q *AggQuery, fn func(group []Scalar) error) error
 }

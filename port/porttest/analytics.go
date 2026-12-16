@@ -170,6 +170,19 @@ func analyticsAggregates(t *testing.T, s port.AnalyticsStore) {
 	if r = run(t, s, tenant, day, "[2026-10-03 1 1]"); r.Next != "" {
 		t.Errorf("a page after the last: %q", r.Next)
 	}
+	// The same as a stream: every group, in order.
+	stream := *day
+	stream.Page, stream.Size, stream.Cursor, stream.Stream = false, 0, "", true
+	var got [][]port.Scalar
+	if err := s.AggregateStream(context.Background(), tenant, &stream, func(g []port.Scalar) error {
+		got = append(got, append([]port.Scalar(nil), g...))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := norm(got); n != "[2026-10-01 1 10][2026-10-02 3 55.5][2026-10-03 1 1]" {
+		t.Errorf("stream: %s", n)
+	}
 	// By class, the groups of more than one row, the biggest sum first, the top one.
 	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Limit: 1,
 		Keys: []*port.AggExpr{col("classCode")}, KeyKinds: []port.AnalyticsKind{port.AEnum},
