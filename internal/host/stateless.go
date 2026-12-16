@@ -411,7 +411,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		kc.External = newExternals(e.Requests.Default, e.Requests.Systems)
 	}
 	an, isAn := stores[cfg.Analytics].(kind.Analytics)
-	if _, wrapped := stores[cfg.Analytics].(*rows.Store); wrapped {
+	if _, wrapped := stores[cfg.Analytics].(*rows.Store); wrapped { // a row store keeps them if its store does
 		_, isAn = rows.As[port.AnalyticsStore](stores[cfg.Analytics])
 	}
 	switch {

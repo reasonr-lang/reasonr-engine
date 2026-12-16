@@ -27,8 +27,9 @@ type Store struct {
 
 	mu     sync.Mutex
 	models map[*reasonr.Schema]*model
-	// an are the analytics layouts (compiler plan 0047).
-	an analyticsState
+	// anX is the store's analytics (compiler plan 0047), made at first use.
+	anOnce sync.Once
+	anX    *Analytics
 }
 
 var (
@@ -65,6 +66,10 @@ func New(db port.RowStore, catalog kind.Catalog, opts Options) *Store {
 func Wrap(v any, catalog kind.Catalog, opts Options) any {
 	if db, ok := v.(port.RowStore); ok {
 		return New(db, catalog, opts)
+	}
+	// A store of the analytics alone (compiler plan 0047).
+	if db, ok := v.(port.AnalyticsStore); ok {
+		return NewAnalytics(db, catalog)
 	}
 	return v
 }

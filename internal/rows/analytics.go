@@ -186,44 +186,111 @@ type ensureKey struct {
 	schema *reasonr.Schema
 }
 
-func (s *Store) analyticsDB() (port.AnalyticsStore, error) {
+// Analytics is the analytics of a store of another repository: the
+// conversions between the model's values and the store's scalars over a
+// port.AnalyticsStore — a store of rows that keeps them too, or one that
+// keeps only them (ClickHouse).
+type Analytics struct {
+	db      port.AnalyticsStore
+	catalog kind.Catalog
+	an      analyticsState
+}
+
+// NewAnalytics returns the analytics over an analytics store.
+func NewAnalytics(db port.AnalyticsStore, catalog kind.Catalog) *Analytics {
+	return &Analytics{db: db, catalog: catalog}
+}
+
+// Unwrap returns the analytics store.
+func (x *Analytics) Unwrap() any { return x.db }
+
+// Close closes the analytics store.
+func (x *Analytics) Close() error {
+	if c, ok := x.db.(interface{ Close() error }); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+func (x *Analytics) analyticsDB() (port.AnalyticsStore, error) { return x.db, nil }
+
+// DropTenant drops a tenant's analytics (an ephemeral test tenant).
+func (x *Analytics) DropTenant(ctx context.Context, tenant port.Tenant) error {
+	if d, ok := x.db.(interface {
+		DropTenant(ctx context.Context, tenant port.Tenant) error
+	}); ok {
+		return d.DropTenant(ctx, tenant)
+	}
+	return nil
+}
+
+// analytics is a row store's own analytics, when its store keeps them.
+func (s *Store) analytics() (*Analytics, error) {
 	db, ok := s.db.(port.AnalyticsStore)
 	if !ok {
 		return nil, errNoPort("analytics")
 	}
-	return db, nil
+	s.anOnce.Do(func() { s.anX = NewAnalytics(db, s.catalog) })
+	return s.anX, nil
+}
+
+// AppendRows writes the rows of the units' events (kind.Analytics).
+func (s *Store) AppendRows(ctx context.Context, units []kind.CommittedUnit) error {
+	x, err := s.analytics()
+	if err != nil {
+		return err
+	}
+	return x.AppendRows(ctx, units)
+}
+
+// Aggregate runs an aggregate search on the store (kind.Analytics).
+func (s *Store) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+	x, err := s.analytics()
+	if err != nil {
+		return reasonr.AggRows{}, err
+	}
+	return x.Aggregate(ctx, tenant, a, spec)
+}
+
+// ReplaceRows takes a tenant's rows anew (kind.AnalyticsRebuilder).
+func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []kind.AnalyticsEvent, upto port.Position) error {
+	x, err := s.analytics()
+	if err != nil {
+		return err
+	}
+	return x.ReplaceRows(ctx, tenant, a, events, upto)
 }
 
 // analyticsOf is a tenant's analytics layout, its tables ensured.
-func (s *Store) analyticsOf(ctx context.Context, db port.AnalyticsStore, tenant port.Tenant) (*reasonr.Schema, *analyticsLayout, error) {
-	sc, err := s.catalog.Schema(tenant)
+func (x *Analytics) analyticsOf(ctx context.Context, db port.AnalyticsStore, tenant port.Tenant) (*reasonr.Schema, *analyticsLayout, error) {
+	sc, err := x.catalog.Schema(tenant)
 	if err != nil {
 		return nil, nil, err
 	}
-	s.an.mu.Lock()
-	if s.an.layouts == nil {
-		s.an.layouts, s.an.ensured = map[*reasonr.Schema]*analyticsLayout{}, map[ensureKey]bool{}
+	x.an.mu.Lock()
+	if x.an.layouts == nil {
+		x.an.layouts, x.an.ensured = map[*reasonr.Schema]*analyticsLayout{}, map[ensureKey]bool{}
 	}
-	l := s.an.layouts[sc]
+	l := x.an.layouts[sc]
 	if l == nil {
-		l = newAnalyticsLayout(schemaName(s, sc), sc)
-		s.an.layouts[sc] = l
+		l = newAnalyticsLayout(schemaName(nil, sc), sc)
+		x.an.layouts[sc] = l
 	}
-	done := s.an.ensured[ensureKey{tenant, sc}]
-	s.an.mu.Unlock()
+	done := x.an.ensured[ensureKey{tenant, sc}]
+	x.an.mu.Unlock()
 	if !done {
 		if err := db.EnsureAnalytics(ctx, &l.layout, []port.Tenant{tenant}); err != nil {
 			return nil, nil, err
 		}
-		s.an.mu.Lock()
-		s.an.ensured[ensureKey{tenant, sc}] = true
-		s.an.mu.Unlock()
+		x.an.mu.Lock()
+		x.an.ensured[ensureKey{tenant, sc}] = true
+		x.an.mu.Unlock()
 	}
 	return sc, l, nil
 }
 
 // schemaName is a model's name for its layout: base or its extension.
-func schemaName(_ *Store, sc *reasonr.Schema) string {
+func schemaName(_ any, sc *reasonr.Schema) string {
 	if sc.Extension != "" {
 		return sc.Extension
 	}
@@ -231,8 +298,8 @@ func schemaName(_ *Store, sc *reasonr.Schema) string {
 }
 
 // AppendRows writes the rows of the units' events (kind.Analytics).
-func (s *Store) AppendRows(ctx context.Context, units []kind.CommittedUnit) error {
-	db, err := s.analyticsDB()
+func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) error {
+	db, err := x.analyticsDB()
 	if err != nil {
 		return err
 	}
@@ -245,7 +312,7 @@ func (s *Store) AppendRows(ctx context.Context, units []kind.CommittedUnit) erro
 	var order []key
 	for i := range units {
 		u := &units[i]
-		sc, l, err := s.analyticsOf(ctx, db, u.Tenant)
+		sc, l, err := x.analyticsOf(ctx, db, u.Tenant)
 		if errors.Is(err, port.ErrDeletedTenant) {
 			continue
 		}
@@ -400,12 +467,12 @@ func idScalar(a *reasonr.Arena, id reasonr.Value) (port.Scalar, error) {
 }
 
 // Aggregate runs an aggregate search on the store (kind.Analytics).
-func (s *Store) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
-	db, err := s.analyticsDB()
+func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (reasonr.AggRows, error) {
+	db, err := x.analyticsDB()
 	if err != nil {
 		return reasonr.AggRows{}, err
 	}
-	sc, l, err := s.analyticsOf(ctx, db, tenant)
+	sc, l, err := x.analyticsOf(ctx, db, tenant)
 	if err != nil {
 		return reasonr.AggRows{}, err
 	}
@@ -628,12 +695,12 @@ func toInt64(x port.Scalar) (int64, bool) {
 }
 
 // ReplaceRows takes a tenant's rows anew (kind.AnalyticsRebuilder).
-func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []kind.AnalyticsEvent, upto port.Position) error {
-	db, err := s.analyticsDB()
+func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, events []kind.AnalyticsEvent, upto port.Position) error {
+	db, err := x.analyticsDB()
 	if err != nil {
 		return err
 	}
-	sc, l, err := s.analyticsOf(ctx, db, tenant)
+	sc, l, err := x.analyticsOf(ctx, db, tenant)
 	if err != nil {
 		return err
 	}
@@ -669,4 +736,6 @@ func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.
 var (
 	_ kind.Analytics          = (*Store)(nil)
 	_ kind.AnalyticsRebuilder = (*Store)(nil)
+	_ kind.Analytics          = (*Analytics)(nil)
+	_ kind.AnalyticsRebuilder = (*Analytics)(nil)
 )
