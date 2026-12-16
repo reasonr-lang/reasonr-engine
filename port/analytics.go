@@ -256,3 +256,13 @@ type AnalyticsStore interface {
 	// the database's answer waits in its socket, not in memory.
 	AggregateStream(ctx context.Context, tenant Tenant, q *AggQuery, fn func(group []Scalar) error) error
 }
+
+// AnalyticsBI is an analytics store that gives a tenant's BI tool a
+// read-only user of the tenant's own database or schema (compiler plan
+// 0047, D11): the BI sees the tenant's whole analytics and no other
+// tenant's. The engine's scopes do not apply to it: it is given to those
+// who may see the tenant's whole history. EnsureBIUser creates the user or
+// sets its password, and returns its name.
+type AnalyticsBI interface {
+	EnsureBIUser(ctx context.Context, tenant Tenant, password string) (string, error)
+}

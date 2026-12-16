@@ -2,11 +2,15 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/rows"
 	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -15,8 +19,12 @@ import (
 // analytics rows of a tenant, or of every tenant, taken anew from the
 // event store — its own events and the archived history of an import.
 func analyticsCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "bi" {
+		return biCommand(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "rebuild" {
 		fmt.Fprintln(stderr, "reasonrd analytics rebuild --config engine.yaml --model <dir> [--tenant t]: the analytics rows taken anew from the event store")
+		fmt.Fprintln(stderr, "reasonrd analytics bi --config engine.yaml --model <dir> --tenant t [--out file]: a read-only user of the tenant's analytics for its BI")
 		return 2
 	}
 	f, ok := parseBackup("analytics rebuild", args[1:], stderr, "")
@@ -93,4 +101,46 @@ func rebuildAnalytics(ctx context.Context, t *tool, tenant port.Tenant) (int, er
 		return 0, err
 	}
 	return len(events), nil
+}
+
+// biCommand is reasonrd analytics bi (compiler plan 0047, D11): a tenant's
+// BI user, its password made anew and written to --out (or printed), for
+// the deployment to keep it in Vault.
+func biCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	f, ok := parseBackup("analytics bi", args, stderr, "out")
+	if !ok {
+		return 2
+	}
+	t, code := openTool(ctx, "analytics bi", f.config, f.model, false, stderr)
+	if t == nil {
+		return code
+	}
+	defer t.Engine.Close()
+	bi, ok := rows.As[port.AnalyticsBI](t.Engine.Analytics)
+	if !ok {
+		fmt.Fprintln(stderr, "reasonrd analytics bi: the analytics store gives no BI users (PostgreSQL and ClickHouse do)")
+		return 1
+	}
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		fmt.Fprintf(stderr, "reasonrd analytics bi: %v\n", err)
+		return 1
+	}
+	password := hex.EncodeToString(b[:])
+	user, err := bi.EnsureBIUser(ctx, port.Tenant(f.tenant), password)
+	if err != nil {
+		fmt.Fprintf(stderr, "reasonrd analytics bi: %v\n", err)
+		return 1
+	}
+	out := "user: " + user + "\npassword: " + password + "\n"
+	if f.file != "" && f.file != "-" {
+		if err := os.WriteFile(f.file, []byte(out), 0o600); err != nil {
+			fmt.Fprintf(stderr, "reasonrd analytics bi: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "reasonrd analytics bi: tenant %s: user %s, its password in %s\n", f.tenant, user, f.file)
+		return 0
+	}
+	fmt.Fprint(stdout, out)
+	return 0
 }
