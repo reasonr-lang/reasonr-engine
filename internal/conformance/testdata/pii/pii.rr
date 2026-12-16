@@ -1,7 +1,7 @@
 # The personal data conformance test model (RFC §20): personal fields with
 # a unique blind index, a projection with the subject from a field, an
 # external request with a personal parameter, timers with personal
-# arguments, a notification and an error with personal arguments (a
+# arguments, a notification with personal arguments and an error (a
 # response by key), forget and forget with an error.
 
 role admin
@@ -16,23 +16,28 @@ actor Person
   @unique(phoneTaken)
   index byPhone(phone)
 
+  @mcp(hidden)
   command(self) Register(@sensitive newPhone string, @sensitive newName string, newCity string)
     registered(newPhone: newPhone, newName: newName, newCity: newCity)
     Sms.send(to: newPhone)
     PersonCard(id: PersonCard.Id(id), person: id, title: newName)
 
+  @mcp(hidden)
   command(self) Rename(@sensitive newName string)
     renamed(newName: newName)
     PersonCard(id: PersonCard.Id(id), person: id, title: newName)
 
+  @mcp(hidden)
   command(self, support) Forget()
     forget(id)
     forgotten()
 
+  @mcp(hidden)
   command(support) ForgetFailed()
     forget(id)
     refused()
 
+  @mcp(hidden)
   command(self) Remind(@sensitive note string)
     let strict = schedule(at: now + 1h, run: remind(text: note))
     let soft = schedule(at: now + 1h, run: remindSoft(text: note))
@@ -44,9 +49,10 @@ actor Person
   command remindSoft(@sensitive text string?)
     remindedSoft(text: text)
 
+  @mcp(hidden)
   command(self) Call(@sensitive given string, fail bool)
     if fail
-      wrongPhone(given: given)
+      wrongPhone()
       return
     calling(phone: given)
 
@@ -70,7 +76,7 @@ actor Person
 
   error phoneTaken
   error refused
-  error wrongPhone(@sensitive given string)
+  error wrongPhone()
 
 projection PersonCard
   id Person.Id
