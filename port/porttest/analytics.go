@@ -209,7 +209,7 @@ func analyticsAggregates(t *testing.T, s port.AnalyticsStore) {
 	}, "[3 45.5 1 0]")
 	// The week's Monday and the month's first day.
 	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Limit: 10,
-		Keys: []*port.AggExpr{op(port.AggWeekIn, col("committedAt"), val(port.AString, "UTC")), op(port.AggMonthIn, col("committedAt"), val(port.AString, "UTC"))},
+		Keys:     []*port.AggExpr{op(port.AggWeekIn, col("committedAt"), val(port.AString, "UTC")), op(port.AggMonthIn, col("committedAt"), val(port.AString, "UTC"))},
 		KeyKinds: []port.AnalyticsKind{port.ADate, port.ADate},
 		Aggs:     []port.AggFn{agg(port.AggCount, port.AInt, nil, nil)},
 	}, "[2026-09-28 2026-10-01 5]")

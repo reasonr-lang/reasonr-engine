@@ -275,6 +275,7 @@ func (s *analyticsState) static(sc *reasonr.Schema) *reasonr.Arena {
 type ensureKey struct {
 	tenant port.Tenant
 	schema *reasonr.Schema
+	table  string // a type's table, "rollups", or "" — the tenant's own
 }
 
 // Analytics is the analytics of a store of another repository: the
@@ -370,13 +371,28 @@ func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.
 	return x.ReplaceRows(ctx, tenant, a, events, upto)
 }
 
-// analyticsOf is a tenant's analytics layout, its tables ensured.
+// analyticsOf is a tenant's analytics layout, all its tables ensured: a
+// rebuild's and a check's.
 func (x *Analytics) analyticsOf(ctx context.Context, db port.AnalyticsStore, tenant port.Tenant) (*reasonr.Schema, *analyticsLayout, error) {
+	sc, l, err := x.layoutOf(tenant)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := make([]string, len(l.layout.Tables))
+	for i, t := range l.layout.Tables {
+		names[i] = t.Type
+	}
+	return sc, l, x.ensure(ctx, db, tenant, sc, l, names, true)
+}
+
+// layoutOf is a tenant's analytics layout; no table is ensured.
+func (x *Analytics) layoutOf(tenant port.Tenant) (*reasonr.Schema, *analyticsLayout, error) {
 	sc, err := x.catalog.Schema(tenant)
 	if err != nil {
 		return nil, nil, err
 	}
 	x.an.mu.Lock()
+	defer x.an.mu.Unlock()
 	if x.an.layouts == nil {
 		x.an.layouts, x.an.ensured = map[*reasonr.Schema]*analyticsLayout{}, map[ensureKey]bool{}
 	}
@@ -385,17 +401,52 @@ func (x *Analytics) analyticsOf(ctx context.Context, db port.AnalyticsStore, ten
 		l = newAnalyticsLayout(schemaName(nil, sc), sc)
 		x.an.layouts[sc] = l
 	}
-	done := x.an.ensured[ensureKey{tenant, sc}]
-	x.an.mu.Unlock()
-	if !done {
-		if err := db.EnsureAnalytics(ctx, &l.layout, []port.Tenant{tenant}); err != nil {
-			return nil, nil, err
-		}
-		x.an.mu.Lock()
-		x.an.ensured[ensureKey{tenant, sc}] = true
-		x.an.mu.Unlock()
-	}
 	return sc, l, nil
+}
+
+// ensure creates a tenant's tables of the types named and, with rollups,
+// the rollups' tables, once per process: a new tenant's first rows create
+// the tables of the types they are of, not of every type of the model.
+func (x *Analytics) ensure(ctx context.Context, db port.AnalyticsStore, tenant port.Tenant, sc *reasonr.Schema, l *analyticsLayout, types []string, rollups bool) error {
+	sub := port.AnalyticsLayout{Model: l.layout.Model}
+	var keys []ensureKey
+	x.an.mu.Lock()
+	base := ensureKey{tenant: tenant, schema: sc}
+	if !x.an.ensured[base] {
+		keys = append(keys, base) // the tenant's schema and its applied position
+	}
+	for _, name := range types {
+		k := ensureKey{tenant: tenant, schema: sc, table: name}
+		if x.an.ensured[k] {
+			continue
+		}
+		for i := range l.layout.Tables {
+			if l.layout.Tables[i].Type == name {
+				sub.Tables = append(sub.Tables, l.layout.Tables[i])
+				keys = append(keys, k)
+			}
+		}
+	}
+	if rollups {
+		k := ensureKey{tenant: tenant, schema: sc, table: "rollups"}
+		if !x.an.ensured[k] && len(l.layout.Rollups) > 0 {
+			sub.Rollups = l.layout.Rollups
+			keys = append(keys, k)
+		}
+	}
+	x.an.mu.Unlock()
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := db.EnsureAnalytics(ctx, &sub, []port.Tenant{tenant}); err != nil {
+		return err
+	}
+	x.an.mu.Lock()
+	for _, k := range keys {
+		x.an.ensured[k] = true
+	}
+	x.an.mu.Unlock()
+	return nil
 }
 
 // schemaName is a model's name for its layout: base or its extension.
@@ -421,9 +472,12 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 	var order []key
 	scopes := map[key]*port.ScopeRows{}
 	var scopeOrder []key
+	// dropped are the tenants deleted while the batch is written (a test's
+	// tenant): their rows go nowhere.
+	dropped := map[port.Tenant]bool{}
 	for i := range units {
 		u := &units[i]
-		sc, l, err := x.analyticsOf(ctx, db, u.Tenant)
+		sc, l, err := x.layoutOf(u.Tenant)
 		if errors.Is(err, port.ErrDeletedTenant) {
 			continue
 		}
@@ -436,7 +490,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 			if t == nil {
 				continue
 			}
-			id, err := idScalar(u.Arena, ee.ID)
+			id, err := idScalar(sc, u.Arena, ee.ID)
 			if err != nil {
 				return err
 			}
@@ -458,6 +512,10 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 				continue
 			}
 			sr, err := x.scopeRow(ctx, sc, l, u.Tenant, ee.Type, u.Arena, ee.ID, id, u.Position)
+			if errors.Is(err, port.ErrDeletedTenant) {
+				dropped[u.Tenant] = true
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -489,8 +547,37 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 		}
 		byTenant[u.Tenant] = append(byTenant[u.Tenant], u)
 	}
+	// The tables the batch writes, ensured: a tenant's schema, its types'
+	// tables and its rollups'.
+	need := map[port.Tenant][]string{}
+	for _, k := range order {
+		need[k.tenant] = append(need[k.tenant], k.table.Type)
+	}
+	for _, k := range scopeOrder {
+		need[k.tenant] = append(need[k.tenant], k.table.Type)
+	}
 	for _, tenant := range tenants {
-		sc, l, err := x.analyticsOf(ctx, db, tenant)
+		sc, l, err := x.layoutOf(tenant)
+		if err == nil {
+			err = x.ensure(ctx, db, tenant, sc, l, need[tenant], true)
+		}
+		if errors.Is(err, port.ErrDeletedTenant) {
+			dropped[tenant] = true
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, tenant := range tenants {
+		if dropped[tenant] {
+			continue
+		}
+		sc, l, err := x.layoutOf(tenant)
+		if errors.Is(err, port.ErrDeletedTenant) {
+			dropped[tenant] = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -498,6 +585,10 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 			continue
 		}
 		applied, err := db.AnalyticsApplied(ctx, tenant)
+		if errors.Is(err, port.ErrDeletedTenant) {
+			dropped[tenant] = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -510,15 +601,66 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 			rows = appendAggRows(rows, sc, ra, u.Arena, u.Entities, u.At, u.Position)
 		}
 		ds, err := x.rollupDeltas(ctx, tenant, sc, l, ra, rows)
+		if errors.Is(err, port.ErrDeletedTenant) {
+			dropped[tenant] = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		b.Rollups = append(b.Rollups, ds...)
 	}
+	if len(dropped) > 0 {
+		b = withoutTenants(b, dropped)
+	}
 	if len(b.Applied) == 0 {
 		return nil
 	}
+	err = db.AppendAnalytics(ctx, b)
+	if err == nil {
+		return nil
+	}
+	// A tenant deleted while the batch was written took its tables along:
+	// the batch goes again without it, the others not held up.
+	gone := map[port.Tenant]bool{}
+	for t := range b.Applied {
+		if _, e := x.catalog.Schema(t); errors.Is(e, port.ErrDeletedTenant) {
+			gone[t] = true
+		}
+	}
+	if len(gone) == 0 {
+		return err
+	}
+	if b = withoutTenants(b, gone); len(b.Applied) == 0 {
+		return nil
+	}
 	return db.AppendAnalytics(ctx, b)
+}
+
+// withoutTenants is a batch without the tenants dropped.
+func withoutTenants(b *port.AnalyticsBatch, dropped map[port.Tenant]bool) *port.AnalyticsBatch {
+	out := &port.AnalyticsBatch{Applied: map[port.Tenant]port.Position{}}
+	for t, p := range b.Applied {
+		if !dropped[t] {
+			out.Applied[t] = p
+		}
+	}
+	for _, r := range b.Rows {
+		if !dropped[r.Tenant] {
+			out.Rows = append(out.Rows, r)
+		}
+	}
+	for _, r := range b.Scopes {
+		if !dropped[r.Tenant] {
+			out.Scopes = append(out.Scopes, r)
+		}
+	}
+	for _, r := range b.Rollups {
+		if !dropped[r.Tenant] {
+			out.Rollups = append(out.Rollups, r)
+		}
+	}
+	return out
 }
 
 // appendAggRows adds the rows of entities' events, copied into arena ra:
@@ -739,7 +881,7 @@ func valueScalar(sc *reasonr.Schema, a *reasonr.Arena, v reasonr.Value) (port.Sc
 		}
 		return ti.Enum[v.Index()], nil
 	case reasonr.KindID:
-		return idScalar(a, v)
+		return idScalar(sc, a, v)
 	case reasonr.KindList, reasonr.KindSet:
 		var out []port.Scalar
 		for _, e := range a.Elems(v) {
@@ -755,11 +897,11 @@ func valueScalar(sc *reasonr.Schema, a *reasonr.Arena, v reasonr.Value) (port.Sc
 }
 
 // idScalar is an identifier's scalar: its uuid, number or string.
-func idScalar(a *reasonr.Arena, id reasonr.Value) (port.Scalar, error) {
+func idScalar(sc *reasonr.Schema, a *reasonr.Arena, id reasonr.Value) (port.Scalar, error) {
 	if id.Kind != reasonr.KindID {
-		return valueScalar(nil, a, id)
+		return valueScalar(sc, a, id)
 	}
-	inner := a.Unbox(id, 0)
+	inner := a.Unbox(id, idStrategy(sc, id.Type))
 	switch inner.Kind {
 	case reasonr.KindUUID:
 		return inner.UUID(), nil
@@ -771,19 +913,42 @@ func idScalar(a *reasonr.Arena, id reasonr.Value) (port.Scalar, error) {
 	return nil, fmt.Errorf("an identifier of a %s", inner.Kind)
 }
 
+// idStrategy is how a type's identifiers are made: a sequence's number
+// (an inner entity's, Job.Offer) is not a uuid; a derived one is its base's.
+func idStrategy(sc *reasonr.Schema, t reasonr.TypeRef) reasonr.IDStrategy {
+	if sc == nil {
+		return reasonr.IDUUID
+	}
+	for range 8 {
+		ti := sc.Type(t)
+		if ti == nil {
+			return reasonr.IDUUID
+		}
+		if ti.ID != reasonr.IDDerived || ti.IDType == 0 || ti.IDType == ti.Ref {
+			return ti.ID
+		}
+		t = ti.IDType
+	}
+	return reasonr.IDUUID
+}
+
 // query converts an aggregate search into the store's query.
 func (x *Analytics) query(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, spec *reasonr.AggSpec) (port.AnalyticsStore, *reasonr.Schema, *port.AggQuery, error) {
 	db, err := x.analyticsDB()
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	sc, l, err := x.analyticsOf(ctx, db, tenant)
+	sc, l, err := x.layoutOf(tenant)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	t := l.byType[spec.Type]
 	if t == nil {
 		return nil, nil, nil, fmt.Errorf("analytics: %s has no rows", sc.Type(spec.Type).Name)
+	}
+	// A search before the type's first rows reads its empty table.
+	if err := x.ensure(ctx, db, tenant, sc, l, []string{t.Type}, spec.Rollup != ""); err != nil {
+		return nil, nil, nil, err
 	}
 	q := &port.AggQuery{Table: t, Totals: spec.Totals, Page: spec.Page, Size: spec.Size, Limit: spec.Limit, Stream: spec.Stream}
 	if spec.Rollup != "" {
@@ -1163,7 +1328,7 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 		if t == nil {
 			continue
 		}
-		id, err := idScalar(a, ev.ID)
+		id, err := idScalar(sc, a, ev.ID)
 		if err != nil {
 			return err
 		}
@@ -1228,7 +1393,7 @@ func (x *Analytics) allScopes(ctx context.Context, sc *reasonr.Schema, l *analyt
 				la.Push(f)
 			}
 			state := la.End(reasonr.KindRecord, typ, m)
-			id, err := idScalar(la, idv)
+			id, err := idScalar(sc, la, idv)
 			if err != nil {
 				return nil, err
 			}
