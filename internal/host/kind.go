@@ -89,7 +89,7 @@ func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) { return Ne
 // NewKernel is a kernel by a kind's configuration (port.Host.NewKernel).
 func NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
 	return kernel.New(kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
-		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts,
+		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts, ContextsOf: c.ContextsOf,
 		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Features: c.Features, Changes: c.Changes,
 		Events: c.Events})
 }
