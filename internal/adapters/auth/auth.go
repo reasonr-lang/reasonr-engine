@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
@@ -82,4 +83,20 @@ func (id *Identity) Caller(catalog kind.Catalog, a *reasonr.Arena) (reasonr.Call
 	}
 	c.Actor, c.Subject = ti.Ref, v
 	return c, nil
+}
+
+// ZoneHeader carries the time zone of the caller's app: its browser's or
+// its phone's (compiler plan 0047), callerZone in the model.
+const ZoneHeader = "Reasonr-Zone"
+
+// Zone is the caller's zone of a request: the header's, if it names an
+// IANA zone; "" (UTC) otherwise.
+func Zone(h string) string {
+	if h == "" || len(h) > 64 {
+		return ""
+	}
+	if _, err := time.LoadLocation(h); err != nil {
+		return ""
+	}
+	return h
 }

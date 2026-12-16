@@ -45,6 +45,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, c *call, a
 		}
 		return "", reasonr.Caller{}, nil, false
 	}
+	caller.Zone = auth.Zone(r.Header.Get(auth.ZoneHeader))
 	c.tenant = tenant
 	c.caller = callerText(a, caller)
 	actAs := r.Header.Get(ports.ActAsHeader)
