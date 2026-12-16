@@ -2,6 +2,7 @@ package rows
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,6 +83,9 @@ type ensuring struct {
 
 func (e *ensuring) EnsureAnalytics(_ context.Context, l *port.AnalyticsLayout, tenants []port.Tenant) error {
 	for _, t := range tenants {
+		if t == "dropping" {
+			return errors.New("database an_dropping does not exist")
+		}
 		for _, tb := range l.Tables {
 			e.tables[t] = append(e.tables[t], tb.Type)
 		}
@@ -124,7 +128,8 @@ func TestLazyTables(t *testing.T) {
 		}
 	}
 	db := &ensuring{tables: map[port.Tenant][]string{}}
-	x := NewAnalytics(db, catalogOf{sc: sc, deleted: map[port.Tenant]bool{"gone": true}})
+	cat := catalogOf{sc: sc, deleted: map[port.Tenant]bool{"gone": true}}
+	x := NewAnalytics(db, cat)
 	unit := func(tenant port.Tenant, pos port.Position) kind.CommittedUnit {
 		a := reasonr.NewArena()
 		return kind.CommittedUnit{Tenant: tenant, Position: pos, Arena: a, Entities: []kind.EntityEvents{{
@@ -132,7 +137,11 @@ func TestLazyTables(t *testing.T) {
 			Events: []reasonr.Event{{Name: reasonr.MethodRef(pinged), Args: a.Record(0)}},
 		}}}
 	}
-	if err := x.AppendRows(context.Background(), []kind.CommittedUnit{unit("t1", 1), unit("gone", 2), unit("t1", 3)}); err != nil {
+	// "dropping" is deleted while its tables are made: the store refuses
+	// them, and the catalog then says it is gone.
+	dropping := &deleting{catalogOf: cat}
+	x.catalog = dropping
+	if err := x.AppendRows(context.Background(), []kind.CommittedUnit{unit("t1", 1), unit("gone", 2), unit("dropping", 3), unit("t1", 4)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := db.tables["t1"]; !slices.Equal(got, []string{"Desk"}) {
@@ -142,10 +151,25 @@ func TestLazyTables(t *testing.T) {
 		t.Fatalf("batches: %d", len(db.batches))
 	}
 	b := db.batches[0]
-	if _, ok := b.Applied["gone"]; ok || b.Applied["t1"] != 3 {
+	if _, ok := b.Applied["gone"]; ok || b.Applied["t1"] != 4 || len(b.Applied) != 1 {
 		t.Errorf("applied: %v", b.Applied)
 	}
 	if len(b.Rows) != 1 || len(b.Rows[0].Rows) != 2 {
 		t.Errorf("rows: %+v", b.Rows)
 	}
+}
+
+// deleting is a catalog where "dropping" exists until a store refused it.
+type deleting struct {
+	catalogOf
+	asked int
+}
+
+func (d *deleting) Schema(t port.Tenant) (*reasonr.Schema, error) {
+	if t == "dropping" {
+		if d.asked++; d.asked > 1 {
+			return nil, port.ErrDeletedTenant
+		}
+	}
+	return d.catalogOf.Schema(t)
 }

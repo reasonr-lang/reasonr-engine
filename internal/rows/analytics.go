@@ -408,6 +408,15 @@ func (x *Analytics) layoutOf(tenant port.Tenant) (*reasonr.Schema, *analyticsLay
 // the rollups' tables, once per process: a new tenant's first rows create
 // the tables of the types they are of, not of every type of the model.
 func (x *Analytics) ensure(ctx context.Context, db port.AnalyticsStore, tenant port.Tenant, sc *reasonr.Schema, l *analyticsLayout, types []string, rollups bool) error {
+	// A store of one wide table takes a tenant's every column at once: a
+	// change of its table per type would cost more than the columns.
+	if w, ok := db.(interface{ EnsureWhole() bool }); ok && w.EnsureWhole() {
+		types = make([]string, len(l.layout.Tables))
+		for i, t := range l.layout.Tables {
+			types[i] = t.Type
+		}
+		rollups = true
+	}
 	sub := port.AnalyticsLayout{Model: l.layout.Model}
 	var keys []ensureKey
 	x.an.mu.Lock()
@@ -561,7 +570,9 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 		if err == nil {
 			err = x.ensure(ctx, db, tenant, sc, l, need[tenant], true)
 		}
-		if errors.Is(err, port.ErrDeletedTenant) {
+		// A tenant deleted while its tables were made took them along:
+		// its rows go nowhere, the batch goes on without it.
+		if errors.Is(err, port.ErrDeletedTenant) || err != nil && x.deleted(tenant) {
 			dropped[tenant] = true
 			continue
 		}
@@ -585,7 +596,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 			continue
 		}
 		applied, err := db.AnalyticsApplied(ctx, tenant)
-		if errors.Is(err, port.ErrDeletedTenant) {
+		if errors.Is(err, port.ErrDeletedTenant) || err != nil && x.deleted(tenant) {
 			dropped[tenant] = true
 			continue
 		}
@@ -601,7 +612,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 			rows = appendAggRows(rows, sc, ra, u.Arena, u.Entities, u.At, u.Position)
 		}
 		ds, err := x.rollupDeltas(ctx, tenant, sc, l, ra, rows)
-		if errors.Is(err, port.ErrDeletedTenant) {
+		if errors.Is(err, port.ErrDeletedTenant) || err != nil && x.deleted(tenant) {
 			dropped[tenant] = true
 			continue
 		}
@@ -624,7 +635,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 	// the batch goes again without it, the others not held up.
 	gone := map[port.Tenant]bool{}
 	for t := range b.Applied {
-		if _, e := x.catalog.Schema(t); errors.Is(e, port.ErrDeletedTenant) {
+		if x.deleted(t) {
 			gone[t] = true
 		}
 	}
@@ -635,6 +646,12 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 		return nil
 	}
 	return db.AppendAnalytics(ctx, b)
+}
+
+// deleted reports whether a tenant is deleted now (a test's tenant).
+func (x *Analytics) deleted(t port.Tenant) bool {
+	_, err := x.catalog.Schema(t)
+	return errors.Is(err, port.ErrDeletedTenant)
 }
 
 // withoutTenants is a batch without the tenants dropped.
