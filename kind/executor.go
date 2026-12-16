@@ -41,6 +41,11 @@ type CommandRequest struct {
 	// commands outside the kernel admitted it (Admitter), and its prepare
 	// ran there — so the kernel does not run prepare again (plan 0026).
 	Prepared bool
+	// Schema is the schema the transport encoded the call with (the
+	// executor's Schema at the request's start); nil — the executor's
+	// current one. A kind that changes a tenant's program while running
+	// translates a call of the previous one (RFC §32).
+	Schema *reasonr.Schema
 }
 
 // CommandResult is a command response. The values lie in Arena and are
@@ -87,6 +92,9 @@ type QueryRequest struct {
 	// permitted that method may run the search without its own permission.
 	// The search's access and scopes still apply.
 	Via *Method
+	// Schema is the schema the transport encoded the call with, as
+	// CommandRequest's.
+	Schema *reasonr.Schema
 }
 
 // Method names a method of a type.

@@ -348,6 +348,10 @@ type MemoryStore interface {
 	UniqueKey(tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, in *reasonr.IndexInfo, state, id reasonr.Value) (key string, taken, ok bool, err error)
 	Evict(ctx context.Context, tenant port.Tenant, evict func(t reasonr.TypeRef, key string, last port.Position) bool) map[reasonr.TypeRef][]string
 	DropTenant(ctx context.Context, t port.Tenant) error
+	// Translate re-encodes a tenant's state from the schema numbers of
+	// tr.From() into those of the program its catalog gives it now: a kind
+	// that changes a running tenant's program (RFC §32).
+	Translate(t port.Tenant, tr *reasonr.Translator) error
 }
 
 // FeatureResolver is the feature flag rollout: the flags of a caller,

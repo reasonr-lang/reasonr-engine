@@ -51,7 +51,7 @@ func (l *loader) grants(c reasonr.Caller) map[string]bool {
 	}
 	actor := c.Actor
 	c.Kind = reasonr.CallerMigration // the grants query is private
-	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant,
+	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant, Schema: q.sc,
 		Call: reasonr.QueryCall{Type: actor, Query: m.Ref, Args: q.a.Record(0, c.Subject), Arena: q.a, Caller: c}})
 	if err != nil {
 		return nil

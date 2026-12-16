@@ -392,7 +392,7 @@ func (l *loader) query(n *reasonr.UINode) bool {
 		l.state(n.ID).Pending = true
 		return false
 	}
-	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant, After: l.after,
+	out, err := l.s.x.Query(l.ctx, &kind.QueryRequest{Tenant: q.tenant, After: l.after, Schema: q.sc,
 		Call: reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: q.a, Caller: q.caller}})
 	if err != nil {
 		l.err = err

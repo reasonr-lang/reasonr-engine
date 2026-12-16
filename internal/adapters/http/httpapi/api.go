@@ -198,6 +198,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, c *call) {
 	a := reasonr.GetArena()
 	defer reasonr.PutArena(a)
 	tenant, caller, sc, ok := s.authenticate(w, r, c, a, false)
+	schema := sc // the tenant's own: an API version's view numbers alike
 	if !ok {
 		return
 	}
@@ -246,7 +247,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	res, err := s.x.Command(r.Context(), &kind.CommandRequest{
-		Tenant: tenant, Idempotency: r.Header.Get("Idempotency-Key"),
+		Tenant: tenant, Idempotency: r.Header.Get("Idempotency-Key"), Schema: schema,
 		Call: reasonr.CommandCall{Entity: ti.Ref, ID: id, Command: mi.Ref, Args: args, Arena: a, Caller: caller},
 	})
 	if err != nil {
@@ -448,6 +449,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 	a := reasonr.GetArena()
 	defer reasonr.PutArena(a)
 	tenant, caller, sc, ok := s.authenticate(w, r, c, a, false)
+	schema := sc // the tenant's own: an API version's view numbers alike
 	if !ok {
 		return
 	}
@@ -488,7 +490,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 		s.live(w, r, tenant, caller, a, sc, ti, mi, body)
 		return
 	}
-	out, err := s.x.Query(r.Context(), &kind.QueryRequest{Tenant: tenant, After: port.Position(after),
+	out, err := s.x.Query(r.Context(), &kind.QueryRequest{Tenant: tenant, After: port.Position(after), Schema: schema,
 		Call: reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: a, Caller: caller}})
 	if err != nil {
 		s.failCommand(w, r, c, err)
