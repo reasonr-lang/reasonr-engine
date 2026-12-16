@@ -165,7 +165,10 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		k.forgotten(ctx, tenant, s, out)
 		return res, nil
 	}
-	return nil, fmt.Errorf("%w: the command was not committed in %d attempts", port.ErrConflict, k.cfg.Retries)
+	// The record contended for now (its own repeats after an outage among
+	// them): the transports answer 503, and the apps repeat it with its
+	// key a moment later.
+	return nil, fmt.Errorf("%w: %w: the command was not committed in %d attempts", port.ErrUnavailable, port.ErrConflict, k.cfg.Retries)
 }
 
 // conflictPause is a random pause before a repeat after a version

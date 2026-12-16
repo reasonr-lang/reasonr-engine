@@ -333,6 +333,32 @@ func TestIdempotencyRace(t *testing.T) {
 	}
 }
 
+// TestContended: a command whose record another changes before each of
+// its commits gives up as unavailable for now (503, repeated by the apps),
+// still a version conflict.
+func TestContended(t *testing.T) {
+	var f *fixture
+	b := reasonr.None
+	inner := false
+	f = newFixture(t, kernel.Config{Retries: 2, BeforeCommit: func(*reasonr.UnitOfWork) {
+		if b.Kind == reasonr.KindNone || inner {
+			return
+		}
+		inner = true
+		f.command("", reasonr.Caller{Kind: reasonr.CallerTimer}, b, "touch").Release()
+		inner = false
+	}}, false)
+	id := f.id("Box")
+	f.put(id, 1)
+	b = id
+	_, err := f.k.Command(context.Background(), &kind.CommandRequest{Tenant: tenant, Idempotency: "touch-1", Call: reasonr.CommandCall{
+		Entity: b.Type, ID: b, Command: f.method(b.Type, "touch"), Args: f.a.Record(0), Arena: f.a, Caller: reasonr.Caller{Kind: reasonr.CallerTimer},
+	}})
+	if !errors.Is(err, port.ErrConflict) || !port.Unavailable(err) {
+		t.Fatalf("a contended command: %v", err)
+	}
+}
+
 func TestUnknownTenant(t *testing.T) {
 	f := newFixture(t, kernel.Config{}, false)
 	b := f.id("Box")
