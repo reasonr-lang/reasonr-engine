@@ -2,6 +2,7 @@ package appapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/tycheg/reasonr-engine/internal/adapters/http/streamout"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
 	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
@@ -130,6 +132,10 @@ func (s *Server) placeQuery(w http.ResponseWriter, r *http.Request, q *req) {
 	args, err := q.codec.DecodeArgs(q.a, mi.Params, body)
 	if err != nil {
 		invalidArgs(w, err)
+		return
+	}
+	if mi.Stream {
+		s.stream(w, r, q, ti, mi, via, args, after)
 		return
 	}
 	out, err := s.x.Query(r.Context(), &kind.QueryRequest{Tenant: q.tenant, After: after, Via: via, Schema: q.sc,
@@ -390,4 +396,39 @@ func (s *Server) bodyParams(q *req, sc *reasonr.UIScreen, raw map[string]json.Ra
 		out[p.Name] = x
 	}
 	return out, true
+}
+
+// stream answers a place's query of stream<T> (compiler plan 0047): the
+// download of a report, in the format the request asks for.
+func (s *Server) stream(w http.ResponseWriter, r *http.Request, q *req, ti *reasonr.TypeInfo, mi *reasonr.MethodInfo,
+	via *kind.Method, args reasonr.Record, after port.Position) {
+	row := q.sc.Type(mi.Result.Ref)
+	if row == nil {
+		http.NotFound(w, r)
+		return
+	}
+	out, err := streamout.New(w, r, mi.Name, row, q.codec)
+	if errors.Is(err, streamout.ErrFormat) {
+		invalid(w, "format", "enum")
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	res, err := s.x.Query(r.Context(), &kind.QueryRequest{Tenant: q.tenant, After: after, Via: via, Schema: q.sc,
+		Call: reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: q.a, Caller: q.caller, Stream: out.Sink}})
+	if res != nil {
+		defer res.Release()
+	}
+	switch {
+	case err != nil && !out.Started():
+		s.fail(w, r, err)
+	case err != nil:
+		out.Fail(err)
+	case len(res.Errors) > 0 && !out.Started():
+		s.rejected(w, r, q, res.Arena, res.Errors, httpapi.ErrorStatus(res.Errors))
+	default:
+		out.Close()
+	}
 }

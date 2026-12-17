@@ -117,7 +117,8 @@ func tools(sc *reasonr.Schema, caller reasonr.Caller) []map[string]any {
 			mi := &ti.Methods[j]
 			switch {
 			case !mi.Public, mi.MCPHidden, mi.Kind != reasonr.MethodCommand && mi.Kind != reasonr.MethodQuery,
-				mi.Kind == reasonr.MethodQuery && mi.Result == nil, !mayCall(sc, mi, caller):
+				mi.Kind == reasonr.MethodQuery && mi.Result == nil, !mayCall(sc, mi, caller),
+				mi.Stream: // a stream is a download, not an answer an agent reads (compiler plan 0047)
 				continue
 			}
 			out = append(out, reasonr.Tool(sc, ti, mi))

@@ -206,6 +206,7 @@ func (s *Server) withApp(h func(w http.ResponseWriter, r *http.Request, q *req))
 			}
 			return
 		}
+		q.caller.Zone = auth.Zone(r.Header.Get(auth.ZoneHeader))
 		if q.sc, err = s.x.Schema(q.tenant); err != nil {
 			unauthorized(w, err.Error())
 			return

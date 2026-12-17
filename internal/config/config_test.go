@@ -122,6 +122,7 @@ func TestErrors(t *testing.T) {
 		"bus:\n  type: log\n  publish: [A.b]\n":                   "3: bus.publish is no longer supported",
 		"bus: { type: log, notifications: maybe }\n":              "notifications",
 		"impersonation: { role: admin }\n":                        `unknown key "role"`,
+		"tenants:\n  t1: { analytics: big }\n":                    `tenants.t1.analytics: no store "big"`,
 	} {
 		_, err := Decode([]byte(in))
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -184,5 +185,44 @@ func TestFilesS3(t *testing.T) {
 		if _, err := Decode([]byte(base + bad)); err == nil {
 			t.Errorf("no error: %s", bad)
 		}
+	}
+}
+
+// TestTenantAnalytics: a tenant's analytics in a store of its own (compiler
+// plan 0047, A8).
+func TestTenantAnalytics(t *testing.T) {
+	c, err := Decode([]byte("stores:\n  main: { type: memory }\n  big: { type: memory }\nstate: main\nanalytics: main\ntenants:\n  default: {}\n  acme: { analytics: big }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Analytics != "main" || c.TenantAnalytics["acme"] != "big" || len(c.TenantAnalytics) != 1 || c.Tenants["acme"] != "base" {
+		t.Errorf("%q %v %v", c.Analytics, c.TenantAnalytics, c.Tenants)
+	}
+}
+
+// TestTenantMain: a tenant's main store of its own (compiler plan 0047, A8);
+// the events then stay in each main store.
+func TestTenantMain(t *testing.T) {
+	c, err := Decode([]byte(`stores:
+  main: {type: memory}
+  big: {type: memory}
+state: main
+tenants:
+  default: {}
+  acme: {main: big}
+  small: {main: main}
+events: main
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TenantMain["acme"] != "big" || len(c.TenantMain) != 1 {
+		t.Errorf("%v", c.TenantMain)
+	}
+	if _, err := Decode([]byte("stores:\n  main: {type: memory}\n  big: {type: memory}\n  ev: {type: memory}\nstate: main\ntenants:\n  acme: {main: big}\nevents: ev\n")); err == nil || !strings.Contains(err.Error(), "keep their events there") {
+		t.Errorf("events apart: %v", err)
+	}
+	if _, err := Decode([]byte("stores:\n  main: {type: memory}\ntenants:\n  acme: {main: nope}\n")); err == nil || !strings.Contains(err.Error(), `no store "nope"`) {
+		t.Errorf("an unknown store: %v", err)
 	}
 }

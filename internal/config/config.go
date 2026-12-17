@@ -31,6 +31,20 @@ type Config struct {
 	// name. A projection in the State store is synchronous, in another one asynchronous.
 	Projections map[string]string
 	Events      string // the event store; "" — not stored
+	// Analytics is the store of the analytics rows (compiler plan 0047):
+	// the aggregate searches read it; "" — none, unless the state store is
+	// in memory, which keeps them.
+	Analytics string
+	// TenantAnalytics are the tenants whose analytics are in a store of
+	// their own (tenants.<t>.analytics, plan 0047 A8): by tenant, the store.
+	TenantAnalytics map[string]string
+	// TenantMain are the tenants whose main store is one of their own
+	// (tenants.<t>.main, plan 0047 A8): by tenant, the store.
+	TenantMain map[string]string
+	// MainStores are the main stores of tenants placed apart besides
+	// those tenants.<t>.main names (main_stores): a tenant moves to one
+	// with reasonrd tenant move, then engine.yaml names it.
+	MainStores []string
 	// Files is the directory of uploaded files (compiler plan 0028); "" —
 	// in memory.
 	Files string
@@ -106,6 +120,10 @@ type Limits struct {
 	Retries         int
 	ConsistencyWait time.Duration
 	IdempotencyTTL  time.Duration
+	// AnalyticsPage and AnalyticsStream are how long an aggregate search
+	// may run, a page's and a stream's (compiler plan 0047): past it the
+	// query stops with tooHeavy. 0 — 10 s and 10 min.
+	AnalyticsPage, AnalyticsStream time.Duration
 }
 
 // Retry is the retry strategy of external requests (integrations.retry);
@@ -186,7 +204,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -270,6 +288,14 @@ func Decode(data []byte) (*Config, error) {
 	}
 	if c.Events != "" {
 		if err := c.store(root, "events", c.Events); err != nil {
+			return nil, err
+		}
+	}
+	if c.Analytics, err = root.String("analytics", ""); err != nil {
+		return nil, err
+	}
+	if c.Analytics != "" {
+		if err := c.store(root, "analytics", c.Analytics); err != nil {
 			return nil, err
 		}
 	}
@@ -367,12 +393,38 @@ func Decode(data []byte) (*Config, error) {
 		c.Tenants = map[string]string{}
 		for i, name := range t.Keys {
 			v := t.Values[i]
-			if err := v.Only("extension", "demo"); err != nil {
+			if err := v.Only("extension", "demo", "analytics", "main"); err != nil {
 				return nil, err
 			}
 			ext, err := v.String("extension", "")
 			if err != nil {
 				return nil, err
+			}
+			an, err := v.String("analytics", "")
+			if err != nil {
+				return nil, err
+			}
+			if an != "" {
+				if err := c.store(v, "tenants."+name+".analytics", an); err != nil {
+					return nil, err
+				}
+				if c.TenantAnalytics == nil {
+					c.TenantAnalytics = map[string]string{}
+				}
+				c.TenantAnalytics[name] = an
+			}
+			mainStore, err := v.String("main", "")
+			if err != nil {
+				return nil, err
+			}
+			if mainStore != "" && mainStore != c.State {
+				if err := c.store(v, "tenants."+name+".main", mainStore); err != nil {
+					return nil, err
+				}
+				if c.TenantMain == nil {
+					c.TenantMain = map[string]string{}
+				}
+				c.TenantMain[name] = mainStore
 			}
 			demo, err := v.Bool("demo", false)
 			if err != nil {
@@ -389,6 +441,19 @@ func Decode(data []byte) (*Config, error) {
 			}
 			c.Tenants[name] = cmp.Or(ext, "base")
 		}
+	}
+	if c.MainStores, err = root.Strings("main_stores"); err != nil {
+		return nil, err
+	}
+	for _, name := range c.MainStores {
+		if err := c.store(root, "main_stores", name); err != nil {
+			return nil, err
+		}
+	}
+	if (len(c.TenantMain) > 0 || len(c.MainStores) > 0) && c.Events != "" && c.Events != c.State {
+		// The positions of the event store are its main store's: each main
+		// store keeps the events of its tenants.
+		return nil, errAt(root.Get("events").Line, "events: tenants with main stores of their own keep their events there: events is the main store (%s) or none", c.State)
 	}
 	if t := root.Get("telemetry"); t != nil {
 		if err := t.Only("logs", "metrics", "traces"); err != nil {
@@ -408,7 +473,7 @@ func Decode(data []byte) (*Config, error) {
 		c.Metrics, c.Traces = t.Get("metrics"), t.Get("traces")
 	}
 	if l := root.Get("limits"); l != nil {
-		if err := l.Only("retries", "consistency_wait", "idempotency_ttl"); err != nil {
+		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream"); err != nil {
 			return nil, err
 		}
 		if c.Limits.Retries, err = l.Int("retries", 0); err != nil {
@@ -418,6 +483,12 @@ func Decode(data []byte) (*Config, error) {
 			return nil, err
 		}
 		if c.Limits.IdempotencyTTL, err = l.Duration("idempotency_ttl", 0); err != nil {
+			return nil, err
+		}
+		if c.Limits.AnalyticsPage, err = l.Duration("analytics_page", 0); err != nil {
+			return nil, err
+		}
+		if c.Limits.AnalyticsStream, err = l.Duration("analytics_stream", 0); err != nil {
 			return nil, err
 		}
 	}

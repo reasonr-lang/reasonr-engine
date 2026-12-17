@@ -74,6 +74,11 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 	if err != nil {
 		return 0, err
 	}
+	if u.Work != nil {
+		if err := s.fenced(tenant); err != nil {
+			return 0, err
+		}
+	}
 	if u.Idempotency != "" {
 		if r := sp.keys[u.Idempotency]; r != nil && r.expires.After(u.Now) {
 			return 0, port.ErrDuplicateKey

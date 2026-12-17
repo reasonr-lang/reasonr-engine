@@ -281,15 +281,17 @@ func (api *API) remove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The tenant is gone for the engine first, then its data: a consumer
+	// that finds its tables dropped sees it deleted and goes on without it.
+	if err := api.engine().DropTenant(r.Context(), t); err != nil {
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
 	for _, d := range api.Stores {
 		if err := d.DropTenant(r.Context(), t); err != nil {
 			fail(w, http.StatusInternalServerError, "%v", err)
 			return
 		}
-	}
-	if err := api.engine().DropTenant(r.Context(), t); err != nil {
-		fail(w, http.StatusInternalServerError, "%v", err)
-		return
 	}
 	api.Hub.mu.Lock()
 	delete(api.Hub.logs, t)

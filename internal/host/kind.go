@@ -42,7 +42,8 @@ func (h *hostOf) Config() *kind.Config { return PortConfig(h.cfg) }
 // PortConfig is the part of engine.yaml an engine kind reads (port.Config).
 func PortConfig(c *config.Config) *kind.Config {
 	return &kind.Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts,
-		Tenants: c.Tenants, Limits: kind.Limits(c.Limits), Projections: c.Projections, Events: c.Events}
+		Tenants: c.Tenants, Limits: kind.Limits(c.Limits), Projections: c.Projections, Events: c.Events, Analytics: c.Analytics,
+		TenantAnalytics: c.TenantAnalytics, TenantMain: c.TenantMain}
 }
 func (h *hostOf) Settings() *port.Node                   { return h.cfg.Settings }
 func (h *hostOf) Test() bool                             { return h.opts.Test }
@@ -72,6 +73,7 @@ func (h *hostOf) TimerTenants() ([]port.Tenant, bool) {
 }
 
 func (h *hostOf) Coordinator() port.Coordinator    { return h.e.coordinator() }
+func (h *hostOf) MainStores() []kind.MainStore     { return h.e.mainStores }
 func (h *hostOf) NewCoordinator() port.Coordinator { return memory.NewCoordinator() }
 func (h *hostOf) SetTestEngine(x kind.TestEngine)  { h.e.SetTestEngine(x) }
 func (h *hostOf) AddCloser(c port.Closer)          { h.e.AddCloser(c) }
@@ -81,7 +83,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 	return kind.KernelConfig{Programs: kc.Programs, Store: kc.Store, Async: kc.Async, Timers: kc.Timers, Hub: kc.Hub, Clock: kc.Clock,
 		UUID: kc.UUID, Retries: kc.Retries, ConsistencyWait: kc.ConsistencyWait, IdempotencyTTL: kc.IdempotencyTTL, Contexts: kc.Contexts, ContextsOf: kc.ContextsOf,
 		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Metrics: kc.Metrics, Features: kc.Features, External: kc.External, Files: kc.Files,
-		Events: kc.Events}
+		Events: kc.Events, Analytics: kc.Analytics, AnalyticsPage: kc.AnalyticsPage, AnalyticsStream: kc.AnalyticsStream}
 }
 
 func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) { return NewKernel(c) }
@@ -91,7 +93,7 @@ func NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
 	return kernel.New(kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
 		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts, ContextsOf: c.ContextsOf,
 		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Features: c.Features, Changes: c.Changes,
-		Events: c.Events})
+		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream})
 }
 
 func (h *hostOf) NewMemoryStore(catalog kind.Catalog, o kind.MemoryOptions) kind.MemoryStore {
@@ -159,9 +161,22 @@ func (h *hostOf) Effects(c kind.EffectsConfig) (*kind.Effects, error) {
 		consumers = append(consumers, k)
 	}
 	if cfg.Events != "" {
-		if sink, ok := e.Stores[cfg.Events].(ports.EventStore); ok {
-			consumers = append(consumers, &dispatch.Events{Sink: sink, OnAppend: e.busWake})
+		var sink any = e.Stores[cfg.Events]
+		wake := e.busWake
+		if c.State != nil && cfg.Events == cfg.State {
+			// Each main store keeps its tenants' events (compiler plan
+			// 0047, A8): its stream writes its own, its bus publishes them.
+			sink = c.State
+			if w, ok := e.busWakes[c.State]; ok {
+				wake = w
+			}
 		}
+		if sink, ok := sink.(ports.EventStore); ok {
+			consumers = append(consumers, &dispatch.Events{Sink: sink, OnAppend: wake})
+		}
+	}
+	if e.Analytics != nil {
+		consumers = append(consumers, &dispatch.Analytics{Store: e.Analytics})
 	}
 	if cfg.Crypto.ForgetLog != "" {
 		if log, ok := rows.As[port.ForgetLog](e.Stores[cfg.Crypto.ForgetLog]); ok {

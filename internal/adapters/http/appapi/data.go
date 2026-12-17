@@ -387,6 +387,11 @@ func (l *loader) query(n *reasonr.UINode) bool {
 		l.err = errors.New("appapi: no query " + n.Bind.Type + "." + n.Bind.Method)
 		return false
 	}
+	if mi.Stream {
+		// A stream (compiler plan 0047) is read when the user asks for it —
+		// a download — not with the screen.
+		return false
+	}
 	args, ok := l.args(n, mi, nil)
 	if !ok {
 		l.state(n.ID).Pending = true
@@ -687,6 +692,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, port.ErrNotReady) {
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"notReady"}]}`))
+		return
+	}
+	if errors.Is(err, port.ErrTooHeavy) {
+		// A report past its time (compiler plan 0047): narrow it, or download it.
+		writeJSON(w, http.StatusUnprocessableEntity, []byte(`{"status":"rejected","errors":[{"name":"tooHeavy"}]}`))
 		return
 	}
 	if port.Unavailable(err) {

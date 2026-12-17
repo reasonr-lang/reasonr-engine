@@ -42,6 +42,15 @@ type Config struct {
 	Projections map[string]string
 	// Events is the event store (events:); "" — events are not stored.
 	Events string
+	// Analytics is the store of the analytics rows (analytics:, compiler
+	// plan 0047); "" — none.
+	Analytics string
+	// TenantAnalytics are the tenants whose analytics are in a store of
+	// their own (tenants.<t>.analytics): by tenant, the store.
+	TenantAnalytics map[string]string
+	// TenantMain are the tenants whose main store is one of their own
+	// (tenants.<t>.main): by tenant, the store.
+	TenantMain map[string]string
 }
 
 // Limits are the kernel limits (limits: in engine.yaml).
@@ -49,6 +58,9 @@ type Limits struct {
 	Retries         int
 	ConsistencyWait time.Duration
 	IdempotencyTTL  time.Duration
+	// AnalyticsPage and AnalyticsStream bound an aggregate search's time
+	// (compiler plan 0047); 0 — 10 s and 10 min.
+	AnalyticsPage, AnalyticsStream time.Duration
 }
 
 // Projection returns the store of the projection name (the model's full
@@ -174,6 +186,11 @@ type Host interface {
 	// Coordinator shares the leases and cursors of the main store's effect
 	// stream between the instances (a store of one process: in memory).
 	Coordinator() port.Coordinator
+	// MainStores are the main stores of the tenants (compiler plan 0047,
+	// A8): State's own first, then those of tenants placed apart, each with
+	// the coordinator of its effect stream. A kind runs each one's stream:
+	// the positions are a store's own.
+	MainStores() []MainStore
 	// OnRequests adds f to what the host's kernel calls after a unit of
 	// work with external requests (to wake the request sender).
 	OnRequests(f func())
@@ -271,6 +288,12 @@ type KernelConfig struct {
 	// Events is the event store histories are read from; nil — the main
 	// store keeps them (kind.History).
 	Events EventLog
+	// Analytics is what aggregate searches read (compiler plan 0047); nil —
+	// they fail.
+	Analytics AnalyticsLog
+	// AnalyticsPage and AnalyticsStream bound an aggregate search's time;
+	// 0 — 10 s and 10 min.
+	AnalyticsPage, AnalyticsStream time.Duration
 }
 
 // ExternalQuerier answers the external queries of a model (compiler plan
@@ -384,8 +407,19 @@ type Consumer interface {
 	Deliver(ctx context.Context, u *CommittedUnit, only int, bury func(item int, reason string) error) error
 }
 
+// MainStore is a main store of the tenants: its name in stores:, the store
+// (as values) and the coordinator of its effect stream.
+type MainStore struct {
+	Name        string
+	Store       UnitStore
+	Coordinator port.Coordinator
+}
+
 // EffectsConfig is an effect stream of a kind and what consumes it.
 type EffectsConfig struct {
+	// State is the main store whose stream this is (MainStores); nil — the
+	// configuration's: the event store, when it is the main store, is it.
+	State   UnitStore
 	Source  EffectSource
 	Catalog Catalog
 	// Projections are the projection names by store this stream writes;
