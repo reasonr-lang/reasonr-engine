@@ -199,3 +199,30 @@ func TestTenantAnalytics(t *testing.T) {
 		t.Errorf("%q %v %v", c.Analytics, c.TenantAnalytics, c.Tenants)
 	}
 }
+
+// TestTenantMain: a tenant's main store of its own (compiler plan 0047, A8);
+// the events then stay in each main store.
+func TestTenantMain(t *testing.T) {
+	c, err := Decode([]byte(`stores:
+  main: {type: memory}
+  big: {type: memory}
+state: main
+tenants:
+  default: {}
+  acme: {main: big}
+  small: {main: main}
+events: main
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TenantMain["acme"] != "big" || len(c.TenantMain) != 1 {
+		t.Errorf("%v", c.TenantMain)
+	}
+	if _, err := Decode([]byte("stores:\n  main: {type: memory}\n  big: {type: memory}\n  ev: {type: memory}\nstate: main\ntenants:\n  acme: {main: big}\nevents: ev\n")); err == nil || !strings.Contains(err.Error(), "keep their events there") {
+		t.Errorf("events apart: %v", err)
+	}
+	if _, err := Decode([]byte("stores:\n  main: {type: memory}\ntenants:\n  acme: {main: nope}\n")); err == nil || !strings.Contains(err.Error(), `no store "nope"`) {
+		t.Errorf("an unknown store: %v", err)
+	}
+}

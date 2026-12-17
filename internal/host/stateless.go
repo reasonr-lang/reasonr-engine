@@ -59,11 +59,19 @@ type Engine struct {
 	kindName        string
 	host            *hostOf
 	Programs        *kernel.Programs
-	Store           kind.UnitStore
-	Timers          kind.TimerSource // nil — the main store cannot keep timers
-	Listeners       []ports.Listener
-	Edge            ports.EdgeDeps
-	Log             *slog.Logger
+	// Store is the main store as the kernel sees it: state:'s, or with
+	// tenants placed apart the store of each tenant (MainStores).
+	Store kind.UnitStore
+	// state is the store of state:; mainStores every main store (state's
+	// first), router routes by tenant (nil — one main store).
+	state      kind.UnitStore
+	mainStores []kind.MainStore
+	router     *tenantMain
+	coords     map[kind.UnitStore]port.Coordinator
+	Timers     kind.TimerSource // nil — the main store cannot keep timers
+	Listeners  []ports.Listener
+	Edge       ports.EdgeDeps
+	Log        *slog.Logger
 	// Files keeps uploaded files; the api role sweeps the uploads no
 	// command took (compiler plan 0028).
 	Files kind.FileStore
@@ -94,6 +102,10 @@ type Engine struct {
 	// Bus publishes events from the event store (the dispatch role); nil —
 	// no bus.
 	Bus *dispatch.Bus
+	// buses are the buses of the main stores of tenants placed apart, each
+	// from its own events, and their wakes.
+	buses    []*dispatch.Bus
+	busWakes map[kind.UnitStore]func()
 	// Notifier publishes notifications to the bus without guarantees
 	// (bus.notifications; it works with any roles: notifications appear
 	// where commands run); nil — not published.
@@ -264,15 +276,43 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if !ok {
 		return nil, fmt.Errorf("state: store %q cannot be the main store (no UnitStore)", cfg.State)
 	}
-	e.Store = main
+	e.Store, e.state = main, main
+	e.mainStores = []kind.MainStore{{Name: cfg.State, Store: main}}
+	isMain := map[string]bool{cfg.State: true}
+	if len(cfg.TenantMain) > 0 || len(cfg.MainStores) > 0 {
+		// Tenants placed apart (compiler plan 0047, A8): their own main
+		// stores, a call routed by its tenant.
+		byName := map[string]kind.UnitStore{cfg.State: main}
+		for _, name := range mainStoreNames(cfg) {
+			st, ok := stores[name].(kind.UnitStore)
+			if !ok {
+				_ = e.Close()
+				return nil, fmt.Errorf("tenants: store %q cannot be a main store (no UnitStore)", name)
+			}
+			byName[name], isMain[name] = st, true
+			e.mainStores = append(e.mainStores, kind.MainStore{Name: name, Store: st})
+		}
+		e.router = newTenantMain(cfg.State, byName, cfg.TenantMain, log)
+		e.closer(e.router)
+		e.Store = e.router
+	}
+	for i := range e.mainStores {
+		e.mainStores[i].Coordinator = e.coordinatorOf(e.mainStores[i].Store)
+	}
 	if sh, ok := main.(pii.Shared); ok { // RFC §31.2: one set of keys for every store
+		ring := sh.Keyring()
+		if e.router != nil && deps.KMS != nil {
+			// Each main store keeps its tenants' keys; the effect stream's
+			// stores read a tenant's from its store.
+			ring = pii.NewKeyring(deps.KMS, e.router.keys(), pii.Options{Subjects: cfg.Crypto.Subjects, SubjectTTL: cfg.Crypto.TTL})
+		}
 		for name, st := range stores {
-			if o, ok := st.(pii.Shared); ok && name != cfg.State {
-				o.UseKeyring(sh.Keyring())
+			if o, ok := st.(pii.Shared); ok && !isMain[name] {
+				o.UseKeyring(ring)
 			}
 		}
 	}
-	e.Timers, _ = stores[cfg.State].(kind.TimerSource)
+	e.Timers, _ = e.Store.(kind.TimerSource)
 	deps.State = main
 	switch {
 	case cfg.FilesS3 != nil:
@@ -337,7 +377,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		hub = test.Hub
 		test.Timers = e.Timers
 		test.Effects, _ = main.(kind.EffectSource)
-		test.Store = main
+		test.Store = e.Store
 		for _, st := range stores {
 			if d, ok := st.(testapi.Dropper); ok {
 				test.Stores = append(test.Stores, d)
@@ -406,7 +446,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	kc := kernel.Config{
-		Programs: programs, Store: main, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
+		Programs: programs, Store: e.Store, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
 		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
 		Logger: log, Metrics: metrics, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
@@ -462,12 +502,15 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if e.Analytics != nil {
 		// The entities' current fields the scopes read come from the main store.
 		if u, ok := e.Analytics.(interface{ UseReader(kind.Reader) }); ok {
-			u.UseReader(main)
+			u.UseReader(e.Store)
 		}
-		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.coordinator()}
+		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.tenantCoordinator}
 	}
 	if h, ok := stores[cfg.Events].(kind.History); ok && cfg.Events != "" {
-		kc.Events = eventLog{store: h, coord: e.coordinator()}
+		if e.router != nil {
+			h = e.router // the events are in each tenant's main store
+		}
+		kc.Events = eventLog{store: h, coord: e.tenantCoordinator}
 		e.History = h
 	} else {
 		e.History = e.Store
@@ -603,7 +646,7 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 		}
 	}
 	transports := map[string]ports.Transport{}
-	if queue, ok := e.Store.(kind.RequestQueue); ok {
+	if queue, ok := e.state.(kind.RequestQueue); ok {
 		// Without integrations the sender works too: it drops the requests
 		// of systems without a transport (C0004 warns about it).
 		e.Requests = &dispatch.Sender{Queue: queue, Systems: map[string]ports.Transport{}, Catalog: programs, Clock: clock,
@@ -668,6 +711,19 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 	}
 	e.Bus = &dispatch.Bus{Feed: feed, Publisher: pub, Coord: e.coordinator(), Log: e.Log, Metrics: deps.Metrics}
 	e.busWake = e.Bus.Wake
+	if e.router != nil {
+		// Each main store's own events, by its own positions and cursor.
+		e.busWakes = map[kind.UnitStore]func(){e.state: e.Bus.Wake}
+		for _, ms := range e.mainStores[1:] {
+			feed, ok := rows.As[port.EventFeed](ms.Store)
+			if !ok {
+				return fmt.Errorf("bus: the main store %q cannot give events to the bus (port.EventFeed)", ms.Name)
+			}
+			b := &dispatch.Bus{Feed: feed, Publisher: pub, Coord: ms.Coordinator, Log: e.Log, Metrics: deps.Metrics}
+			e.buses = append(e.buses, b)
+			e.busWakes[ms.Store] = b.Wake
+		}
+	}
 	return nil
 }
 
@@ -728,6 +784,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 	}
 	if slices.Contains(roles, "dispatch") && e.Bus != nil {
 		start("bus", e.Bus.Run)
+		for _, b := range e.buses {
+			start("bus", b.Run)
+		}
 	}
 	if e.Notifier != nil {
 		start("notifications", e.Notifier.Run)
@@ -748,18 +807,19 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 }
 
 // eventLog is the event store (events:) histories are read from: its events
-// are written by the effect stream, up to the cursor of its consumer.
+// are written by the effect stream, up to the cursor of its consumer — of
+// the tenant's main store's stream.
 type eventLog struct {
 	store kind.History
-	coord port.Coordinator
+	coord func(port.Tenant) port.Coordinator
 }
 
 func (l eventLog) History(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value, size int, cursor string) ([]reasonr.HistoryEntry, string, error) {
 	return l.store.History(ctx, tenant, a, t, id, size, cursor)
 }
 
-func (l eventLog) Reached(ctx context.Context, _ port.Tenant, after port.Position) (bool, error) {
-	pos, err := l.coord.Cursor(ctx, dispatch.EventsConsumer)
+func (l eventLog) Reached(ctx context.Context, t port.Tenant, after port.Position) (bool, error) {
+	pos, err := l.coord(t).Cursor(ctx, dispatch.EventsConsumer)
 	return pos >= after, err
 }
 
@@ -767,7 +827,7 @@ func (l eventLog) Reached(ctx context.Context, _ port.Tenant, after port.Positio
 // the analytics consumer's cursor (compiler plan 0047).
 type analyticsLog struct {
 	store kind.Analytics
-	coord port.Coordinator
+	coord func(port.Tenant) port.Coordinator
 }
 
 func (l analyticsLog) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
@@ -778,19 +838,83 @@ func (l analyticsLog) AggregateStream(ctx context.Context, tenant port.Tenant, a
 	return l.store.AggregateStream(ctx, tenant, a, s, fn)
 }
 
-func (l analyticsLog) Reached(ctx context.Context, _ port.Tenant, after port.Position) (bool, error) {
-	pos, err := l.coord.Cursor(ctx, kind.AnalyticsConsumer)
+func (l analyticsLog) Reached(ctx context.Context, t port.Tenant, after port.Position) (bool, error) {
+	pos, err := l.coord(t).Cursor(ctx, kind.AnalyticsConsumer)
 	return pos >= after, err
 }
 
 // coordinator is the coordinator of the main store's effect stream and the
 // bus: the store's own, or one in memory for a store of one process.
 func (e *Engine) coordinator() port.Coordinator {
-	if coord, ok := rows.As[port.Coordinator](e.Store); ok {
+	if coord, ok := rows.As[port.Coordinator](e.state); ok {
 		return coord
 	}
 	e.coordOnce.Do(func() { e.coord = memory.NewCoordinator() })
 	return e.coord
+}
+
+// coordinatorOf is a main store's coordinator: state:'s, or a tenant's own
+// store's (one in memory for a store of one process).
+func (e *Engine) coordinatorOf(st kind.UnitStore) port.Coordinator {
+	if st == e.state {
+		return e.coordinator()
+	}
+	if coord, ok := rows.As[port.Coordinator](st); ok {
+		return coord
+	}
+	if e.coords == nil {
+		e.coords = map[kind.UnitStore]port.Coordinator{}
+	}
+	if e.coords[st] == nil {
+		e.coords[st] = memory.NewCoordinator()
+	}
+	return e.coords[st]
+}
+
+// tenantCoordinator is the coordinator of a tenant's main store's stream:
+// its cursors tell what its consumers wrote.
+func (e *Engine) tenantCoordinator(t port.Tenant) port.Coordinator {
+	if e.router == nil {
+		return e.coordinator()
+	}
+	for _, ms := range e.mainStores {
+		if ms.Store == e.router.For(t) {
+			return ms.Coordinator
+		}
+	}
+	return e.coordinator()
+}
+
+// MainStores are the main stores (state:'s first) with their coordinators.
+func (e *Engine) MainStores() []kind.MainStore { return e.mainStores }
+
+// Router places tenants in main stores; nil — one main store.
+func (e *Engine) Router() interface {
+	Place(port.Tenant) string
+	For(port.Tenant) kind.UnitStore
+} {
+	if e.router == nil {
+		return nil
+	}
+	return e.router
+}
+
+// mainStoreNames are the main stores of tenants placed apart: those
+// tenants.<t>.main and main_stores name, but state:.
+func mainStoreNames(cfg *config.Config) []string {
+	var out []string
+	for _, v := range cfg.TenantMain {
+		if !slices.Contains(out, v) && v != cfg.State {
+			out = append(out, v)
+		}
+	}
+	for _, v := range cfg.MainStores {
+		if !slices.Contains(out, v) && v != cfg.State {
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Roles are the roles of this process: the host's and the kind's.

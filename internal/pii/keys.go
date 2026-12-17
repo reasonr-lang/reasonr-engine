@@ -111,6 +111,39 @@ func (m *MemoryKeys) ReplaceTenantKey(_ context.Context, tenant port.Tenant, old
 	return true, nil
 }
 
+var _ port.KeyTransfer = (*MemoryKeys)(nil)
+
+// AllSubjectKeys — port.KeyTransfer.
+func (m *MemoryKeys) AllSubjectKeys(_ context.Context, tenant port.Tenant) ([]port.WrappedKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]port.WrappedKey, 0, len(m.subjects[tenant]))
+	for _, k := range m.subjects[tenant] {
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+// PutKeys — port.KeyTransfer.
+func (m *MemoryKeys) PutKeys(_ context.Context, tenant port.Tenant, tenantKey []byte, subjects []port.WrappedKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tenants[tenant] == nil && tenantKey != nil {
+		m.tenants[tenant] = tenantKey
+	}
+	ks := m.subjects[tenant]
+	if ks == nil {
+		ks = map[port.SubjectRef]port.WrappedKey{}
+		m.subjects[tenant] = ks
+	}
+	for _, k := range subjects {
+		if old, ok := ks[k.Subject]; !ok || k.Version > old.Version || k.Version == old.Version && k.Wrapped == nil {
+			ks[k.Subject] = k
+		}
+	}
+	return nil
+}
+
 // DropTenant deletes every key of the tenant.
 func (m *MemoryKeys) DropTenant(tenant port.Tenant) {
 	m.mu.Lock()

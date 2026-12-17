@@ -23,23 +23,27 @@ func (testKind) Open(_ context.Context, h kind.Host) (kind.Engine, error) {
 		return nil, err
 	}
 	e := &engine{h: h, k: k}
-	src, ok := h.State().(kind.EffectSource)
-	if !ok {
-		return e, nil
+	// Each main store's stream (compiler plan 0047, A8).
+	for _, ms := range h.MainStores() {
+		src, ok := ms.Store.(kind.EffectSource)
+		if !ok {
+			continue
+		}
+		var consumers []kind.Consumer
+		if cfg := h.Config(); cfg.Contexts != nil {
+			consumers = append(consumers, h.ACL(cfg.Contexts, h.Programs(), k.Deliver))
+		}
+		queue, _ := ms.Store.(kind.RequestQueue)
+		effects, err := h.Effects(kind.EffectsConfig{State: ms.Store, Source: src, Catalog: h.Programs(), Consumers: consumers, Requests: queue, Logger: h.Log()})
+		if err != nil {
+			return nil, err
+		}
+		if effects.Wake != nil {
+			h.OnRequests(effects.Wake)
+		}
+		e.effects = append(e.effects, effects)
+		e.coords = append(e.coords, ms.Coordinator)
 	}
-	var consumers []kind.Consumer
-	if cfg := h.Config(); cfg.Contexts != nil {
-		consumers = append(consumers, h.ACL(cfg.Contexts, h.Programs(), k.Deliver))
-	}
-	queue, _ := h.State().(kind.RequestQueue)
-	effects, err := h.Effects(kind.EffectsConfig{Source: src, Catalog: h.Programs(), Consumers: consumers, Requests: queue, Logger: h.Log()})
-	if err != nil {
-		return nil, err
-	}
-	if effects.Wake != nil {
-		h.OnRequests(effects.Wake)
-	}
-	e.effects = effects
 	return e, nil
 }
 
@@ -49,7 +53,8 @@ func (testKind) TestRoles() []string { return []string{"timers", "dispatch"} }
 type engine struct {
 	h       kind.Host
 	k       kind.Kernel
-	effects *kind.Effects
+	effects []*kind.Effects
+	coords  []port.Coordinator
 }
 
 func (e *engine) Executor() kind.Executor { return e.k }
@@ -57,10 +62,28 @@ func (e *engine) Close() error            { return nil }
 
 func (e *engine) Roles() []kind.Role {
 	roles := []kind.Role{{Name: "timers", Run: e.timers}}
-	if e.effects != nil {
-		roles = append(roles, kind.Role{Name: "dispatch", Run: e.effects.Run(e.h.Coordinator())})
+	if len(e.effects) > 0 {
+		roles = append(roles, kind.Role{Name: "dispatch", Run: e.dispatch})
 	}
 	return roles
+}
+
+func (e *engine) dispatch(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, len(e.effects))
+	for i, fx := range e.effects {
+		run := fx.Run(e.coords[i])
+		go func() { errs <- run(ctx) }()
+	}
+	var first error
+	for range e.effects {
+		if err := <-errs; err != nil && first == nil {
+			first = err
+			cancel()
+		}
+	}
+	return first
 }
 
 func (e *engine) timers(ctx context.Context) error {

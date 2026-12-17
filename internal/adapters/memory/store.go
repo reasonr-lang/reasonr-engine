@@ -50,6 +50,10 @@ type Store struct {
 
 	archMu  sync.Mutex
 	archive map[port.Tenant][]archived // the imported history (kind.HistoryImporter)
+
+	// fences are the tenants this main store holds or that left it, by the
+	// store each went to (compiler plan 0047, A8).
+	fences map[port.Tenant]string
 }
 
 var (
@@ -246,7 +250,8 @@ func (s *Store) ReadEvents(_ context.Context, after, upto port.Position, limit i
 // Journal returns the store's event store.
 func (s *Store) Journal() *Events { return s.events }
 
-// DropTenant deletes a tenant's data (the ephemeral tenants of tests).
+// DropTenant deletes a tenant's data (the ephemeral tenants of tests, a
+// tenant that moved to another main store: its fence stays).
 func (s *Store) DropTenant(_ context.Context, t port.Tenant) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -296,6 +301,9 @@ func (s *Store) NextSequence(_ context.Context, tenant port.Tenant, t reasonr.Ty
 	defer s.mu.Unlock()
 	sp, err := s.space(tenant)
 	if err != nil {
+		return 0, err
+	}
+	if err := s.fenced(tenant); err != nil {
 		return 0, err
 	}
 	sp.seqs[t] += int64(n)

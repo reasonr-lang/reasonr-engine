@@ -38,6 +38,13 @@ type Config struct {
 	// TenantAnalytics are the tenants whose analytics are in a store of
 	// their own (tenants.<t>.analytics, plan 0047 A8): by tenant, the store.
 	TenantAnalytics map[string]string
+	// TenantMain are the tenants whose main store is one of their own
+	// (tenants.<t>.main, plan 0047 A8): by tenant, the store.
+	TenantMain map[string]string
+	// MainStores are the main stores of tenants placed apart besides
+	// those tenants.<t>.main names (main_stores): a tenant moves to one
+	// with reasonrd tenant move, then engine.yaml names it.
+	MainStores []string
 	// Files is the directory of uploaded files (compiler plan 0028); "" —
 	// in memory.
 	Files string
@@ -197,7 +204,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -386,7 +393,7 @@ func Decode(data []byte) (*Config, error) {
 		c.Tenants = map[string]string{}
 		for i, name := range t.Keys {
 			v := t.Values[i]
-			if err := v.Only("extension", "demo", "analytics"); err != nil {
+			if err := v.Only("extension", "demo", "analytics", "main"); err != nil {
 				return nil, err
 			}
 			ext, err := v.String("extension", "")
@@ -406,6 +413,19 @@ func Decode(data []byte) (*Config, error) {
 				}
 				c.TenantAnalytics[name] = an
 			}
+			mainStore, err := v.String("main", "")
+			if err != nil {
+				return nil, err
+			}
+			if mainStore != "" && mainStore != c.State {
+				if err := c.store(v, "tenants."+name+".main", mainStore); err != nil {
+					return nil, err
+				}
+				if c.TenantMain == nil {
+					c.TenantMain = map[string]string{}
+				}
+				c.TenantMain[name] = mainStore
+			}
 			demo, err := v.Bool("demo", false)
 			if err != nil {
 				return nil, err
@@ -421,6 +441,19 @@ func Decode(data []byte) (*Config, error) {
 			}
 			c.Tenants[name] = cmp.Or(ext, "base")
 		}
+	}
+	if c.MainStores, err = root.Strings("main_stores"); err != nil {
+		return nil, err
+	}
+	for _, name := range c.MainStores {
+		if err := c.store(root, "main_stores", name); err != nil {
+			return nil, err
+		}
+	}
+	if (len(c.TenantMain) > 0 || len(c.MainStores) > 0) && c.Events != "" && c.Events != c.State {
+		// The positions of the event store are its main store's: each main
+		// store keeps the events of its tenants.
+		return nil, errAt(root.Get("events").Line, "events: tenants with main stores of their own keep their events there: events is the main store (%s) or none", c.State)
 	}
 	if t := root.Get("telemetry"); t != nil {
 		if err := t.Only("logs", "metrics", "traces"); err != nil {
