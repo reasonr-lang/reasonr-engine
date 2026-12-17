@@ -126,9 +126,9 @@ func (x *Analytics) Aggregate(ctx context.Context, tenant port.Tenant, a *reason
 	}
 	var rows reasonr.AggRows
 	if spec.Rollup != "" {
-		r, err := x.rollup(ctx, tenant, spec.Rollup)
-		if err != nil {
-			return reasonr.AggRows{}, err
+		r, rerr := x.rollup(ctx, tenant, spec.Rollup)
+		if rerr != nil {
+			return reasonr.AggRows{}, rerr
 		}
 		rows, err = reasonr.AggregateRollup(a, sc, r, spec, an.a, each)
 	} else {

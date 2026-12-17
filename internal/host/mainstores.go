@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -403,19 +402,4 @@ func (r routedKeys) CreateSubjectKey(ctx context.Context, t port.Tenant, s port.
 		return port.WrappedKey{}, err
 	}
 	return ks.CreateSubjectKey(ctx, t, s, wrapped)
-}
-
-// stateOf is the name of a main store among the stores.
-func stateOf(stores map[string]any, st kind.UnitStore) string {
-	names := make([]string, 0, len(stores))
-	for name := range stores {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if s, ok := stores[name].(kind.UnitStore); ok && s == st {
-			return name
-		}
-	}
-	return ""
 }
