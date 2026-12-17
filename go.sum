@@ -1,4 +1,4 @@
-github.com/tycheg/reasonr-compiler v0.7.8 h1:lIdV0FvBv8E5pbSEOU2FkUwpLhfb1bUllT9PgMpMNi0=
-github.com/tycheg/reasonr-compiler v0.7.8/go.mod h1:uyP8UDIJ/u6kTRLtVNuKZOYqPjmFlb60CGhvl9kY1oQ=
-github.com/tycheg/reasonr-engine/port v0.7.8 h1:KR7QJFU8tKeoIu1XnVWo2wDv508Opuc44gPUzeMoCrk=
-github.com/tycheg/reasonr-engine/port v0.7.8/go.mod h1:LbU8trZFkH6F0m/zZBUgUDNO6j1eSypL4MdGeE+WNLQ=
+github.com/tycheg/reasonr-compiler v0.7.9 h1:cJjOiv4W1nexTILaWiaatvkFdrgnfSW7X+BrWBu8wW8=
+github.com/tycheg/reasonr-compiler v0.7.9/go.mod h1:uyP8UDIJ/u6kTRLtVNuKZOYqPjmFlb60CGhvl9kY1oQ=
+github.com/tycheg/reasonr-engine/port v0.7.9 h1:eJuZY63Sf0h47Fc+NFNLVNylDseBydUEFhQdw2XTWpk=
+github.com/tycheg/reasonr-engine/port v0.7.9/go.mod h1:LbU8trZFkH6F0m/zZBUgUDNO6j1eSypL4MdGeE+WNLQ=
