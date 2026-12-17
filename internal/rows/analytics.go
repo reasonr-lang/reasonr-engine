@@ -234,9 +234,9 @@ func idAnalyticsKind(s *reasonr.Schema, ti *reasonr.TypeInfo) (port.AnalyticsKin
 	case reasonr.IDSequence:
 		return port.AInt, true
 	case reasonr.IDGiven:
-		if ti.IDType == 0 {
-			return port.AString, true
-		}
+		// A given key: a string, or a composite key (a value) kept as its
+		// JSON text, the form it has in an API's path.
+		return port.AString, true
 	case reasonr.IDDerived:
 		if base := s.Type(ti.IDType); base != nil && base.Ref != ti.Ref {
 			return idAnalyticsKind(s, base)
@@ -918,6 +918,13 @@ func idScalar(sc *reasonr.Schema, a *reasonr.Arena, id reasonr.Value) (port.Scal
 	if id.Kind != reasonr.KindID {
 		return valueScalar(sc, a, id)
 	}
+	if composite(sc, id.Type) {
+		b, err := codecOf(sc).Append(nil, a, reasonr.Type{Kind: reasonr.KindID, Ref: id.Type}, id)
+		if err != nil {
+			return nil, err
+		}
+		return string(b), nil
+	}
 	inner := a.Unbox(id, idStrategy(sc, id.Type))
 	switch inner.Kind {
 	case reasonr.KindUUID:
@@ -928,6 +935,43 @@ func idScalar(sc *reasonr.Schema, a *reasonr.Arena, id reasonr.Value) (port.Scal
 		return a.Text(inner), nil
 	}
 	return nil, fmt.Errorf("an identifier of a %s", inner.Kind)
+}
+
+// composite reports whether a type's identifiers are a value's key
+// (id ShiftKey): the analytics keep its JSON text.
+func composite(sc *reasonr.Schema, t reasonr.TypeRef) bool {
+	if sc == nil {
+		return false
+	}
+	for range 8 {
+		ti := sc.Type(t)
+		if ti == nil {
+			return false
+		}
+		switch ti.ID {
+		case reasonr.IDGiven:
+			return ti.IDType != 0
+		case reasonr.IDDerived:
+			if ti.IDType == 0 || ti.IDType == ti.Ref {
+				return false
+			}
+			t = ti.IDType
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// jsonCodecs are the JSON codecs of the schemas: a composite key's text.
+var jsonCodecs sync.Map // *reasonr.Schema → *reasonr.JSONCodec
+
+func codecOf(sc *reasonr.Schema) *reasonr.JSONCodec {
+	if c, ok := jsonCodecs.Load(sc); ok {
+		return c.(*reasonr.JSONCodec)
+	}
+	c, _ := jsonCodecs.LoadOrStore(sc, reasonr.NewJSONCodec(sc))
+	return c.(*reasonr.JSONCodec)
 }
 
 // idStrategy is how a type's identifiers are made: a sequence's number
@@ -979,7 +1023,7 @@ func (x *Analytics) query(ctx context.Context, tenant port.Tenant, a *reasonr.Ar
 	if spec.Cursor.Kind == reasonr.KindString {
 		q.Cursor = a.Text(spec.Cursor)
 	}
-	conv := &aggConv{sc: sc, a: a}
+	conv := &aggConv{sc: sc, a: a, t: t, nones: map[*port.AggExpr]bool{}}
 	if q.Where, err = conv.expr(spec.Where); err != nil {
 		return nil, nil, nil, err
 	}
@@ -1191,6 +1235,62 @@ func (s *Store) AggregateStream(ctx context.Context, tenant port.Tenant, sa *rea
 type aggConv struct {
 	sc *reasonr.Schema
 	a  *reasonr.Arena
+	t  *port.AnalyticsTable
+	// nones are the query's values that are none: a none has no type of
+	// its own, so it takes the kind of what it is compared with.
+	nones map[*port.AggExpr]bool
+}
+
+// kindOf is the kind of an expression as far as it is known: a column's,
+// a value's, an operation's first known argument's.
+func (c *aggConv) kindOf(e *port.AggExpr) (port.AnalyticsKind, bool) {
+	switch e.Op {
+	case port.AggColumn:
+		switch e.Column {
+		case "id":
+			if c.t != nil {
+				return c.t.ID, true
+			}
+			return 0, false
+		case "event":
+			return port.AString, true
+		case "committedAt":
+			return port.ATimestamp, true
+		}
+		if c.t == nil {
+			return 0, false
+		}
+		if col := c.t.Column(e.Column); col != nil {
+			return col.Kind, true
+		}
+		if strings.HasPrefix(e.Column, "@") {
+			for _, col := range c.t.Scope {
+				if col.Name == e.Column[1:] {
+					return col.Kind, true
+				}
+			}
+		}
+		return 0, false
+	case port.AggValue:
+		if c.nones[e] {
+			return 0, false
+		}
+		return e.Kind, true
+	case port.AggEq, port.AggNe, port.AggLt, port.AggLe, port.AggGt, port.AggGe, port.AggAnd, port.AggOr, port.AggNot, port.AggIn, port.AggIsNone:
+		return port.ABool, true
+	case port.AggString:
+		return port.AString, true
+	case port.AggDateIn, port.AggWeekIn, port.AggMonthIn:
+		return port.ADate, true
+	case port.AggHourIn:
+		return port.AInt, true
+	}
+	for _, x := range e.Args {
+		if k, ok := c.kindOf(x); ok {
+			return k, true
+		}
+	}
+	return 0, false
 }
 
 func (c *aggConv) expr(e *reasonr.AggExpr) (*port.AggExpr, error) {
@@ -1217,6 +1317,9 @@ func (c *aggConv) expr(e *reasonr.AggExpr) (*port.AggExpr, error) {
 			}
 			out.Value = s
 			out.Kind, _ = scalarKind(c.sc, reasonr.Type{Kind: v.Kind, Ref: v.Type})
+			if v.Kind == reasonr.KindNone && c.nones != nil {
+				c.nones[out] = true
+			}
 		}
 	}
 	for _, x := range e.Args {
@@ -1225,6 +1328,19 @@ func (c *aggConv) expr(e *reasonr.AggExpr) (*port.AggExpr, error) {
 			return nil, err
 		}
 		out.Args = append(out.Args, y)
+	}
+	// A none compared with a column, or the fallback of ??, is of the
+	// other side's kind: ofRole == none || roleName == ofRole (a store
+	// types its parameters).
+	if len(out.Args) == 2 {
+		for i, x := range out.Args {
+			if c.nones[x] {
+				if k, ok := c.kindOf(out.Args[1-i]); ok {
+					x.Kind = k
+					delete(c.nones, x)
+				}
+			}
+		}
 	}
 	return out, nil
 }
@@ -1310,6 +1426,9 @@ func fromScalar(sc *reasonr.Schema, a *reasonr.Arena, t reasonr.Type, x port.Sca
 		case int64:
 			return reasonr.ID(t.Ref, reasonr.Bigint(v)), nil
 		case string:
+			if composite(sc, t.Ref) {
+				return codecOf(sc).Decode(a, reasonr.Type{Kind: reasonr.KindID, Ref: t.Ref}, []byte(v))
+			}
 			return a.ID(t.Ref, a.String(v)), nil
 		}
 		return bad()

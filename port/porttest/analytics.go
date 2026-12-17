@@ -207,6 +207,14 @@ func analyticsAggregates(t *testing.T, s port.AnalyticsStore) {
 			agg(port.AggCount, port.AInt, nil, op(port.AggGt, op(port.AggCoalesce, col("late"), val(port.AInt, int64(0))), val(port.AInt, int64(5)))),
 			agg(port.AggCount, port.AInt, nil, op(port.AggIsNone, col("late")))},
 	}, "[3 45.5 1 0]")
+	// None in && and ||: as SQL's null, not true — none && true counts no
+	// row, none || true counts it.
+	lateZero := op(port.AggEq, col("late"), val(port.AInt, int64(0)))
+	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Totals: true, Aggs: []port.AggFn{
+		agg(port.AggCount, port.AInt, nil, op(port.AggAnd, lateZero, op(port.AggGe, col("amount"), val(port.ADecimal, "1.00")))),
+		agg(port.AggCount, port.AInt, nil, op(port.AggOr, lateZero, op(port.AggGt, col("amount"), val(port.ADecimal, "100")))),
+		agg(port.AggCount, port.AInt, nil, op(port.AggOr, lateZero, op(port.AggGe, col("amount"), val(port.ADecimal, "1.00")))),
+	}}, "[2 2 5]")
 	// The week's Monday and the month's first day.
 	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Limit: 10,
 		Keys:     []*port.AggExpr{op(port.AggWeekIn, col("committedAt"), val(port.AString, "UTC")), op(port.AggMonthIn, col("committedAt"), val(port.AString, "UTC"))},

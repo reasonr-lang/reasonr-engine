@@ -37,6 +37,20 @@ entity Job.Offer
   event opened(inRound int)
     round = inRound
 
+value DayKey
+  person string
+  day date
+
+aggregate Day
+  id DayKey
+  beats int
+
+  command(admin) Beat()
+    beat()
+
+  event beat()
+    beats = beats + 1
+
 aggregate Desk
   id uuid
   pings int
@@ -116,6 +130,38 @@ func TestInnerSequenceID(t *testing.T) {
 	}
 }
 
+// TestCompositeID: an entity of a composite key has its table, the key
+// kept as its JSON text and read back the same.
+func TestCompositeID(t *testing.T) {
+	sc := analyticsSchema(t)
+	day := sc.Lookup("Day")
+	if day == nil {
+		t.Fatal("no Day")
+	}
+	l := newAnalyticsLayout("m", sc)
+	if tb := l.byType[day.Ref]; tb == nil || tb.ID != port.AString {
+		t.Fatalf("the table of Day: %+v", tb)
+	}
+	a := reasonr.NewArena()
+	typ := reasonr.Type{Kind: reasonr.KindID, Ref: day.Ref}
+	id, err := codecOf(sc).Decode(a, typ, []byte(`{"person":"anna","day":"2026-12-17"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := idScalar(sc, a, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := fromScalar(sc, a, typ, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := codecOf(sc).Append(nil, a, typ, back)
+	if string(again) != text.(string) {
+		t.Fatalf("the key %s read back as %s", text, again)
+	}
+}
+
 // TestLazyTables: a tenant's first rows create the tables of their types
 // only; a tenant deleted while the batch is written is left out of it.
 func TestLazyTables(t *testing.T) {
@@ -172,4 +218,25 @@ func (d *deleting) Schema(t port.Tenant) (*reasonr.Schema, error) {
 		}
 	}
 	return d.catalogOf.Schema(t)
+}
+
+// TestNoneTakesItsCounterpartsKind: a query's value that is none has no
+// type of its own; compared with a column, it is of the column's kind, so
+// a store types its parameter as the column (ofRole == none || role ==
+// ofRole).
+func TestNoneTakesItsCounterpartsKind(t *testing.T) {
+	tb := &port.AnalyticsTable{Type: "Day", ID: port.AUUID, Columns: []port.AnalyticsColumn{{Name: "roleName", Kind: port.AString}}}
+	c := &aggConv{sc: analyticsSchema(t), a: reasonr.NewArena(), t: tb, nones: map[*port.AggExpr]bool{}}
+	none := &reasonr.AggExpr{Op: reasonr.AggValue, Value: reasonr.None}
+	where := &reasonr.AggExpr{Op: reasonr.AggOp(port.AggOr), Args: []*reasonr.AggExpr{
+		{Op: reasonr.AggOp(port.AggIsNone), Args: []*reasonr.AggExpr{none}},
+		{Op: reasonr.AggOp(port.AggEq), Args: []*reasonr.AggExpr{{Op: reasonr.AggColumn, Column: "roleName"}, none}},
+	}}
+	got, err := c.expr(where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := got.Args[1].Args[1]; v.Op != port.AggValue || v.Kind != port.AString || v.Value != nil {
+		t.Fatalf("the none compared with roleName: %+v", v)
+	}
 }

@@ -602,6 +602,23 @@ func (d *HTTPDriver) Query(ctx context.Context, call reasonr.QueryCall) (*reason
 		return nil, err
 	}
 	st := d.step()
+	if status == http.StatusOK && mi.Stream {
+		// A stream answers NDJSON, an item a line, nothing for no item
+		// (plan 0047): the step's result is the list of the items.
+		var items []reasonr.Value
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			v, err := d.codec.Decode(d.a, *mi.Result, line)
+			if err != nil {
+				return nil, fmt.Errorf("%s.%s: an item: %w", ti.Name, mi.Name, err)
+			}
+			items = append(items, v)
+		}
+		st.Result = d.a.List(items...)
+		return st, nil
+	}
 	if status == http.StatusOK {
 		if st.Result, err = d.codec.Decode(d.a, *mi.Result, data); err != nil {
 			return nil, fmt.Errorf("%s.%s: result: %w", ti.Name, mi.Name, err)
