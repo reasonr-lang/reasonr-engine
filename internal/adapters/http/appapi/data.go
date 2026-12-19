@@ -13,6 +13,7 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -700,11 +701,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	if port.Unavailable(err) {
-		s.log.Warn("appapi: the store is unavailable for now", "path", r.URL.Path, "error", err)
+		s.log.WarnContext(r.Context(), "appapi: the store is unavailable for now", "path", r.URL.Path, "error", err)
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"unavailable"}]}`))
 		return
 	}
-	s.log.Error("appapi", "path", r.URL.Path, "error", err)
+	obs.Critical(r.Context(), s.log, "execution fault", "path", r.URL.Path, "error", err) // an incident: logged at the default level
 	writeJSON(w, http.StatusInternalServerError, []byte(`{"status":"rejected","errors":[{"name":"internalError"}]}`))
 }
