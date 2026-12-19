@@ -570,7 +570,8 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	actAs := &auth.Impersonation{Catalog: programs, Roles: cfg.Impersonation, Any: opts.Test}
-	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: chain, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics, Tracer: ports.Nop{}}
+	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: chain, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
+		Tracer: ports.Nop{}, Switches: e.Switches}
 	return e, nil
 }
 

@@ -6,6 +6,7 @@ import (
 
 	"github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -26,6 +27,9 @@ type EdgeDeps struct {
 	Logger  *slog.Logger
 	Metrics port.Metrics
 	Tracer  Tracer
+	// Switches are the logs' and traces' run-time switches the operator
+	// API changes (compiler plan 0048, §5); nil — none.
+	Switches *obs.Switches
 }
 
 // Credentials are what the caller proves itself with.

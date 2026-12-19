@@ -99,6 +99,25 @@ limits: { retries: 4 }
 	} else {
 		checkMetrics(t, body)
 	}
+	// The operator API's switches (compiler plan 0048, O3): only the role
+	// operator, a change journaled with its author, the default expiry.
+	if code, _ := do("POST", "/_operator/telemetry", "Test role=admin", `{"set":{"logs.level":"info"}}`); code != 403 {
+		t.Fatalf("a switch by a non-operator: %d", code)
+	}
+	if code, body := do("POST", "/_operator/telemetry", "Test role=operator",
+		`{"set":{"logs.level":"debug"},"scope":{"tenant":"acme-prod","method":"Dispatch.Driver.Register"}}`); code != 200 || !strings.Contains(body, `"expires"`) {
+		t.Fatalf("a switch by the operator: %d %s", code, body)
+	}
+	if code, body := do("GET", "/_operator/telemetry", "Test role=operator", ""); code != 200 ||
+		!strings.Contains(body, `"method":"Dispatch.Driver.Register"`) || !strings.Contains(body, `"from":"engine.yaml"`) {
+		t.Fatalf("the switches: %d %s", code, body)
+	}
+	if code, body := do("POST", "/mcp", "Test role=operator", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"operator.telemetry_reset","arguments":{"scope":{"tenant":"acme-prod","method":"Dispatch.Driver.Register"}}}}`); code != 200 || !strings.Contains(body, `\"reset\":true`) {
+		t.Fatalf("the reset through MCP: %d %s", code, body)
+	}
+	if code, body := do("POST", "/mcp", "Test role=admin", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); code != 200 || strings.Contains(body, "operator.telemetry") {
+		t.Fatalf("the operator's tools for a non-operator: %d", code)
+	}
 	if code, _ := do("GET", "/api/poll?wait=0s", "Test actor=Driver:"+d1, ""); code != 200 {
 		t.Fatalf("long polling is on in the configuration: %d", code)
 	}

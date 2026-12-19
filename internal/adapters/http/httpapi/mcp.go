@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -96,9 +97,13 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request, c *call) {
 	case "ping":
 		rpcReply(w, req.ID, map[string]any{}, nil)
 	case "tools/list":
-		rpcReply(w, req.ID, map[string]any{"tools": tools(sc, caller)}, nil)
+		list := tools(sc, caller)
+		if slices.Contains(caller.Roles, OperatorRole) && s.deps.Switches != nil && s.deps.Switches.Store != nil {
+			list = append(list, operatorTools()...)
+		}
+		rpcReply(w, req.ID, map[string]any{"tools": list}, nil)
 	case "tools/call":
-		s.mcpCall(w, r, req)
+		s.mcpCall(w, r, req, c, caller)
 	default:
 		rpcReply(w, req.ID, nil, &rpcError{Code: -32601, Message: "no method " + req.Method})
 	}
@@ -153,7 +158,7 @@ func mayCall(sc *reasonr.Schema, mi *reasonr.MethodInfo, c reasonr.Caller) bool 
 }
 
 // mcpCall is tools/call: a call of this server's /api from the request's caller.
-func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest) {
+func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest, c *call, caller reasonr.Caller) {
 	var p struct {
 		Name      string                     `json:"name"`
 		Arguments map[string]json.RawMessage `json:"arguments"`
@@ -166,7 +171,15 @@ func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest)
 	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" { // an agent repeats a call — the same response
 		key = "mcp:" + sid + ":" + string(req.ID)
 	}
-	out, code, err := s.callTool(r, p.Name, p.Arguments, key)
+	out, code, err := map[string]any(nil), http.StatusOK, (*rpcError)(nil)
+	if o, ok, oerr := s.operatorCall(r, c, caller, p.Name, p.Arguments); ok {
+		out, err = o, oerr
+		if o != nil && o["error"] != nil {
+			code = http.StatusBadRequest
+		}
+	} else {
+		out, code, err = s.callTool(r, p.Name, p.Arguments, key)
+	}
 	if err != nil {
 		rpcReply(w, req.ID, nil, err)
 		return

@@ -188,6 +188,9 @@ func (s *Server) Handler() http.Handler {
 	if s.opts.LongPoll {
 		mux.HandleFunc("GET /api/poll", s.route("poll", s.poll))
 	}
+	mux.HandleFunc("GET /_operator/telemetry", s.route("operator", s.operatorTelemetry))
+	mux.HandleFunc("POST /_operator/telemetry", s.route("operator", s.operatorTelemetry))
+	mux.HandleFunc("DELETE /_operator/telemetry", s.route("operator", s.operatorTelemetry))
 	mux.HandleFunc("GET /openapi.json", s.route("openapi", s.openapi))
 	mux.HandleFunc("GET /openapi/integrations.json", s.route("openapi", s.integrationsOpenAPI))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
