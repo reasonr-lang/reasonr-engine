@@ -64,10 +64,10 @@ func caseExport(t *testing.T, tl *tool, withFiles bool) string {
 	photo := `{"id":"` + fileID(2) + `","media":"image/png","size":3,"name":"p.png"}`
 	lines := []string{
 		`{"format":"reasonr-export/1","tenant":"default","schema":"` + schemaPrint(sc) + `","at":"2026-12-15T10:00:00Z"}`,
-		`{"entity":"Case","id":"c1","version":2,"state":{"title":"Пожар","contact":"ivan@example.org","scan":` + scan + `,"photos":[` + photo + `]}}`,
+		`{"entity":"Case","id":"c1","version":2,"state":{"title":"Großbrand","contact":"ivan@example.org","scan":` + scan + `,"photos":[` + photo + `]}}`,
 		// out of the order of time: the import orders the history itself
-		`{"event":"Case.renamed","id":"c1","args":{"caseTitle":"Пожар"},"at":"2026-03-02T09:00:00Z"}`,
-		`{"event":"Case.opened","id":"c1","args":{"caseTitle":"Возгорание","who":"ivan@example.org"},"at":"2026-03-01T09:00:00Z"}`,
+		`{"event":"Case.renamed","id":"c1","args":{"caseTitle":"Großbrand"},"at":"2026-03-02T09:00:00Z"}`,
+		`{"event":"Case.opened","id":"c1","args":{"caseTitle":"Schwelbrand","who":"ivan@example.org"},"at":"2026-03-01T09:00:00Z"}`,
 	}
 	if withFiles {
 		lines = append(lines,
@@ -130,7 +130,7 @@ func TestBackupFilesAndHistory(t *testing.T) {
 	if got := content(t, a, fileID(1)); got != "%PDF" {
 		t.Fatalf("the scan: %q", got)
 	}
-	want := []string{"renamed: caseTitle=Пожар @03-02", "opened: caseTitle=Возгорание, who= @03-01"}
+	want := []string{"renamed: caseTitle=Großbrand @03-02", "opened: caseTitle=Schwelbrand, who= @03-01"}
 	if got := history(t, a); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("the history: %v", got)
 	}
@@ -148,7 +148,7 @@ func TestBackupFilesAndHistory(t *testing.T) {
 			events = append(events, string(l["event"])+string(l["args"]))
 		}
 	}
-	if strings.Join(events, "|") != `"Case.opened"{"caseTitle":"Возгорание","who":null}|"Case.renamed"{"caseTitle":"Пожар"}` {
+	if strings.Join(events, "|") != `"Case.opened"{"caseTitle":"Schwelbrand","who":null}|"Case.renamed"{"caseTitle":"Großbrand"}` {
 		t.Fatalf("the exported history: %v", events)
 	}
 

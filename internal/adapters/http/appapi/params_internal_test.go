@@ -13,7 +13,7 @@ func TestParamTexts(t *testing.T) {
 		{"true", []string{`true`, `"true"`}},
 		{`"2019"`, []string{`"2019"`, `"\"2019\""`}},
 		{"D-2019", []string{`"D-2019"`}},
-		{"Ромашка", []string{`"Ромашка"`}},
+		{"Gänseblümchen", []string{`"Gänseblümchen"`}},
 	} {
 		got := paramTexts(c.in)
 		if len(got) != len(c.want) {

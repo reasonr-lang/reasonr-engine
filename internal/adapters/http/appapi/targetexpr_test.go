@@ -97,7 +97,7 @@ screen Notes(topic string)
   Link(Week(seller: "401", monday: date"2026-12-14"), label: "Week")
 `)},
 	"contexts/Notes/home.rr": {Data: []byte(`screen Topics
-  Link(Notes(topic: "Ромашка"), label: "Note")
+  Link(Notes(topic: "Gänseblümchen"), label: "Note")
 `)},
 	"apps/Office/app.rr": {Data: []byte(`app(Auth.User, Plans.Staff, Notes.Staff) Office
   Menu
@@ -175,11 +175,11 @@ func TestTargetExpr(t *testing.T) {
 		t.Fatalf("the plan: %v", d)
 	}
 	if out := do("POST", "/app/Office/Notes.Notes/"+edit("Notes.Notes"),
-		`{"args":{"body":"call back"},"params":{"topic":"Ромашка"}}`); out["status"] != "accepted" {
+		`{"args":{"body":"call back"},"params":{"topic":"Gänseblümchen"}}`); out["status"] != "accepted" {
 		t.Fatalf("a note keyed by me as Notes.Staff: %v", out)
 	}
 	note := mach.UI().Screen("Notes.Notes").Nodes[0]
-	if d := asMap(asMap(asMap(do("GET", "/app/Office/Notes.Notes?topic=Ромашка", "")["nodes"])[strconv.Itoa(note.ID)])["data"]); d["text"] != "call back" {
+	if d := asMap(asMap(asMap(do("GET", "/app/Office/Notes.Notes?topic=Gänseblümchen", "")["nodes"])[strconv.Itoa(note.ID)])["data"]); d["text"] != "call back" {
 		t.Fatalf("the note: %v", d)
 	}
 }
