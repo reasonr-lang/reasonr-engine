@@ -13,6 +13,7 @@ import (
 	"errors"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -122,8 +123,7 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 		s.log = telemetry.Discard()
 	}
 	if deps.Metrics != nil {
-		s.receipts = deps.Metrics.Counter("reasonr_ui_receipts_total",
-			"What reached the users of the apps: errors and notifications shown, screens opened", "app", "kind", "name")
+		s.receipts = obs.CounterOf(deps.Metrics, obs.ScreensTotal)
 	}
 	return s
 }

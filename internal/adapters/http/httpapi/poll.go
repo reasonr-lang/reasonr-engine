@@ -98,6 +98,7 @@ func (ps *polls) pump(key pollKey, p *poller, sub kind.Subscription, sc *reasonr
 				continue
 			}
 			p.add(b)
+			ps.s.delivered(key.tenant, sc, d.Notification, "delivered")
 		case <-idle.C:
 			p.mu.Lock()
 			stale := time.Since(p.last) > PollIdle

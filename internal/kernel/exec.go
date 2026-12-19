@@ -11,6 +11,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -21,10 +22,17 @@ import (
 // without running the command. After commit, notifications to other actors
 // go to the hub, notifications to the initiator to the response. The kernel
 // sets the call time. The caller releases the response (Release).
-func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (*kind.CommandResult, error) {
+func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *kind.CommandResult, err error) {
 	interp, err := k.cfg.Programs.Interpreter(req.Tenant)
 	if err != nil {
 		return nil, err
+	}
+	if k.meter != nil {
+		start := time.Now()
+		defer func() {
+			s := interp.Schema()
+			k.meter.Command(req.Tenant, methodName(s, req.Call.Entity, req.Call.Command), resultCodes(s, res), err, time.Since(start))
+		}()
 	}
 	if err := k.local(interp.Schema(), req.Call.Entity); err != nil {
 		return nil, err
@@ -61,30 +69,74 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (*kind.C
 		return res, err
 	}
 	if !req.Prepared {
-		if res, err := k.prepare(ctx, interp, req.Tenant, &call); res != nil || err != nil {
+		if res, err := k.prepareTimed(ctx, interp, req.Tenant, &call); res != nil || err != nil {
 			return res, err
 		}
 		if f := kind.AfterPrepare(ctx); f != nil {
 			f() // a test holds the command between its checks and its unit of work
 		}
 	}
+	return k.execute(ctx, interp, req.Tenant, call, req.Idempotency, reasonr.None)
+}
+
+// prepareTimed runs prepare and counts its duration apart.
+func (k *Kernel) prepareTimed(ctx context.Context, interp reasonr.Interpreter, tenant port.Tenant, call *reasonr.CommandCall) (*kind.CommandResult, error) {
 	start := time.Now()
-	res, err := k.execute(ctx, interp, req.Tenant, call, req.Idempotency, reasonr.None)
-	k.duration.Observe(time.Since(start).Seconds())
-	k.commands.Add(1, outcome(res, err))
+	res, err := k.prepare(ctx, interp, tenant, call)
+	if k.meter != nil {
+		if s := interp.Schema(); hasPrepare(s, call.Entity, call.Command) {
+			k.meter.Observe(obs.PrepareSeconds, tenant, time.Since(start).Seconds(), methodName(s, call.Entity, call.Command))
+		}
+	}
 	return res, err
 }
 
-func outcome(res *kind.CommandResult, err error) string {
+func hasPrepare(s *reasonr.Schema, t reasonr.TypeRef, m reasonr.MethodRef) bool {
+	ti := s.Type(t)
+	return ti != nil && int(m) < len(ti.Methods) && ti.Methods[m].Prepare != ""
+}
+
+// methodName is a method's full name, the label of its metrics.
+func methodName(s *reasonr.Schema, t reasonr.TypeRef, m reasonr.MethodRef) string {
+	if ti := s.Type(t); ti != nil && int(m) < len(ti.Methods) {
+		return ti.Name + "." + ti.Methods[m].Name
+	}
+	return "?"
+}
+
+// resultCodes are the codes of a command's business errors: a model's
+// qualified by the type that declared it (Booking.Ride.noDriver), a
+// built-in one by its name (forbidden, invalidArgument).
+func resultCodes(s *reasonr.Schema, res *kind.CommandResult) []string {
+	if res == nil {
+		return nil
+	}
+	return errorCodes(s, res.Errors)
+}
+
+func errorCodes(s *reasonr.Schema, errs []reasonr.BusinessError) []string {
+	if len(errs) == 0 {
+		return nil
+	}
+	codes := make([]string, len(errs))
+	for i, e := range errs {
+		codes[i] = e.Name
+		if ti := s.Type(e.Owner); e.Owner != 0 && ti != nil {
+			codes[i] = ti.Name + "." + e.Name
+		}
+	}
+	return codes
+}
+
+// outcome is a timer's outcome for its metric.
+func outcome(s *reasonr.Schema, res *kind.CommandResult, err error) string {
 	switch {
 	case err != nil:
-		return "failed"
+		return obs.Failed
 	case res == nil:
 		return "skipped"
-	case len(res.Errors) > 0:
-		return "rejected"
 	}
-	return "accepted"
+	return obs.Outcome(resultCodes(s, res), nil)
 }
 
 // remembered returns the response stored by key, or nil.
@@ -136,7 +188,9 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		res.Notifications = k.address(out, call.Caller, call.Arena)
 		u := k.unit(s, call.Now, out, key, fired, res)
 		u.Offset = port.Offset(ctx)
+		start := time.Now()
 		pos, err := k.cfg.Store.Commit(ctx, tenant, u)
+		k.meter.Dependency("main", "commit", start, err)
 		if err == nil && k.cfg.OnRequests != nil && out.Work != nil && len(out.Work.Requests) > 0 {
 			k.cfg.OnRequests()
 		}
@@ -146,7 +200,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			out.SetErrors([]reasonr.BusinessError{uniqueError(s, out.Arena, uv)})
 			return k.reject(ctx, tenant, call, key, fired, out)
 		case errors.Is(err, port.ErrConflict):
-			k.conflicts.Add(1)
+			k.meter.Add(obs.ConflictsTotal, tenant, 1, methodName(s, call.Entity, call.Command))
 			out.Release()
 			continue
 		case errors.Is(err, port.ErrDuplicateKey):
@@ -262,6 +316,17 @@ func (k *Kernel) address(out *reasonr.Outcome, caller reasonr.Caller, src *reaso
 // error does not cancel the committed command: notifications are delivered
 // at most once (RFC §13).
 func (k *Kernel) publish(ctx context.Context, tenant port.Tenant, pos port.Position, at time.Time, out *reasonr.Outcome, caller reasonr.Caller, src *reasonr.Arena) {
+	if k.meter != nil && len(out.Work.Notifications) > 0 {
+		s, _ := k.cfg.Programs.Schema(tenant)
+		for _, n := range out.Work.Notifications {
+			name := notificationName(s, n)
+			k.meter.Add(obs.NotificationsTotal, tenant, 1, name, "app", "sent")
+			if n.To.Kind != reasonr.KindNone && toCaller(out.Arena, n.To, caller, src) {
+				// The caller's own go in the response.
+				k.meter.Add(obs.NotificationsTotal, tenant, 1, name, "app", "delivered")
+			}
+		}
+	}
 	if k.cfg.Notify != nil && len(out.Work.Notifications) > 0 {
 		k.cfg.Notify(tenant, pos, at, out.Arena, out.Work.Notifications)
 	}
@@ -284,6 +349,15 @@ func (k *Kernel) publish(ctx context.Context, tenant port.Tenant, pos port.Posit
 	if err := k.cfg.Hub.Publish(ctx, tenant, out.Arena, others); err != nil {
 		k.log.Warn("notifications not passed to the hub", "tenant", string(tenant), "error", err)
 	}
+}
+
+// notificationName is a notification's full name for its metrics;
+// "" for the engine's change signals.
+func notificationName(s *reasonr.Schema, n reasonr.Notification) string {
+	if s == nil || n.Owner == 0 {
+		return ""
+	}
+	return methodName(s, n.Owner, n.Name)
 }
 
 // forgotten tells other instances through the hub about the subjects the

@@ -135,6 +135,8 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return analyticsCommand(ctx, args, stdout, stderr)
 	case "tenant":
 		return tenantCommand(ctx, args, stdout, stderr)
+	case "telemetry":
+		return telemetryCommand(ctx, args, stdout, stderr)
 	}
 	if run := registry.Commands()[cmd]; run != nil {
 		return run(ctx, args, stdout, stderr)

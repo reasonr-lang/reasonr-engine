@@ -28,6 +28,7 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -95,6 +96,9 @@ type Config struct {
 	Notify  func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
 	Logger  *slog.Logger // nil — no logs
 	Metrics port.Metrics // nil — no metrics
+	// Meter counts through the catalog of metrics (engine/obs); nil — one
+	// over Metrics without tenant labels.
+	Meter *obs.Meter
 	// Features is the feature flag rollout (engine/features): the caller's
 	// flag set per unit of work; nil — every flag is off.
 	Features kind.FeatureSource
@@ -153,10 +157,7 @@ type Kernel struct {
 	admission *admission // nil — no cache
 	codecs    sync.Map   // *reasonr.Schema → *reasonr.RecordCodec: default states of blind writes
 
-	commands  port.Counter
-	duration  port.Histogram
-	conflicts port.Counter
-	timers    port.Counter
+	meter *obs.Meter
 }
 
 // New returns a kernel. Programs and Store are required.
@@ -187,14 +188,10 @@ func New(cfg Config) (*Kernel, error) {
 	if k.clock == nil {
 		k.clock = ports.SystemClock{}
 	}
-	m := cfg.Metrics
-	if m == nil {
-		m = ports.Nop{}
+	k.meter = cfg.Meter
+	if k.meter == nil {
+		k.meter = obs.New(cfg.Metrics, obs.Options{})
 	}
-	k.commands = m.Counter("reasonr_commands_total", "Commands by outcome: accepted, rejected, failed.", "outcome")
-	k.duration = m.Histogram("reasonr_command_seconds", "Command execution and commit time.", nil)
-	k.conflicts = m.Counter("reasonr_conflicts_total", "Command repeats on version conflicts.")
-	k.timers = m.Counter("reasonr_timers_total", "Fired timers by outcome: accepted, rejected, failed, dead, forgotten.", "outcome")
 	return k, nil
 }
 
@@ -307,10 +304,21 @@ func (k *Kernel) Subscribe(ctx context.Context, tenant port.Tenant, a *reasonr.A
 
 // Query runs a query. With After it first waits for the tenant's
 // asynchronous projections. The caller releases the result (Release).
-func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (*reasonr.QueryOutcome, error) {
+func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (out *reasonr.QueryOutcome, err error) {
 	interp, err := k.cfg.Programs.Interpreter(req.Tenant)
 	if err != nil {
 		return nil, err
+	}
+	if k.meter != nil {
+		start := time.Now()
+		defer func() {
+			s := interp.Schema()
+			var codes []string
+			if out != nil {
+				codes = errorCodes(s, out.Errors)
+			}
+			k.meter.Query(req.Tenant, methodName(s, req.Call.Type, req.Call.Query), codes, err, time.Since(start))
+		}()
 	}
 	if req.After > 0 {
 		if err := k.await(ctx, req.Tenant, interp.Schema(), req.After); err != nil {
@@ -481,22 +489,31 @@ type env struct {
 	after  port.Position // the query's After: histories wait for the event store to reach it
 }
 
-func (e *env) reader(t reasonr.TypeRef) kind.Reader {
+// reader is the store of the type t and its name as a dependency.
+func (e *env) reader(t reasonr.TypeRef) (kind.Reader, string) {
 	if ps := e.k.async(e.schema, t); ps != nil {
-		return ps
+		return ps, "projections"
 	}
-	return e.k.cfg.Store
+	return e.k.cfg.Store, "main"
 }
 
 func (e *env) Load(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) (reasonr.Record, uint64, bool, error) {
 	if b := e.blind; b != nil && b.t == t && reasonr.Equal(a, id, b.a, b.id) {
 		return b.base(a) // the increments go over a zero state
 	}
-	return e.reader(t).Load(ctx, e.tenant, a, t, id)
+	r, dep := e.reader(t)
+	start := time.Now()
+	rec, v, ok, err := r.Load(ctx, e.tenant, a, t, id)
+	e.k.meter.Dependency(dep, "load", start, err)
+	return rec, v, ok, err
 }
 
 func (e *env) Find(ctx context.Context, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error) {
-	return e.reader(q.Type).Find(ctx, e.tenant, a, q)
+	r, dep := e.reader(q.Type)
+	start := time.Now()
+	rows, err := r.Find(ctx, e.tenant, a, q)
+	e.k.meter.Dependency(dep, "find", start, err)
+	return rows, err
 }
 
 // Aggregate runs an aggregate search (compiler plan 0047) on the analytics
@@ -508,8 +525,11 @@ func (e *env) Aggregate(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpe
 	}
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(e.k.cfg.AnalyticsPage, 10*time.Second))
 	defer cancel()
+	start := time.Now()
 	rows, err := an.Aggregate(ctx, e.tenant, a, s)
-	return rows, tooHeavy(ctx, err)
+	err = tooHeavy(ctx, err)
+	e.k.meter.Dependency("analytics", "aggregate", start, err)
+	return rows, err
 }
 
 // tooHeavy is an aggregate search's error: past its limit, ErrTooHeavy.

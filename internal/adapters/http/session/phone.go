@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -241,9 +242,11 @@ func (s *Sessions) phoneVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
+		s.Meter.Add(obs.SignInsTotal, port.Tenant(f.Tenant), 1, "phone", obs.Failed)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "code"})
 		return
 	}
+	s.Meter.Add(obs.SignInsTotal, port.Tenant(f.Tenant), 1, "phone", obs.OK)
 	code, err := s.seal(phoneCode{Tenant: f.Tenant, Phone: f.Phone, Nonce: f.Nonce, Redirect: f.Redirect,
 		Exp: s.now().Add(time.Minute).Unix(), ID: random(12)})
 	if err != nil {

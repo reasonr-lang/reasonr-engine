@@ -39,6 +39,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -86,6 +87,7 @@ type Engine struct {
 	// probes of an orchestrator; "" — no HTTP ingress.
 	HealthAddr string
 	Prometheus *telemetry.Prometheus
+	process    *obs.Process // nil — no metrics
 	// Requests are the transports of external requests and the send
 	// settings: the effect stream of a kind sends with them (Host.Effects);
 	// nil — the main store does not keep external requests.
@@ -213,12 +215,19 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if cfg.Metrics != nil {
 		switch t := config.Type(cfg.Metrics); t {
 		case "prometheus":
-			if err := cfg.Metrics.Only("type", "listen"); err != nil {
+			if err := cfg.Metrics.Only("type", "listen", "tenants"); err != nil {
 				return nil, err
 			}
 			e.Prometheus = telemetry.NewPrometheus()
 			e.MetricsAddr, _ = cfg.Metrics.String("listen", "")
 			metrics = e.Prometheus
+			if tenants, err := cfg.Metrics.Bool("tenants", false); err != nil {
+				return nil, err
+			} else if tenants {
+				metrics = obs.WithTenants(metrics) // D5: opt-in per environment
+			}
+			e.process = obs.NewProcess(metrics, e.ready)
+			e.Prometheus.OnScrape(e.process.Collect)
 		default:
 			return nil, fmt.Errorf("metrics %q are not in the build (prometheus); OTLP is the adapters/otel module", t)
 		}
@@ -545,7 +554,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	actAs := &auth.Impersonation{Catalog: programs, Roles: cfg.Impersonation, Any: opts.Test}
-	e.Edge = ports.EdgeDeps{Auth: chain, ActAs: actAs, Logger: log, Metrics: metrics, Tracer: ports.Nop{}}
+	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: chain, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics, Tracer: ports.Nop{}}
 	return e, nil
 }
 
@@ -793,6 +802,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 	}
 	if e.Features != nil && e.Features.Store != nil {
 		start("features", e.Features.Run)
+	}
+	if e.process != nil {
+		e.process.Up(roles)
 	}
 	e.Log.Info("engine started", "roles", roles, "tenants", len(e.Programs.Tenants()))
 	var first error

@@ -32,6 +32,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -344,7 +345,7 @@ func sessions(n *config.Node, d registry.Deps) (*session.Sessions, error) {
 	if err := n.Only("public", "key", "key_env", "signed_in", "phone"); err != nil {
 		return nil, err
 	}
-	s := &session.Sessions{Log: d.Logger}
+	s := &session.Sessions{Log: d.Logger, Meter: obs.New(d.Metrics, obs.Options{})}
 	var err error
 	if s.Public, err = n.String("public", ""); err != nil {
 		return nil, err

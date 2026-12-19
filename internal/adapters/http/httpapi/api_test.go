@@ -363,7 +363,7 @@ func TestServiceEndpoints(t *testing.T) {
 	e.ok(e.do("GET", "/readyz", "", ""))
 	e.ok(e.do("POST", "/api/Customer/"+c1+"/SignUp", as("Customer", c1), `{"phoneNumber":"+79990000000"}`))
 	m := e.ok(e.do("GET", "/metrics", "", ""))
-	for _, want := range []string{`reasonr_commands_total{outcome="accepted"} 1`, `reasonr_http_requests_total{route="command",code="200"} 1`} {
+	for _, want := range []string{`reasonr_commands_total{method="Ordering.Customer.SignUp",outcome="ok"} 1`, `reasonr_command_seconds_count{method="Ordering.Customer.SignUp"} 1`, `reasonr_http_requests_total{route="command",code="200"} 1`} {
 		if !strings.Contains(m.raw, want) {
 			t.Errorf("metrics: no %s\n%s", want, m.raw)
 		}

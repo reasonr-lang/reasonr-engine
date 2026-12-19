@@ -76,11 +76,22 @@ type lives struct {
 	byID map[liveKey]*liveQuery
 	n    map[port.Tenant]int
 	feed bool // the feed is followed
+	// subs counts the subscribers by query for reasonr_query_live_subscribers.
+	subs  map[string]int
+	gauge port.Gauge
+}
+
+// count moves the subscribers of a query by delta; under ls.mu.
+func (ls *lives) count(query string, delta int) {
+	ls.subs[query] += delta
+	if ls.gauge != nil {
+		ls.gauge.Set(float64(ls.subs[query]), query)
+	}
 }
 
 func newLives(o Live) *lives {
 	o.defaults()
-	return &lives{opts: o, byID: map[liveKey]*liveQuery{}, n: map[port.Tenant]int{}}
+	return &lives{opts: o, byID: map[liveKey]*liveQuery{}, n: map[port.Tenant]int{}, subs: map[string]int{}}
 }
 
 // follow reads the change feed for the life of the server, resubscribing
@@ -183,6 +194,7 @@ func (ls *lives) join(key liveKey, reads []string, run func(context.Context, por
 	q.mu.Lock()
 	q.subs[ch] = true
 	q.mu.Unlock()
+	ls.count(key.query, 1)
 	return q, ch, false
 }
 
@@ -190,9 +202,13 @@ func (ls *lives) leave(q *liveQuery, ch chan []byte) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	q.mu.Lock()
+	_, was := q.subs[ch]
 	delete(q.subs, ch)
 	empty := len(q.subs) == 0
 	q.mu.Unlock()
+	if was {
+		ls.count(q.key.query, -1)
+	}
 	if empty && ls.byID[q.key] == q {
 		delete(ls.byID, q.key)
 		ls.n[q.key.tenant]--

@@ -15,6 +15,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -99,4 +100,32 @@ func Zone(h string) string {
 		return ""
 	}
 	return h
+}
+
+// Counted counts the authentications of an authenticator in
+// reasonr_signins_total: Bearer tokens as token, API keys as machine;
+// the test scheme is not counted.
+type Counted struct {
+	ports.Authenticator
+	Meter *obs.Meter
+}
+
+// Authenticate authenticates and counts the outcome.
+func (c Counted) Authenticate(ctx context.Context, cred ports.Credentials, a *reasonr.Arena) (port.Tenant, reasonr.Caller, error) {
+	t, caller, err := c.Authenticator.Authenticate(ctx, cred, a)
+	method := ""
+	switch strings.ToLower(cred.Scheme) {
+	case "bearer":
+		method = "token"
+	case "apikey":
+		method = "machine"
+	}
+	if method != "" {
+		outcome := obs.OK
+		if err != nil {
+			outcome = obs.Failed
+		}
+		c.Meter.Add(obs.SignInsTotal, t, 1, method, outcome)
+	}
+	return t, caller, err
 }

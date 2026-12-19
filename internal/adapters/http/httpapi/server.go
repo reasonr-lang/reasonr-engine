@@ -25,6 +25,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -104,7 +105,8 @@ type Server struct {
 	requests port.Counter
 	latency  port.Histogram
 	apiCalls port.Counter // external API calls by method and version
-	views    views        // schemas as API versions see them
+	meter    *obs.Meter
+	views    views // schemas as API versions see them
 	apiOnce  sync.Once
 	apiMux   *http.ServeMux // /api — for MCP tool calls
 
@@ -131,6 +133,9 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 	s := &Server{x: x, auth: deps.Auth, log: deps.Logger, opts: opts, codecs: map[*reasonr.Schema]*codecs.Values{}, deps: deps}
 	if opts.Live.Changes != nil {
 		s.lives = newLives(opts.Live)
+		if deps.Metrics != nil {
+			s.lives.gauge = obs.GaugeOf(deps.Metrics, obs.LiveSubscribers)
+		}
 	}
 	if s.log == nil {
 		s.log = telemetry.Discard()
@@ -139,9 +144,10 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 	if m == nil {
 		m = ports.Nop{}
 	}
-	s.requests = m.Counter("reasonr_http_requests_total", "HTTP requests by route and response code.", "route", "code")
-	s.latency = m.Histogram("reasonr_http_request_seconds", "HTTP response time.", nil, "route")
-	s.apiCalls = m.Counter("reasonr_api_calls_total", "External API calls by method and client version (RFC §31.3.1).", "method", "version")
+	s.requests = obs.CounterOf(m, obs.HTTPRequestsTotal)
+	s.latency = obs.HistogramOf(m, obs.HTTPRequestSeconds)
+	s.apiCalls = obs.CounterOf(m, obs.APICallsTotal)
+	s.meter = obs.New(m, obs.Options{})
 	s.polls = newPolls(s)
 	return s
 }
