@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -17,7 +20,8 @@ import (
 // The observability of an environment (compiler plan 0048):
 //
 //	reasonrd telemetry metrics [--format md|json] — the catalog of the metrics
-//	reasonrd telemetry rules — the Prometheus rule file: the percentiles and the alerts
+//	reasonrd telemetry rules [--model <module> [--config engine.yaml]] — the Prometheus rule file: the percentiles and the alerts
+//	reasonrd telemetry dashboards --model <module> [--config engine.yaml] --out <dir> — Grafana's dashboards
 //	reasonrd telemetry set logs.level=info [traces.sample=100%] [--tenant t] [--context C] [--method C.Type.M] [--for 2h] --model <module> --config engine.yaml
 //	reasonrd telemetry show [--format text|json] --model <module> --config engine.yaml
 //	reasonrd telemetry reset [<key>] [--tenant t] [--context C] [--method C.Type.M] --model <module> --config engine.yaml
@@ -27,7 +31,7 @@ import (
 // change within seconds (obs.Refresh), and the narrowest scope wins.
 
 const telemetryUsage = "reasonrd: telemetry metrics [--format md|json] — the catalog of the metrics; " +
-	"telemetry rules — the Prometheus rule file (the percentiles, the alerts); " +
+	"telemetry rules [--model m --config c] — the Prometheus rule file (the percentiles, the alerts); telemetry dashboards --model m --out dir — Grafana's dashboards; " +
 	"telemetry set key=value… [--tenant t] [--context C] [--method C.Type.M] [--for 2h] — switch logs.level or traces.sample at run time; " +
 	"telemetry show — the switches and the values in effect; telemetry reset [key] [scope] — remove switches; telemetry log — the journal"
 
@@ -41,8 +45,9 @@ func telemetryCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 	case "metrics":
 		return telemetryMetrics(args[1:], stdout, stderr)
 	case "rules":
-		fmt.Fprint(stdout, obs.RulesYAML(nil))
-		return 0
+		return telemetryRules(args[1:], stdout, stderr)
+	case "dashboards":
+		return telemetryDashboards(args[1:], stdout, stderr)
 	case "set", "reset":
 		return telemetrySet(ctx, args[0] == "reset", args[1:], stdout, stderr)
 	case "show":
@@ -315,5 +320,100 @@ func telemetryLog(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", ch.At.Format(time.RFC3339), ch.By, strings.TrimSpace(what), ch.Scope, ch.Old, exp)
 	}
 	_ = tw.Flush()
+	return 0
+}
+
+// telemetryRules prints the rule file: with a model, the alerts of its
+// calls' objectives and of the configuration's defaults.
+func telemetryRules(args []string, stdout, stderr io.Writer) int {
+	c := newCommon("telemetry rules", stderr)
+	if err := c.fs.Parse(args); err != nil {
+		return 2
+	}
+	o := obs.DefaultObjectives
+	if *c.modelDir != "" {
+		if code := c.load(args, stderr, false); code != 0 {
+			return code
+		}
+		o = c.objectives()
+	} else if *c.cfgPath != "" {
+		cfg, err := loadConfig(*c.cfgPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "reasonrd: %v\n", err)
+			return 2
+		}
+		o = cfg.SLO
+	}
+	fmt.Fprint(stdout, obs.RulesYAML(obs.Alerts(o)))
+	return 0
+}
+
+// objectives are the configuration's defaults and the models' @slo.
+func (c *common) objectives() obs.Objectives {
+	o := c.cfg.SLO
+	o.Calls = nil
+	seen := map[string]bool{}
+	for _, mi := range c.models {
+		s := mi.model.Schema()
+		for i := range s.Types {
+			ti := &s.Types[i]
+			for j := range ti.Methods {
+				m := &ti.Methods[j]
+				name := ti.Name + "." + m.Name
+				if len(m.SLO) == 0 || seen[name] || m.Kind != reasonr.MethodCommand && m.Kind != reasonr.MethodQuery {
+					continue
+				}
+				seen[name] = true
+				o.Calls = append(o.Calls, obs.Objective{Method: name, Query: m.Kind == reasonr.MethodQuery, SLO: m.SLO})
+			}
+		}
+	}
+	sort.Slice(o.Calls, func(i, j int) bool { return o.Calls[i].Method < o.Calls[j].Method })
+	return o
+}
+
+// telemetryDashboards writes Grafana's dashboards of the models into a directory.
+func telemetryDashboards(args []string, stdout, stderr io.Writer) int {
+	c := newCommon("telemetry dashboards", stderr)
+	out := c.fs.String("out", "", "the directory of the dashboards' JSON files")
+	if code := c.load(args, stderr, false); code != 0 {
+		return code
+	}
+	if *out == "" {
+		fmt.Fprintln(stderr, "reasonrd: telemetry dashboards --out <dir>")
+		return 2
+	}
+	m := obs.Model{Contexts: map[string][]string{}}
+	seen := map[string]bool{}
+	for _, mi := range c.models {
+		s := mi.model.Schema()
+		for i := range s.Types {
+			ti := &s.Types[i]
+			ctxName, _, _ := strings.Cut(ti.Name, ".")
+			for j := range ti.Methods {
+				me := &ti.Methods[j]
+				name := ti.Name + "." + me.Name
+				if !me.Public || seen[name] || me.Kind != reasonr.MethodCommand && me.Kind != reasonr.MethodQuery {
+					continue
+				}
+				seen[name] = true
+				m.Contexts[ctxName] = append(m.Contexts[ctxName], name)
+			}
+		}
+	}
+	if c.cfg.Metrics != nil {
+		m.Tenants, _ = c.cfg.Metrics.Bool("tenants", false)
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
+		return 1
+	}
+	for _, d := range obs.Dashboards(m) {
+		if err := os.WriteFile(filepath.Join(*out, d.File), d.JSON, 0o644); err != nil {
+			fmt.Fprintf(stderr, "reasonrd: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, filepath.Join(*out, d.File))
+	}
 	return 0
 }

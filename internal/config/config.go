@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tycheg/reasonr-engine/kind/obs"
 )
 
 // Config is the engine configuration. Component settings are nodes: the
@@ -96,7 +98,10 @@ type Config struct {
 	Metrics *Node // telemetry.metrics
 	Traces  *Node // telemetry.traces
 	Limits  Limits
-	Crypto  Crypto
+	// SLO are the environment's default objectives (compiler plan 0048,
+	// §6): a command's and a query's p99, the availability; a call's @slo wins.
+	SLO    obs.Objectives
+	Crypto Crypto
 	// Root is the parsed file: line numbers for diagnostics (nil for Default).
 	Root *Node
 }
@@ -148,6 +153,7 @@ func Default() *Config {
 		Delivery:    []string{"websocket"},
 		Ingress:     []*Node{{Kind: Map, Keys: []string{"type", "listen"}, Values: []*Node{scalar("http"), scalar(":8080")}}},
 		Tenants:     map[string]string{"default": "base"},
+		SLO:         obs.DefaultObjectives,
 	}
 }
 
@@ -204,7 +210,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "slo"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -471,6 +477,28 @@ func Decode(data []byte) (*Config, error) {
 			}
 		}
 		c.Metrics, c.Traces = t.Get("metrics"), t.Get("traces")
+	}
+	if n := root.Get("slo"); n != nil {
+		if err := n.Only("command", "query", "availability"); err != nil {
+			return nil, err
+		}
+		if c.SLO.Command, err = n.Duration("command", c.SLO.Command); err != nil {
+			return nil, err
+		}
+		if c.SLO.Query, err = n.Duration("query", c.SLO.Query); err != nil {
+			return nil, err
+		}
+		av, err := n.String("availability", "")
+		if err != nil {
+			return nil, err
+		}
+		if av != "" {
+			f, err := strconv.ParseFloat(strings.TrimSuffix(av, "%"), 64)
+			if err != nil || f <= 0 || f >= 100 {
+				return nil, errAt(n.Get("availability").Line, "slo.availability %q: a share of the calls in percent, under 100: 99.9", av)
+			}
+			c.SLO.Availability = f
+		}
 	}
 	if l := root.Get("limits"); l != nil {
 		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream"); err != nil {

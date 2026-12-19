@@ -37,6 +37,7 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 		codes, d := resultCodes(interp.Schema(), res), time.Since(start)
 		k.meter.Command(req.Tenant, method, codes, err, d)
 		k.logCall(ctx, "command", req.Tenant, method, codes, err, d)
+		k.slow(ctx, span, interp.Schema(), req.Tenant, req.Call.Entity, req.Call.Command, method, k.cfg.SLO.Command, d)
 		endCall(ctx, span, req.Tenant, codes, err)
 	}()
 	if err := k.local(interp.Schema(), req.Call.Entity); err != nil {
@@ -82,6 +83,25 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 		}
 	}
 	return k.execute(ctx, interp, req.Tenant, call, req.Idempotency, reasonr.None)
+}
+
+// slow marks a call over its objective — its @slo, else the default of its
+// kind (plan 0048, §3, §4): warn logs it, and its trace is kept.
+func (k *Kernel) slow(ctx context.Context, span *obs.Span, s *reasonr.Schema, tenant port.Tenant, t reasonr.TypeRef, m reasonr.MethodRef,
+	method string, def, d time.Duration) {
+	limit := def
+	if ti := s.Type(t); ti != nil && int(m) < len(ti.Methods) {
+		limit = obs.Objective{SLO: ti.Methods[m].SLO}.Limit(def)
+	}
+	if limit <= 0 || d <= limit {
+		return
+	}
+	span.Slow()
+	ctx = obs.WithCall(ctx, tenant, method)
+	if k.log.Enabled(ctx, obs.LevelWarn) {
+		k.log.LogAttrs(ctx, obs.LevelWarn, "slow call", append(obs.LogAttrs(ctx), slog.String("tenant", string(tenant)),
+			slog.String("method", method), slog.Duration("duration", d), slog.Duration("objective", limit))...)
+	}
 }
 
 // endCall ends a call's span with its tenant, origin and outcome.

@@ -101,6 +101,9 @@ type Config struct {
 	Meter *obs.Meter
 	// Tracer makes the spans of the calls (compiler plan 0048, §4); nil — none.
 	Tracer *obs.Tracer
+	// SLO are the default objectives of the calls (engine.yaml slo): a call
+	// over its objective is logged at warn and its trace kept; zero — none.
+	SLO obs.Objectives
 	// Features is the feature flag rollout (engine/features): the caller's
 	// flag set per unit of work; nil — every flag is off.
 	Features kind.FeatureSource
@@ -322,6 +325,7 @@ func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (out *reason
 		d := time.Since(start)
 		k.meter.Query(req.Tenant, method, codes, err, d)
 		k.logCall(ctx, "query", req.Tenant, method, codes, err, d)
+		k.slow(ctx, span, interp.Schema(), req.Tenant, req.Call.Type, req.Call.Query, method, k.cfg.SLO.Query, d)
 		endCall(ctx, span, req.Tenant, codes, err)
 	}()
 	if req.After > 0 {

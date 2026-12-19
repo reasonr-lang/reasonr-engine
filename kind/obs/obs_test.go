@@ -1,10 +1,13 @@
 package obs
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -170,3 +173,61 @@ func (s sample) record(v float64, values []string) {
 func (s sample) Add(v float64, values ...string)     { s.record(v, values) }
 func (s sample) Observe(v float64, values ...string) { s.record(v, values) }
 func (s sample) Set(v float64, values ...string)     { s.record(v, values) }
+
+// TestAlerts: every alert the catalog names exists, and every alert
+// reads the catalog's metrics, its percentiles' rules or the standard
+// exporters'; a call's @slo has its own alert and leaves the default's.
+func TestAlerts(t *testing.T) {
+	o := DefaultObjectives
+	o.Calls = []Objective{{Method: "Booking.Ride.Book", SLO: map[string]time.Duration{"p99": 20 * time.Millisecond}}}
+	alerts := Alerts(o)
+	names := map[string]bool{}
+	for _, n := range AlertNames(alerts) {
+		names[n] = true
+	}
+	for _, d := range Catalog {
+		for _, f := range strings.FieldsFunc(d.ReadBy, func(r rune) bool { return r == ' ' || r == ';' || r == '(' || r == ',' }) {
+			if strings.HasPrefix(f, "Reasonr") && !names[f] {
+				t.Errorf("%s: the catalog names alert %s, which does not exist", d.Name, f)
+			}
+		}
+	}
+	metric := regexp.MustCompile(`\b(reasonr_[a-z_]+|reasonr:[a-z_]+:p[0-9]+|go_[a-z_]+|process_[a-z_]+)\b`)
+	rules := map[string]bool{}
+	for _, r := range RecordingRules() {
+		rules[r.Record] = true
+	}
+	for _, a := range alerts {
+		if a.Runbook == "" || a.Summary == "" || a.Severity == "" {
+			t.Errorf("%s: no runbook, summary or severity", a.Name)
+		}
+		for _, m := range metric.FindAllString(a.Expr, -1) {
+			base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(m, "_bucket"), "_count"), "_sum")
+			if Lookup(base) == nil && !rules[m] {
+				t.Errorf("%s reads %s: neither in the catalog nor a recorded percentile", a.Name, m)
+			}
+		}
+	}
+	y := RulesYAML(alerts)
+	if !strings.Contains(y, `reasonr:command_seconds:p99{method=\"Booking.Ride.Book\"} > 0.02`) ||
+		!strings.Contains(y, `reasonr:command_seconds:p99{method!~\"Booking.Ride.Book\"} > 0.01`) {
+		t.Fatalf("the objectives' alerts:\n%s", y)
+	}
+}
+
+// TestDashboards: valid JSON, a dashboard per bounded context with its methods.
+func TestDashboards(t *testing.T) {
+	ds := Dashboards(Model{Contexts: map[string][]string{"Booking": {"Booking.Ride.Book", "Booking.Ride.Details"}}, Tenants: true})
+	if len(ds) != 2 || ds[1].File != "reasonr-context-booking.json" {
+		t.Fatalf("the dashboards: %d", len(ds))
+	}
+	for _, d := range ds {
+		var v map[string]any
+		if err := json.Unmarshal(d.JSON, &v); err != nil {
+			t.Fatalf("%s: %v", d.File, err)
+		}
+	}
+	if s := string(ds[1].JSON); !strings.Contains(s, `reasonr:command_seconds:p95{method=~\"$method\"}`) || !strings.Contains(s, `Booking\\\\.Ride\\\\.Book`) {
+		t.Fatalf("the context's dashboard:\n%s", s)
+	}
+}
