@@ -36,6 +36,16 @@ func RecordingRules() []RecordingRule {
 			})
 		}
 	}
+	// The memory's floor (after each eviction, the hot set), its peak
+	// (before), and the longest eviction interval that keeps the peak under
+	// 80% of the limit: (target − floor) ÷ the growth between evictions.
+	rules = append(rules,
+		RecordingRule{Record: "reasonr:memory_floor_bytes", Expr: "max by (shard) (reasonr_eviction_after_bytes)"},
+		RecordingRule{Record: "reasonr:memory_peak_bytes", Expr: "max by (shard) (reasonr_eviction_before_bytes)"},
+		RecordingRule{Record: "reasonr:memory_growth_bytes_per_second", Expr: "max by (shard) (clamp_min(deriv(reasonr_memory_accounted_bytes[1h]), 0))"},
+		RecordingRule{Record: "reasonr:eviction_needed_seconds",
+			Expr: "(0.8 * max by (shard) (reasonr_memory_limit_bytes > 0) - reasonr:memory_floor_bytes) / (reasonr:memory_growth_bytes_per_second > 0)"},
+	)
 	return rules
 }
 

@@ -29,6 +29,9 @@ const snapshotVersion = 2 // 2: entity events keep their time
 func (s *Store) Snapshot(w io.Writer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, sp := range s.spaces {
+		sp.recount() // the snapshot walks the state: the accounting exact again
+	}
 	sw := &snapWriter{w: bufio.NewWriterSize(w, 1<<20)}
 	sw.u(snapshotVersion)
 	sw.u(uint64(s.position))

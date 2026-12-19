@@ -336,6 +336,7 @@ func (sp *space) apply(a *reasonr.Arena, p *pending, pos port.Position, at time.
 			sp.unindex(r)
 			r.sealed, r.blind = nil, nil
 			sp.setSubjects(r)
+			sp.unaccount(r)
 		}
 		delete(tab, p.key)
 		return nil
@@ -363,7 +364,9 @@ func (sp *space) store(r *row, src *reasonr.Arena, id reasonr.Value, data []byte
 	r.a, r.id, r.state, r.data, r.version = na, na.Copy(src, id), state.Value(), data, version
 	r.sealed, r.blind = sealed, blind
 	sp.setSubjects(r)
-	return sp.index(r)
+	err = sp.index(r)
+	sp.account(r)
+	return err
 }
 
 // uniqueKey is the key value of the unique index in of the record (state,

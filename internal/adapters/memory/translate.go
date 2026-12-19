@@ -48,6 +48,9 @@ func (s *Store) Translate(t port.Tenant, tr *reasonr.Translator) error {
 		outbox[i] = e
 	}
 	s.outbox = outbox
+	if sp := s.spaces[t]; sp != nil {
+		sp.recount() // the types' numbers and names are the new schema's
+	}
 	return nil
 }
 

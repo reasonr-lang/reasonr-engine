@@ -406,6 +406,7 @@ func telemetryDashboards(args []string, stdout, stderr io.Writer) int {
 	if c.cfg.Metrics != nil {
 		m.Tenants, _ = c.cfg.Metrics.Bool("tenants", false)
 	}
+	m.Memory = c.cfg.Engine != "stateless" // a kind of its own keeps the state in memory
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 1

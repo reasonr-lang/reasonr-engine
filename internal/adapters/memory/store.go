@@ -107,6 +107,9 @@ type space struct {
 	// without walking the tenant (RFC §20).
 	bySubject map[port.SubjectRef]map[*row]bool
 	blindKeys map[reasonr.TypeRef][]reasonr.FieldPath // the personal index keys of a type
+	// usage is the accounting of the rows by type (compiler plan 0048, O7):
+	// kept on every write and removal, recounted at each snapshot.
+	usage map[reasonr.TypeRef]*kind.MemoryUsage
 }
 
 // row is an entity or a projection row: the canonical encoding of the
@@ -126,6 +129,8 @@ type row struct {
 	sealed   []storekit.Sealed
 	blind    []blindKey
 	subjects []port.SubjectRef
+	size     int64 // the accounted bytes of its state and events
+	isize    int64 // of its unique index values
 }
 
 // blindKey is the blind value of the personal index key path of a row and
@@ -430,4 +435,98 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 	}
 	out.Records = a.End(reasonr.KindList, 0, m)
 	return out, nil
+}
+
+// footprint is a row's accounted bytes: its encoded state, its key, its
+// events' encoded arguments; and its unique index values apart (D10).
+func footprint(r *row) (state, index int64) {
+	state = int64(len(r.data) + len(r.key))
+	for i := range r.events {
+		state += int64(len(r.events[i].Args)) + 16
+	}
+	for _, u := range r.uniq {
+		index += int64(len(u.key)) + 8
+	}
+	return state, index
+}
+
+// account brings a row's accounting up to date after a write.
+func (sp *space) account(r *row) {
+	u := sp.usageOf(r.t)
+	state, index := footprint(r)
+	if r.size == 0 && r.isize == 0 {
+		u.Rows++
+	}
+	u.Bytes += state - r.size
+	u.IndexBytes += index - r.isize
+	r.size, r.isize = state, index
+}
+
+// unaccount removes a row from the accounting.
+func (sp *space) unaccount(r *row) {
+	if r.size == 0 && r.isize == 0 {
+		return
+	}
+	u := sp.usageOf(r.t)
+	u.Rows--
+	u.Bytes -= r.size
+	u.IndexBytes -= r.isize
+	r.size, r.isize = 0, 0
+}
+
+func (sp *space) usageOf(t reasonr.TypeRef) *kind.MemoryUsage {
+	if sp.usage == nil {
+		sp.usage = map[reasonr.TypeRef]*kind.MemoryUsage{}
+	}
+	u := sp.usage[t]
+	if u == nil {
+		u = &kind.MemoryUsage{}
+		if ti := sp.schema.Type(t); ti != nil {
+			u.Type = ti.Name
+		}
+		sp.usage[t] = u
+	}
+	return u
+}
+
+// recount counts the rows again exactly (each snapshot, which walks the state anyway).
+func (sp *space) recount() {
+	sp.usage = nil
+	for _, tab := range sp.rows {
+		for _, r := range tab {
+			r.size, r.isize = 0, 0
+			sp.account(r)
+		}
+	}
+}
+
+// Usage is the memory the store's rows take, by tenant and type, with
+// the timers and the outbox's units (kind.MemoryStore).
+func (s *Store) Usage() []kind.MemoryUsage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []kind.MemoryUsage
+	for t, sp := range s.spaces {
+		for _, u := range sp.usage {
+			if u.Rows == 0 && u.Bytes == 0 {
+				continue
+			}
+			v := *u
+			v.Tenant = t
+			out = append(out, v)
+		}
+		if n := len(sp.timers); n > 0 {
+			out = append(out, kind.MemoryUsage{Tenant: t, Type: kind.UsageTimers, Rows: int64(n), Bytes: int64(n) * 256})
+		}
+	}
+	if n := len(s.outbox); n > 0 {
+		out = append(out, kind.MemoryUsage{Type: kind.UsageOutbox, Rows: int64(n), Bytes: int64(n) * 512})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Tenant != out[j].Tenant {
+			return out[i].Tenant < out[j].Tenant
+		}
+		return out[i].Type < out[j].Type
+	})
+	return out
 }

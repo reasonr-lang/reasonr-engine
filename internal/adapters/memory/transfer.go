@@ -137,6 +137,7 @@ func (s *Store) DropTypes(_ context.Context, tenant port.Tenant, types []reasonr
 			sp.unindex(r)
 			r.sealed, r.blind = nil, nil
 			sp.setSubjects(r)
+			sp.unaccount(r)
 			delete(sp.rows[t], key)
 		}
 		delete(sp.rows, t)

@@ -20,6 +20,8 @@ type Model struct {
 	Contexts map[string][]string
 	// Tenants: the environment labels the metrics by tenant (D5).
 	Tenants bool
+	// Memory: the engine kind keeps the state in memory: the Memory dashboard.
+	Memory bool
 }
 
 // Dashboard is one of Grafana's dashboards: its file name and its JSON.
@@ -66,6 +68,26 @@ func Dashboards(m Model) []Dashboard {
 		{title: "Goroutines", unit: "short", exprs: []target{{`go_goroutines`, "{{instance}}"}}},
 	}
 	out := []Dashboard{dashboard("reasonr-environment", "ReasonR · Environment", env, m.Tenants, nil)}
+	if m.Memory {
+		mem := []panel{
+			{title: "State by bounded context and aggregate", unit: "bytes", exprs: []target{{`sum by (context, aggregate) (reasonr_memory_bytes)`, "{{context}}.{{aggregate}}"}}},
+			{title: "Accounted and its limit, by shard", unit: "bytes", exprs: []target{
+				{`max by (shard) (reasonr_memory_accounted_bytes)`, "accounted {{shard}}"}, {`max by (shard) (reasonr_memory_limit_bytes)`, "limit {{shard}}"},
+				{`max by (shard) (predict_linear(reasonr_memory_accounted_bytes[1d], 7 * 86400))`, "in 7 days {{shard}}"}}},
+			{title: "Floor and peak around the evictions", unit: "bytes", exprs: []target{{`reasonr:memory_floor_bytes`, "floor {{shard}}"}, {`reasonr:memory_peak_bytes`, "peak {{shard}}"}}},
+			{title: "The eviction interval: configured and needed", unit: "s", exprs: []target{
+				{`max by (shard) (reasonr_eviction_every_seconds)`, "evict.every {{shard}}"}, {`reasonr:eviction_needed_seconds`, "needed {{shard}}"}}},
+			{title: "Eviction pauses p50–p99", unit: "s", exprs: []target{{`reasonr:eviction_seconds:p50`, "p50"}, {`reasonr:eviction_seconds:p99`, "p99"}}},
+			{title: "Evicted bytes by aggregate", unit: "Bps", exprs: []target{{`sum by (context, aggregate) (rate(reasonr_evicted_bytes_total[1h]))`, "{{context}}.{{aggregate}}"}}},
+			{title: "Misses and rehydrations", unit: "reqps", exprs: []target{
+				{`sum by (context, aggregate) (rate(reasonr_misses_total[5m]))`, "miss {{context}}.{{aggregate}}"},
+				{`sum by (context, aggregate) (rate(reasonr_rehydrations_total[1h]))`, "rehydrated {{context}}.{{aggregate}}"}}},
+			{title: "Bytes per row by aggregate", unit: "bytes", exprs: []target{
+				{`sum by (context, aggregate) (reasonr_memory_bytes) / clamp_min(sum by (context, aggregate) (reasonr_memory_rows), 1)`, "{{context}}.{{aggregate}}"}}},
+			{title: "Snapshots: entries behind", unit: "short", exprs: []target{{`max by (shard) (reasonr_snapshot_entries_behind)`, "{{shard}}"}}},
+		}
+		out = append(out, dashboard("reasonr-memory", "ReasonR · Memory", mem, false, nil))
+	}
 	names := make([]string, 0, len(m.Contexts))
 	for c := range m.Contexts {
 		names = append(names, c)

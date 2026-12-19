@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/port"
@@ -84,11 +85,61 @@ func (s *Store) Evict(_ context.Context, tenant port.Tenant, evict func(t reason
 			sp.unindex(r)
 			r.sealed, r.blind = nil, nil
 			sp.setSubjects(r)
+			sp.unaccount(r)
 			delete(tab, key)
 			out[t] = append(out[t], key)
 		}
 	}
 	return out
+}
+
+// EvictBatch evicts at most limit chosen rows in the order of their types
+// and keys (kind.MemoryStore).
+func (s *Store) EvictBatch(_ context.Context, tenant port.Tenant, limit int, evict func(t reasonr.TypeRef, key string, last port.Position) bool) (map[reasonr.TypeRef][]string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sp := s.spaces[tenant]
+	if sp == nil {
+		return nil, false
+	}
+	types := make([]reasonr.TypeRef, 0, len(sp.rows))
+	for t := range sp.rows {
+		if ti := sp.schema.Type(t); ti != nil && (ti.Kind == reasonr.TypeEntity || ti.Kind == reasonr.TypeActor) {
+			types = append(types, t)
+		}
+	}
+	slices.Sort(types)
+	out := map[reasonr.TypeRef][]string{}
+	n := 0
+	for _, t := range types {
+		tab := sp.rows[t]
+		keys := make([]string, 0, len(tab))
+		for key := range tab {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			r := tab[key]
+			var last port.Position
+			if k := len(r.events); k > 0 {
+				last = r.events[k-1].Position
+			}
+			if !evict(t, key, last) {
+				continue
+			}
+			if n == limit {
+				return out, true
+			}
+			sp.unindex(r)
+			r.sealed, r.blind = nil, nil
+			sp.setSubjects(r)
+			sp.unaccount(r)
+			delete(tab, key)
+			out[t] = append(out[t], key)
+			n++
+		}
+	}
+	return out, false
 }
 
 // StartPositions sets the position after which the store numbers units of
