@@ -294,6 +294,14 @@ func (s *Server) route(name string, h func(http.ResponseWriter, *http.Request, *
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		c := &call{}
+		// An app's or an integration service's traceparent: the call continues
+		// its trace (compiler plan 0048, §4).
+		if tp := r.Header.Get("traceparent"); tp != "" {
+			r = r.WithContext(obs.FromHeader(r.Context(), tp))
+		}
+		if app := r.Header.Get("X-Reasonr-App"); app != "" {
+			r = r.WithContext(obs.WithOrigin(r.Context(), app, r.Header.Get("X-Reasonr-Screen")))
+		}
 		if v := r.Header.Get(TimeOffsetHeader); v != "" {
 			// The scenario clock offset (RFC §27.5): authenticate checks the tenant.
 			d, err := ports.ParseOffset(v)

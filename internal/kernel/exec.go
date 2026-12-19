@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"strconv"
+	"strings"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -29,11 +31,13 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 		return nil, err
 	}
 	start := time.Now()
+	method := methodName(interp.Schema(), req.Call.Entity, req.Call.Command)
+	ctx, span := k.cfg.Tracer.Start(obs.WithCall(ctx, req.Tenant, method), method, obs.SpanServer)
 	defer func() {
-		s := interp.Schema()
-		method, codes, d := methodName(s, req.Call.Entity, req.Call.Command), resultCodes(s, res), time.Since(start)
+		codes, d := resultCodes(interp.Schema(), res), time.Since(start)
 		k.meter.Command(req.Tenant, method, codes, err, d)
 		k.logCall(ctx, "command", req.Tenant, method, codes, err, d)
+		endCall(ctx, span, req.Tenant, codes, err)
 	}()
 	if err := k.local(interp.Schema(), req.Call.Entity); err != nil {
 		return nil, err
@@ -80,6 +84,23 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 	return k.execute(ctx, interp, req.Tenant, call, req.Idempotency, reasonr.None)
 }
 
+// endCall ends a call's span with its tenant, origin and outcome.
+func endCall(ctx context.Context, span *obs.Span, tenant port.Tenant, codes []string, err error) {
+	if span == nil {
+		return
+	}
+	span.SetAttr("reasonr.tenant", string(tenant))
+	if o := obs.OriginOf(ctx); o.App != "" {
+		span.SetAttr("reasonr.app", o.App)
+		span.SetAttr("reasonr.screen", o.Screen)
+	}
+	span.SetAttr("reasonr.outcome", obs.Outcome(codes, err))
+	if len(codes) > 0 {
+		span.SetAttr("reasonr.errors", strings.Join(codes, ","))
+	}
+	span.End(err)
+}
+
 // logCall logs a call (plan 0048, §3): at error when it was rejected or
 // failed, with its codes, otherwise at info; only names, the outcome and
 // the duration, never an argument.
@@ -93,8 +114,8 @@ func (k *Kernel) logCall(ctx context.Context, what string, tenant port.Tenant, m
 	if !k.log.Enabled(ctx, level) {
 		return
 	}
-	attrs := []slog.Attr{slog.String("tenant", string(tenant)), slog.String("method", method), slog.String("outcome", o),
-		slog.Duration("duration", d)}
+	attrs := append(obs.LogAttrs(ctx), slog.String("tenant", string(tenant)), slog.String("method", method), slog.String("outcome", o),
+		slog.Duration("duration", d))
 	if len(codes) > 0 {
 		attrs = append(attrs, slog.Any("errors", codes))
 	}
@@ -134,7 +155,12 @@ func (k *Kernel) logUnit(ctx context.Context, tenant port.Tenant, s *reasonr.Sch
 // prepareTimed runs prepare and counts its duration apart.
 func (k *Kernel) prepareTimed(ctx context.Context, interp reasonr.Interpreter, tenant port.Tenant, call *reasonr.CommandCall) (*kind.CommandResult, error) {
 	start := time.Now()
+	var span *obs.Span
+	if hasPrepare(interp.Schema(), call.Entity, call.Command) {
+		ctx, span = k.cfg.Tracer.Start(ctx, "prepare", obs.SpanInternal)
+	}
 	res, err := k.prepare(ctx, interp, tenant, call)
+	span.End(err)
 	if k.meter != nil {
 		if s := interp.Schema(); hasPrepare(s, call.Entity, call.Command) {
 			k.meter.Observe(obs.PrepareSeconds, tenant, time.Since(start).Seconds(), methodName(s, call.Entity, call.Command))
@@ -214,7 +240,9 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 				return nil, err
 			}
 		}
-		out, err := k.run(ctx, interp, call, e)
+		rctx, rspan := k.cfg.Tracer.Start(ctx, "run", obs.SpanInternal)
+		out, err := k.run(rctx, interp, call, e)
+		rspan.End(err)
 		if err != nil {
 			return nil, err
 		}
@@ -241,9 +269,24 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		res.Notifications = k.address(out, call.Caller, call.Arena)
 		u := k.unit(s, call.Now, out, key, fired, res)
 		u.Offset = port.Offset(ctx)
+		cctx, cspan := k.cfg.Tracer.Start(ctx, "commit", obs.SpanInternal)
+		u.Trace = obs.TraceParentOf(cctx)
+		if u.Trace == "" {
+			u.Trace = obs.RemoteOf(ctx) // not recorded here, passed on
+		}
+		if cspan != nil && out.Work != nil {
+			cspan.SetAttr("reasonr.entities", strconv.Itoa(len(out.Work.Entities)))
+			cspan.SetAttr("reasonr.requests", strconv.Itoa(len(out.Work.Requests)))
+		}
 		start := time.Now()
-		pos, err := k.cfg.Store.Commit(ctx, tenant, u)
+		pos, err := k.cfg.Store.Commit(cctx, tenant, u)
 		k.meter.Dependency("main", "commit", start, err)
+		if errors.Is(err, port.ErrConflict) {
+			cspan.SetAttr("reasonr.conflict", "true")
+			cspan.End(nil)
+		} else {
+			cspan.End(err)
+		}
 		if err == nil && k.cfg.OnRequests != nil && out.Work != nil && len(out.Work.Requests) > 0 {
 			k.cfg.OnRequests()
 		}

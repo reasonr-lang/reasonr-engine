@@ -187,6 +187,7 @@ type jsonPayload struct {
 	Forget      []jsonSubject `json:"forget,omitempty"`
 	Calls       []jsonCall    `json:"calls,omitempty"`
 	Contexts    []string      `json:"contexts,omitempty"` // the ACL reactions of these bounded contexts are in the unit
+	Trace       string        `json:"trace,omitempty"`    // the traceparent of the call that committed it
 }
 
 func rawValue(c *codecs.Values, a *reasonr.Arena, t reasonr.Type, v reasonr.Value) (json.RawMessage, error) {
@@ -202,7 +203,7 @@ func IDType(t reasonr.TypeRef) reasonr.Type { return reasonr.Type{Kind: reasonr.
 // nil — without encrypting personal values.
 func EncodePayload(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, u *kind.Unit, versions map[int]uint64) ([]byte, error) {
 	a, s := u.Arena, c.Schema()
-	p := jsonPayload{At: u.Now.UTC().Format(time.RFC3339Nano), Contexts: u.Contexts}
+	p := jsonPayload{At: u.Now.UTC().Format(time.RFC3339Nano), Contexts: u.Contexts, Trace: u.Trace}
 	for i := range u.Work.Entities {
 		ch := &u.Work.Entities[i]
 		if len(ch.Events) == 0 {
@@ -322,7 +323,7 @@ func DecodePayload(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, dat
 		return err
 	}
 	cu.At = at
-	cu.Contexts = p.Contexts
+	cu.Contexts, cu.Trace = p.Contexts, p.Trace
 	lookup := func(name string) (*reasonr.TypeInfo, error) {
 		ti := s.Lookup(name)
 		if ti == nil {

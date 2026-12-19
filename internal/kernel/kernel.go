@@ -99,6 +99,8 @@ type Config struct {
 	// Meter counts through the catalog of metrics (engine/obs); nil — one
 	// over Metrics without tenant labels.
 	Meter *obs.Meter
+	// Tracer makes the spans of the calls (compiler plan 0048, §4); nil — none.
+	Tracer *obs.Tracer
 	// Features is the feature flag rollout (engine/features): the caller's
 	// flag set per unit of work; nil — every flag is off.
 	Features kind.FeatureSource
@@ -310,15 +312,17 @@ func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (out *reason
 		return nil, err
 	}
 	start := time.Now()
+	method := methodName(interp.Schema(), req.Call.Type, req.Call.Query)
+	ctx, span := k.cfg.Tracer.Start(obs.WithCall(ctx, req.Tenant, method), method, obs.SpanServer)
 	defer func() {
-		s := interp.Schema()
 		var codes []string
 		if out != nil {
-			codes = errorCodes(s, out.Errors)
+			codes = errorCodes(interp.Schema(), out.Errors)
 		}
-		method, d := methodName(s, req.Call.Type, req.Call.Query), time.Since(start)
+		d := time.Since(start)
 		k.meter.Query(req.Tenant, method, codes, err, d)
 		k.logCall(ctx, "query", req.Tenant, method, codes, err, d)
+		endCall(ctx, span, req.Tenant, codes, err)
 	}()
 	if req.After > 0 {
 		if err := k.await(ctx, req.Tenant, interp.Schema(), req.After); err != nil {

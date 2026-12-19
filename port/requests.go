@@ -14,6 +14,9 @@ type LeasedRequest struct {
 	Deadline  time.Time
 	TimerGone bool
 	Attempts  int // the attempt number: the number of leases, this one included
+	// Trace is the traceparent the transport sends with the request
+	// (compiler plan 0048, §4): the span of this attempt; "" — not traced.
+	Trace string
 
 	// System and Name are the short name of the external system and the
 	// request; Key is the idempotency key as text; Body are the arguments

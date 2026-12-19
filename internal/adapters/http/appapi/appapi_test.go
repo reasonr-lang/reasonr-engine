@@ -17,6 +17,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
+	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testmodels"
@@ -45,10 +46,11 @@ func (c *counting) Query(ctx context.Context, r *kind.QueryRequest) (*reasonr.Qu
 }
 
 type env struct {
-	t   *testing.T
-	srv *httptest.Server
-	ui  *reasonr.UI
-	x   *counting
+	t    *testing.T
+	srv  *httptest.Server
+	ui   *reasonr.UI
+	x    *counting
+	prom *telemetry.Prometheus
 }
 
 func newEnv(t *testing.T) *env { return newEnvWith(t, appapi.Options{}) }
@@ -75,13 +77,14 @@ func newEnvWith(t *testing.T, opts appapi.Options) *env {
 		o.Catalog = cat
 		return appapi.New(x, deps, o).Handler()
 	}
+	prom := telemetry.NewPrometheus()
 	deps := ports.EdgeDeps{Auth: auth.Chain{"Test": auth.Test{Catalog: programs}},
-		ActAs: &auth.Impersonation{Catalog: programs, Roles: []string{"admin"}}}
+		ActAs: &auth.Impersonation{Catalog: programs, Roles: []string{"admin"}}, Metrics: prom}
 	s := httpapi.New(x, deps,
 		httpapi.Options{AllPublic: true, Handlers: map[string]func(kind.Executor, ports.EdgeDeps) http.Handler{"/app/": app, "/ui/": app}})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, ui: mach.UI(), x: x}
+	return &env{t: t, srv: srv, ui: mach.UI(), x: x, prom: prom}
 }
 
 type response struct {
@@ -341,6 +344,25 @@ func TestReceipts(t *testing.T) {
 	batch := `{"receipts":[{"kind":"screen","name":"Ordering.AdminOrders"},{"kind":"error","name":"cannotCancel"}]}`
 	if r := e.do("POST", "/app/Admin/_receipts", adminS, batch); r.status != http.StatusNoContent {
 		t.Fatalf("a batch: %d %s", r.status, r.raw)
+	}
+	// The screens' counts and times (compiler plan 0048, O4); a name the
+	// app does not have is not counted.
+	batch = `{"receipts":[{"kind":"screen","name":"Ordering.AdminOrders","ms":120},{"kind":"failed","name":"Ordering.AdminOrders"},` +
+		`{"kind":"crash","name":"app"},{"kind":"failed","name":"+79990000000"}]}`
+	if r := e.do("POST", "/app/Admin/_receipts", adminS, batch); r.status != http.StatusNoContent {
+		t.Fatalf("a batch: %d %s", r.status, r.raw)
+	}
+	m := string(e.prom.Write())
+	for _, want := range []string{`reasonr_ui_receipts_total{app="Admin",kind="screen",name="Ordering.AdminOrders"} 2`,
+		`reasonr_ui_receipts_total{app="Admin",kind="failed",name="Ordering.AdminOrders"} 1`,
+		`reasonr_ui_receipts_total{app="Admin",kind="crash",name="app"} 1`,
+		`reasonr_ui_first_data_seconds_count{app="Admin",name="Ordering.AdminOrders"} 1`} {
+		if !strings.Contains(m, want) {
+			t.Errorf("no %s", want)
+		}
+	}
+	if strings.Contains(m, "+7999") {
+		t.Errorf("a value the app does not name is a label")
 	}
 	if r := e.do("POST", "/app/Admin/_receipts", adminS, `{"receipts":`); r.status != http.StatusBadRequest {
 		t.Fatalf("a broken batch: %d", r.status)

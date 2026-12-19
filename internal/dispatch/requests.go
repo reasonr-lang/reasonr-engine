@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -98,6 +99,9 @@ type Sender struct {
 	Metrics port.Metrics
 
 	Meter *obs.Meter // nil — one over Metrics
+	// Tracer makes a span of each attempt of a traced request, a child of
+	// the call that sent it; its traceparent goes with the request.
+	Tracer *obs.Tracer
 
 	once sync.Once
 	wake chan struct{}
@@ -265,12 +269,24 @@ func (s *Sender) deliver(ctx context.Context, r *kind.LeasedRequest) {
 		s.done(ctx, r, c, "dropped")
 		return
 	}
+	var span *obs.Span
+	if r.Trace != "" {
+		var sctx context.Context
+		sctx, span = s.Tracer.Start(obs.FromHeader(ctx, r.Trace), "request "+c.system+"."+c.method, obs.SpanClient)
+		if span != nil {
+			span.SetAttr("reasonr.tenant", string(r.Tenant))
+			span.SetAttr("reasonr.attempt", strconv.Itoa(r.Attempts))
+			r.Trace = obs.TraceParentOf(sctx) // the system answers in this span
+		}
+	}
 	if err := ready(sch, ti, mi, t, r); err != nil {
+		span.End(err)
 		s.drop(ctx, r, c, err.Error())
 		return
 	}
 	start := time.Now()
 	err = t.Send(ctx, r)
+	span.End(err)
 	if ctx.Err() == nil {
 		d := time.Since(start)
 		s.Meter.Observe(obs.RequestSeconds, r.Tenant, d.Seconds(), c.system, c.method)

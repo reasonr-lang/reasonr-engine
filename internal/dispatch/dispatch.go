@@ -66,7 +66,10 @@ type Dispatcher struct {
 	Log      *slog.Logger
 	Metrics  port.Metrics
 	Meter    *obs.Meter // nil — one over Metrics
-	Now      func() time.Time
+	// Tracer makes a span of each delivery of a traced unit, a child of
+	// the call that committed it (compiler plan 0048, §4); nil — none.
+	Tracer *obs.Tracer
+	Now    func() time.Time
 	// Pause is the pause before a retry after a fault; nil — RetryPause.
 	Pause func(attempt int) time.Duration
 	// Retain is how long the outbox keeps an entry every consumer has
@@ -341,7 +344,14 @@ func (w *worker) deliver(ctx context.Context, u *kind.CommittedUnit, only int) e
 		return w.d.Coord.Bury(ctx, port.DeadLetter{Consumer: name, Position: u.Position, Item: item, Tenant: u.Tenant,
 			Reason: reason, At: w.d.Now()})
 	}
+	var span *obs.Span
+	if u.Trace != "" {
+		ctx, span = w.d.Tracer.Start(obs.FromHeader(ctx, u.Trace), "deliver "+name, obs.SpanConsumer)
+		span.SetAttr("reasonr.tenant", string(u.Tenant))
+		span.SetAttr("reasonr.consumer", name)
+	}
 	err := w.c.Deliver(ctx, u, only, bury)
+	span.End(err)
 	if errors.Is(err, port.ErrPermanent) {
 		return bury(-1, err.Error())
 	}

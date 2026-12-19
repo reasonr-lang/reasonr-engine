@@ -90,6 +90,9 @@ type Engine struct {
 	process    *obs.Process // nil — no metrics
 	// Switches are the run-time switches of the logs and the traces; nil — none.
 	Switches *obs.Switches
+	// Tracer makes the spans of the calls (telemetry.traces); nil — none.
+	Tracer *obs.Tracer
+	otlp   *obs.OTLP
 	// Requests are the transports of external requests and the send
 	// settings: the effect stream of a kind sends with them (Host.Effects);
 	// nil — the main store does not keep external requests.
@@ -324,6 +327,10 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 		e.Switches = sw
 	}
+	if err := e.buildTracer(cfg, log); err != nil {
+		_ = e.Close()
+		return nil, err
+	}
 	if sh, ok := main.(pii.Shared); ok { // RFC §31.2: one set of keys for every store
 		ring := sh.Keyring()
 		if e.router != nil && deps.KMS != nil {
@@ -474,7 +481,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		Programs: programs, Store: e.Store, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
 		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
-		Logger: log, Metrics: metrics, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
+		Logger: log, Metrics: metrics, Tracer: e.Tracer, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
 		Files: deps.Files, FileLinks: deps.FileLinks, Changes: changes,
 	}
 	if e.Requests != nil {
@@ -571,7 +578,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	}
 	actAs := &auth.Impersonation{Catalog: programs, Roles: cfg.Impersonation, Any: opts.Test}
 	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: chain, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
-		Tracer: ports.Nop{}, Switches: e.Switches}
+		Tracer: e.Tracer, Switches: e.Switches}
 	return e, nil
 }
 
@@ -676,7 +683,7 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 		// Without integrations the sender works too: it drops the requests
 		// of systems without a transport (C0004 warns about it).
 		e.Requests = &dispatch.Sender{Queue: queue, Systems: map[string]ports.Transport{}, Catalog: programs, Clock: clock,
-			Workers: cfg.RequestWorkers, Retry: dispatch.RetryPolicy(cfg.RequestRetry), Log: e.Log, Metrics: deps.Metrics}
+			Workers: cfg.RequestWorkers, Retry: dispatch.RetryPolicy(cfg.RequestRetry), Log: e.Log, Metrics: deps.Metrics, Tracer: e.Tracer}
 		for name, n := range cfg.Integrations {
 			f, err := registry.Integration(config.Type(n))
 			if err != nil {
@@ -822,6 +829,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 	}
 	if e.Switches != nil && e.Switches.Store != nil {
 		start("telemetry", e.Switches.Run)
+	}
+	if e.otlp != nil {
+		start("traces", e.otlp.Run)
 	}
 	if e.process != nil {
 		e.process.Up(roles)
@@ -1053,4 +1063,53 @@ func issuers(cfg *config.Config) []string {
 		}
 	}
 	return out
+}
+
+// TraceSample is the share of calls traced by default, telemetry.traces.sample
+// ("5%", 0.05; 0 — off, D8).
+func TraceSample(cfg *config.Config) (float64, error) {
+	if cfg.Traces == nil {
+		return 0, nil
+	}
+	v, err := cfg.Traces.String("sample", "0")
+	if err != nil {
+		return 0, err
+	}
+	f, err := obs.ParseSample(v)
+	if err != nil {
+		return 0, fmt.Errorf("telemetry.traces: %w", err)
+	}
+	return f, nil
+}
+
+// buildTracer builds the tracer by telemetry.traces: OTLP over HTTP to a
+// collector; without it, none.
+func (e *Engine) buildTracer(cfg *config.Config, log *slog.Logger) error {
+	n := cfg.Traces
+	if n == nil {
+		return nil
+	}
+	if err := n.Only("type", "endpoint", "endpoint_env", "sample", "service"); err != nil {
+		return err
+	}
+	if t := config.Type(n); t != "otlp" {
+		return fmt.Errorf("telemetry.traces: type %q (otlp)", t)
+	}
+	if _, err := TraceSample(cfg); err != nil {
+		return err
+	}
+	endpoint, err := n.String("endpoint", "")
+	if err != nil {
+		return err
+	}
+	if env, _ := n.String("endpoint_env", ""); env != "" {
+		endpoint = os.Getenv(env)
+	}
+	if endpoint == "" {
+		return errors.New("telemetry.traces: endpoint (http://collector:4318) or endpoint_env is required")
+	}
+	service, _ := n.String("service", "reasonrd")
+	e.otlp = &obs.OTLP{Endpoint: endpoint, Service: service, Log: log}
+	e.Tracer = &obs.Tracer{Switches: e.Switches, Export: e.otlp.Export, Service: service}
+	return nil
 }

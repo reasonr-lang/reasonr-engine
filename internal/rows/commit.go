@@ -243,7 +243,7 @@ func (m *model) requestRecords(ctx context.Context, pc *storekit.PayloadCrypto, 
 		if err != nil {
 			return nil, fmt.Errorf("rows: request arguments of %s.%s: %w", ti.Name, mi.Name, err)
 		}
-		r := port.RequestRecord{Key: rq.Key.UUID(), System: ti.Name, Request: mi.Name, Args: data, Sealed: sealed}
+		r := port.RequestRecord{Key: rq.Key.UUID(), System: ti.Name, Request: mi.Name, Args: data, Sealed: sealed, Trace: u.Trace}
 		if t := mi.Timeout(a, rq.Args); t.Kind != reasonr.KindNone {
 			id := t.UUID()
 			r.Timer = &id

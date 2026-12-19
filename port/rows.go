@@ -194,6 +194,8 @@ type RequestRecord struct {
 	System, Request string
 	Args, Sealed    []byte
 	Timer           *[16]byte // the deadline timer; nil — none
+	// Trace is the traceparent of the call that sent the request; "" — none.
+	Trace string
 }
 
 // UnitRecord is a unit of work prepared for a store.

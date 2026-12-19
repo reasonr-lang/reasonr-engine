@@ -37,7 +37,7 @@ func (e *outboxEntry) sealed() bool {
 // The position is set at commit.
 func (s *Store) outboxEntry(ctx context.Context, seal *pii.Sealer, sp *space, tenant port.Tenant, u *kind.Unit, rows []*pending) (*outboxEntry, error) {
 	a, src := reasonr.NewArena(), u.Arena
-	e := &outboxEntry{unit: kind.CommittedUnit{Tenant: tenant, At: u.Now, Arena: a, Contexts: u.Contexts}}
+	e := &outboxEntry{unit: kind.CommittedUnit{Tenant: tenant, At: u.Now, Arena: a, Contexts: u.Contexts, Trace: u.Trace}}
 	for _, p := range rows {
 		if len(p.events) == 0 {
 			continue

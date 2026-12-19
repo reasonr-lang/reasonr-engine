@@ -87,6 +87,9 @@ func RequestAttributes(r *kind.LeasedRequest) []Attribute {
 	if !r.Deadline.IsZero() {
 		attrs = append(attrs, Attribute{Name: "deadline", Value: r.Deadline.UTC().Format(time.RFC3339Nano)})
 	}
+	if r.Trace != "" { // the CloudEvents distributed tracing extension (compiler plan 0048, §4)
+		attrs = append(attrs, Attribute{Name: "traceparent", Value: r.Trace})
+	}
 	return attrs
 }
 

@@ -9,6 +9,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/config"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -272,9 +273,11 @@ type KernelConfig struct {
 	// OnRequests is called after a unit with external requests.
 	OnRequests func()
 	// Notify gets the notifications of each committed unit (the bus).
-	Notify   func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
-	Logger   *slog.Logger
-	Metrics  port.Metrics
+	Notify  func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
+	Logger  *slog.Logger
+	Metrics port.Metrics
+	// Tracer makes the calls' spans (compiler plan 0048, §4); nil — none.
+	Tracer   *obs.Tracer
 	Features FeatureSource
 	// External answers external queries (compiler plan 0026); nil — they
 	// fail with unavailable(system).

@@ -247,7 +247,12 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 			return 2
 		}
 	}
-	c.switches = obs.NewSwitches(nil, level, 0)
+	sample, err := host.TraceSample(c.cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
+		return 2
+	}
+	c.switches = obs.NewSwitches(nil, level, sample)
 	if c.log, err = obs.NewLogger(stderr, c.cfg.Logs.Format, c.switches); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2

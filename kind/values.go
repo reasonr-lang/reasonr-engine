@@ -76,6 +76,10 @@ type Unit struct {
 	// clock + Offset. A timer of the unit keeps its moment by the real clock
 	// (TimerOp.At − Offset) and its offset. 0 outside tests and demos.
 	Offset time.Duration
+	// Trace is the traceparent of the span that committed the unit
+	// (compiler plan 0048, §4): its consumers' deliveries and its external
+	// requests continue the trace; "" — not traced.
+	Trace string
 }
 
 // CommittedUnit is a committed unit of work in the effect stream: what
@@ -101,6 +105,8 @@ type CommittedUnit struct {
 	// Contexts is Unit.Contexts: the ACL reactions of these bounded contexts
 	// already ran in the unit; nil — of all.
 	Contexts []string
+	// Trace is Unit.Trace: the traceparent of the call that committed it.
+	Trace string
 }
 
 // EntityEvents are the events of one entity in a unit of work.

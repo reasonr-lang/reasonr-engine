@@ -41,6 +41,9 @@ func (k *Kernel) Fire(ctx context.Context, t *kind.LeasedTimer) (*kind.CommandRe
 		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: now, Contexts: k.contexts(),
 	}
 	k.features(t.Tenant, interp.Schema(), &call.Caller, call.Arena)
+	timerName := k.commandName(interp.Schema(), t)
+	ctx, span := k.cfg.Tracer.Start(obs.WithCall(ctx, t.Tenant, timerName), "timer "+timerName, obs.SpanInternal)
+	defer func() { span.End(nil) }()
 	if !t.Prepared {
 		if res, err := k.prepareTimed(ctx, interp, t.Tenant, &call); res != nil || err != nil {
 			return res, err

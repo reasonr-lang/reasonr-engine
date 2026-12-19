@@ -326,6 +326,7 @@ func (s *Store) LeaseRequests(ctx context.Context, now time.Time, limit int, ttl
 			return nil, err
 		}
 		lr.Position, lr.At, lr.Attempts, lr.Deadline, lr.TimerGone = r.Position, r.At, r.Attempts, r.Deadline, r.TimerGone
+		lr.Trace = r.Request.Trace
 		out = append(out, lr)
 	}
 	return out, nil

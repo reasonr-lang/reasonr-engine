@@ -199,7 +199,8 @@ func RunRequests(t *testing.T, open Open) {
 	u := unit(Orders)
 	u.Timers = []port.TimerRecord{timer(9, time.Hour, 0)}
 	u.Requests = []port.RequestRecord{
-		{Key: uuid(0xe0, 1), System: "Shop.Bank", Request: "charge", Args: state("amount", 5), Sealed: []byte(`{"card":"sealed"}`)},
+		{Key: uuid(0xe0, 1), System: "Shop.Bank", Request: "charge", Args: state("amount", 5), Sealed: []byte(`{"card":"sealed"}`),
+			Trace: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"},
 		{Key: uuid(0xe0, 2), System: "Shop.Mail", Request: "send", Args: state("letter", 1), Timer: &deadline},
 	}
 	pos := commit(t, rs, T1, u)
@@ -225,10 +226,10 @@ func RunRequests(t *testing.T, open Open) {
 	r1, r2 := got[0], got[1]
 	if r1.Tenant != T1 || r1.Position != pos || !r1.At.Equal(Start) || r1.Attempts != 1 || r1.Request.System != "Shop.Bank" ||
 		r1.Request.Request != "charge" || !sameJSON(r1.Request.Args, state("amount", 5)) || !sameJSON(r1.Request.Sealed, []byte(`{"card":"sealed"}`)) ||
-		!r1.Deadline.IsZero() || r1.TimerGone {
+		!r1.Deadline.IsZero() || r1.TimerGone || r1.Request.Trace != "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" {
 		t.Fatalf("a request: %+v", r1)
 	}
-	if !r2.Deadline.Equal(Start.Add(time.Hour)) || r2.TimerGone {
+	if !r2.Deadline.Equal(Start.Add(time.Hour)) || r2.TimerGone || r2.Request.Trace != "" {
 		t.Fatalf("a request with a deadline: %+v", r2)
 	}
 	if got := leaseAt(30 * time.Second); len(got) != 0 {

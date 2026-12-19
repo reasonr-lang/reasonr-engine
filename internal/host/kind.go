@@ -82,7 +82,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 	kc := h.kc
 	return kind.KernelConfig{Programs: kc.Programs, Store: kc.Store, Async: kc.Async, Timers: kc.Timers, Hub: kc.Hub, Clock: kc.Clock,
 		UUID: kc.UUID, Retries: kc.Retries, ConsistencyWait: kc.ConsistencyWait, IdempotencyTTL: kc.IdempotencyTTL, Contexts: kc.Contexts, ContextsOf: kc.ContextsOf,
-		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Metrics: kc.Metrics, Features: kc.Features, External: kc.External, Files: kc.Files,
+		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Metrics: kc.Metrics, Tracer: kc.Tracer, Features: kc.Features, External: kc.External, Files: kc.Files,
 		Events: kc.Events, Analytics: kc.Analytics, AnalyticsPage: kc.AnalyticsPage, AnalyticsStream: kc.AnalyticsStream}
 }
 
@@ -92,7 +92,7 @@ func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) { return Ne
 func NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
 	return kernel.New(kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
 		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts, ContextsOf: c.ContextsOf,
-		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Features: c.Features, Changes: c.Changes,
+		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Tracer: c.Tracer, Features: c.Features, Changes: c.Changes,
 		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream})
 }
 
@@ -213,7 +213,7 @@ func (h *hostOf) Effects(c kind.EffectsConfig) (*kind.Effects, error) {
 		log = e.Log
 	}
 	out.Run = func(coord port.Coordinator) func(ctx context.Context) error {
-		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics}
+		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics, Tracer: h.e.Tracer}
 		return func(ctx context.Context) error {
 			switch {
 			case len(consumers) == 0 && sender == nil:
@@ -235,7 +235,7 @@ func (h *hostOf) Effects(c kind.EffectsConfig) (*kind.Effects, error) {
 		}
 	}
 	out.Retry = func(coord port.Coordinator) func(ctx context.Context, consumer string) (int, error) {
-		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics}
+		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics, Tracer: h.e.Tracer}
 		return d.Retry
 	}
 	return out, nil

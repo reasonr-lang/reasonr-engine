@@ -26,7 +26,8 @@ type EdgeDeps struct {
 	ActAs   Impersonator
 	Logger  *slog.Logger
 	Metrics port.Metrics
-	Tracer  Tracer
+	// Tracer makes the calls' spans (compiler plan 0048, §4); nil — none.
+	Tracer *obs.Tracer
 	// Switches are the logs' and traces' run-time switches the operator
 	// API changes (compiler plan 0048, §5); nil — none.
 	Switches *obs.Switches
