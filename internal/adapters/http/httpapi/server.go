@@ -255,6 +255,7 @@ func (s *Server) codecIn(sc *reasonr.Schema, tenant port.Tenant) *codecs.Values 
 // call is the request state for the log and metrics: the handler fills it.
 type call struct {
 	tenant   port.Tenant
+	method   string // the model's method by full name; "" — not a call of one
 	caller   string
 	acting   string // the caller acting as caller (X-Reasonr-Act-As); "" — none
 	position port.Position
@@ -317,8 +318,12 @@ func (s *Server) route(name string, h func(http.ResponseWriter, *http.Request, *
 		d := time.Since(start)
 		s.requests.Add(1, name, statusText(c.status))
 		s.latency.Observe(d.Seconds(), name)
-		if s.opts.LogRequests || c.incident != "" {
-			attrs := []any{"method", r.Method, "path", r.URL.Path, "status", c.status, "duration", d}
+		ctx := obs.WithCall(r.Context(), c.tenant, c.method)
+		if s.opts.LogRequests || c.incident != "" || s.log.Enabled(ctx, slog.LevelInfo) {
+			attrs := []any{"http", r.Method, "path", r.URL.Path, "status", c.status, "duration", d}
+			if c.method != "" {
+				attrs = append(attrs, "method", c.method)
+			}
 			if c.tenant != "" {
 				attrs = append(attrs, "tenant", string(c.tenant))
 			}
@@ -331,7 +336,7 @@ func (s *Server) route(name string, h func(http.ResponseWriter, *http.Request, *
 			if c.incident != "" {
 				attrs = append(attrs, "incident", c.incident)
 			}
-			s.log.Info("request", attrs...)
+			s.log.InfoContext(ctx, "request", attrs...)
 		}
 	}
 }
@@ -353,7 +358,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, c *call, err error
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	c.incident = hex.EncodeToString(b[:])
-	s.log.Error("execution fault", "incident", c.incident, "method", r.Method, "path", r.URL.Path,
+	obs.Critical(r.Context(), s.log, "execution fault", "incident", c.incident, "method", r.Method, "path", r.URL.Path,
 		"tenant", string(c.tenant), "error", err)
 	writeJSON(w, http.StatusInternalServerError, []byte(`{"status":"failed","error":"internalError","incident":"`+c.incident+`"}`))
 }

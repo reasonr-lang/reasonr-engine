@@ -45,7 +45,9 @@ const (
 var support = reasonr.Caller{Kind: reasonr.CallerUser, Roles: []string{"support"}}
 
 func newPersonal(t *testing.T, sf Factory) *fixture {
-	return newFixture(t, sf, options{machine: personal.get(t)})
+	f := newFixture(t, sf, options{machine: personal.get(t)})
+	t.Cleanup(func() { f.noneLogged(phoneA, phoneB, nameA, nameB) })
+	return f
 }
 
 func (f *fixture) register(p reasonr.Value, phone, name string) []string {

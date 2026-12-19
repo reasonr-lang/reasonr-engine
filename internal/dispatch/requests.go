@@ -272,7 +272,18 @@ func (s *Sender) deliver(ctx context.Context, r *kind.LeasedRequest) {
 	start := time.Now()
 	err = t.Send(ctx, r)
 	if ctx.Err() == nil {
-		s.Meter.Observe(obs.RequestSeconds, r.Tenant, time.Since(start).Seconds(), c.system, c.method)
+		d := time.Since(start)
+		s.Meter.Observe(obs.RequestSeconds, r.Tenant, d.Seconds(), c.system, c.method)
+		lctx := obs.WithCall(ctx, r.Tenant, c.system+"."+c.method)
+		if s.Log.Enabled(lctx, slog.LevelInfo) {
+			outcome := obs.OK
+			if err != nil {
+				outcome = obs.Failed
+			}
+			s.Log.LogAttrs(lctx, slog.LevelInfo, "external request", slog.String("tenant", string(r.Tenant)),
+				slog.String("system", c.system), slog.String("method", c.method), slog.String("outcome", outcome),
+				slog.Int("attempt", r.Attempts), slog.Duration("duration", d))
+		}
 	}
 	switch {
 	case ctx.Err() != nil:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"time"
 
@@ -27,13 +28,13 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 	if err != nil {
 		return nil, err
 	}
-	if k.meter != nil {
-		start := time.Now()
-		defer func() {
-			s := interp.Schema()
-			k.meter.Command(req.Tenant, methodName(s, req.Call.Entity, req.Call.Command), resultCodes(s, res), err, time.Since(start))
-		}()
-	}
+	start := time.Now()
+	defer func() {
+		s := interp.Schema()
+		method, codes, d := methodName(s, req.Call.Entity, req.Call.Command), resultCodes(s, res), time.Since(start)
+		k.meter.Command(req.Tenant, method, codes, err, d)
+		k.logCall(ctx, "command", req.Tenant, method, codes, err, d)
+	}()
 	if err := k.local(interp.Schema(), req.Call.Entity); err != nil {
 		return nil, err
 	}
@@ -77,6 +78,57 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 		}
 	}
 	return k.execute(ctx, interp, req.Tenant, call, req.Idempotency, reasonr.None)
+}
+
+// logCall logs a call (plan 0048, §3): at error when it was rejected or
+// failed, with its codes, otherwise at info; only names, the outcome and
+// the duration, never an argument.
+func (k *Kernel) logCall(ctx context.Context, what string, tenant port.Tenant, method string, codes []string, err error, d time.Duration) {
+	ctx = obs.WithCall(ctx, tenant, method)
+	o := obs.Outcome(codes, err)
+	level := obs.LevelInfo
+	if o != obs.OK {
+		level = obs.LevelError
+	}
+	if !k.log.Enabled(ctx, level) {
+		return
+	}
+	attrs := []slog.Attr{slog.String("tenant", string(tenant)), slog.String("method", method), slog.String("outcome", o),
+		slog.Duration("duration", d)}
+	if len(codes) > 0 {
+		attrs = append(attrs, slog.Any("errors", codes))
+	}
+	if err != nil {
+		attrs = append(attrs, slog.String("code", obs.ErrorCode(err)), slog.String("error", err.Error()))
+	}
+	k.log.LogAttrs(ctx, level, what, attrs...)
+}
+
+// logUnit logs at debug what a unit of work does, by name: the entities'
+// events, the timers, the notifications and the requests.
+func (k *Kernel) logUnit(ctx context.Context, tenant port.Tenant, s *reasonr.Schema, call reasonr.CommandCall, w *reasonr.UnitOfWork) {
+	method := methodName(s, call.Entity, call.Command)
+	ctx = obs.WithCall(ctx, tenant, method)
+	if w == nil || !k.log.Enabled(ctx, obs.LevelDebug) {
+		return
+	}
+	var events []string
+	for i := range w.Entities {
+		ec := &w.Entities[i]
+		for j := range ec.Events {
+			events = append(events, methodName(s, ec.Type, ec.Events[j].Name))
+		}
+	}
+	var notes, reqs []string
+	for _, n := range w.Notifications {
+		notes = append(notes, methodName(s, n.Owner, n.Name))
+	}
+	for _, r := range w.Requests {
+		reqs = append(reqs, methodName(s, r.System, r.Request))
+	}
+	k.log.LogAttrs(ctx, obs.LevelDebug, "unit of work", slog.String("tenant", string(tenant)), slog.String("method", method),
+		slog.Int("entities", len(w.Entities)), slog.Any("events", events), slog.Int("timers", len(w.Timers)),
+		slog.Any("notifications", notes), slog.Any("requests", reqs))
 }
 
 // prepareTimed runs prepare and counts its duration apart.
@@ -181,6 +233,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		if k.cfg.BeforeCommit != nil {
 			k.cfg.BeforeCommit(out.Work)
 		}
+		k.logUnit(ctx, tenant, s, call, out.Work)
 		res := &kind.CommandResult{Arena: out.Arena, Outcome: out, ID: reasonr.None}
 		if ti := s.Type(call.Entity); ti != nil && int(call.Command) < len(ti.Methods) && ti.Methods[call.Command].Create {
 			res.ID = call.ID // the issued identifier goes to the response and to the response by retry key
@@ -200,7 +253,10 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			out.SetErrors([]reasonr.BusinessError{uniqueError(s, out.Arena, uv)})
 			return k.reject(ctx, tenant, call, key, fired, out)
 		case errors.Is(err, port.ErrConflict):
-			k.meter.Add(obs.ConflictsTotal, tenant, 1, methodName(s, call.Entity, call.Command))
+			method := methodName(s, call.Entity, call.Command)
+			k.meter.Add(obs.ConflictsTotal, tenant, 1, method)
+			k.log.Log(obs.WithCall(ctx, tenant, method), obs.LevelWarn, "command repeated on a version conflict",
+				"tenant", string(tenant), "method", method, "attempt", attempt+1)
 			out.Release()
 			continue
 		case errors.Is(err, port.ErrDuplicateKey):

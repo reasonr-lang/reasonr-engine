@@ -309,17 +309,17 @@ func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (out *reason
 	if err != nil {
 		return nil, err
 	}
-	if k.meter != nil {
-		start := time.Now()
-		defer func() {
-			s := interp.Schema()
-			var codes []string
-			if out != nil {
-				codes = errorCodes(s, out.Errors)
-			}
-			k.meter.Query(req.Tenant, methodName(s, req.Call.Type, req.Call.Query), codes, err, time.Since(start))
-		}()
-	}
+	start := time.Now()
+	defer func() {
+		s := interp.Schema()
+		var codes []string
+		if out != nil {
+			codes = errorCodes(s, out.Errors)
+		}
+		method, d := methodName(s, req.Call.Type, req.Call.Query), time.Since(start)
+		k.meter.Query(req.Tenant, method, codes, err, d)
+		k.logCall(ctx, "query", req.Tenant, method, codes, err, d)
+	}()
 	if req.After > 0 {
 		if err := k.await(ctx, req.Tenant, interp.Schema(), req.After); err != nil {
 			return nil, err

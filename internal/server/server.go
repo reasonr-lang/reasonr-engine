@@ -24,6 +24,8 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,6 +51,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/registry"
 	"github.com/tycheg/reasonr-engine/internal/servertest"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -233,7 +236,11 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 		}
 	}
 	var err error
-	if c.log, err = telemetry.Logger(stderr, c.cfg.Logs.Format, c.cfg.Logs.Level); err != nil {
+	level := c.cfg.Logs.Level
+	if level == "" && test {
+		level = "info" // a model's author reads the engine's work in dev
+	}
+	if c.log, err = telemetry.Logger(stderr, c.cfg.Logs.Format, level); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
 	}
@@ -481,8 +488,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(*hos
 	if *roles != "" {
 		run = strings.Split(*roles, ",")
 	}
+	c.log.Info("engine starting", "roles", run, "config", c.configHash())
 	if err := c.engine.Run(ctx, run); err != nil && !errors.Is(err, context.Canceled) {
-		c.log.Error("the engine stopped with an error", "error", err)
+		obs.Fatal(ctx, c.log, "the engine stopped with an error", "error", err)
 		return 1
 	}
 	c.log.Info("engine stopped")
@@ -721,6 +729,20 @@ func loadModels(dir string, tenants map[string]string, test bool, real []string,
 
 // loadConfig reads engine.yaml and checks that its engine kind is linked
 // into this binary.
+// configHash is the first bytes of the configuration file's SHA-256, so
+// the logs tell which configuration a process runs; "" — none.
+func (c *common) configHash() string {
+	if *c.cfgPath == "" {
+		return ""
+	}
+	b, err := os.ReadFile(*c.cfgPath)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
+}
+
 func loadConfig(path string) (*config.Config, error) {
 	cfg, err := config.Load(path)
 	if err != nil {
