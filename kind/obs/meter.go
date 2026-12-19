@@ -130,7 +130,7 @@ func Outcome(errs []string, err error) string {
 	switch {
 	case errors.Is(err, port.ErrConflict):
 		return Conflict
-	case errors.Is(err, port.ErrUnavailable), errors.Is(err, port.ErrNotReady):
+	case port.Unavailable(err), errors.Is(err, port.ErrNotReady):
 		return Unavailable
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return Unavailable
@@ -154,7 +154,7 @@ func ErrorCode(err error) string {
 	switch {
 	case errors.Is(err, port.ErrConflict):
 		return "conflict"
-	case errors.Is(err, port.ErrUnavailable), errors.Is(err, port.ErrNotReady):
+	case port.Unavailable(err), errors.Is(err, port.ErrNotReady):
 		return "unavailable"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
