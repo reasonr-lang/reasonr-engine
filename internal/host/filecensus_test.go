@@ -128,7 +128,9 @@ func TestSealedFiles(t *testing.T) {
 	}
 	plain, _ := e.Files.Put(ctx, port.DefaultTenant, "lic.jpg", "image/jpeg", " role=admin", strings.NewReader("OPEN PHOTO"), 100)
 	value := func(f reasonr.File) func(a *reasonr.Arena) reasonr.Value {
-		return func(a *reasonr.Arena) reasonr.Value { return a.String(reasonr.FileValue(f.ID, f.Media, f.Size, f.Name)) }
+		return func(a *reasonr.Arena) reasonr.Value {
+			return a.String(reasonr.FileValue(f.ID, f.Media, f.Size, f.Name))
+		}
 	}
 	licence, _ := e.Files.Put(ctx, port.DefaultTenant, "licence.jpg", "image/jpeg", " role=admin", strings.NewReader("SECRET LICENCE"), 100)
 	run("SetIDPhoto", value(photo))

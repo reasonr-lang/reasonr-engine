@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -223,6 +225,9 @@ func (s *Server) Handler() http.Handler {
 			mux.ServeHTTP(w, r)
 		})
 	}
+	if s.deps.Forward != nil {
+		h = forwardWrites(s.deps.Forward, h)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			// A client keeping its connection would come back here: it
@@ -230,6 +235,25 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Connection", "close")
 		}
 		h.ServeHTTP(w, r)
+	})
+}
+
+// forwardWrites is a gateway's handler (compiler plan 0049, T4): the
+// requests that read — the queries, the live queries, the WebSockets, the
+// screens' data, the files' downloads — are served here, the others (the
+// commands, the uploads, the sign-ins) go to the api role at api.
+func forwardWrites(api *url.URL, local http.Handler) http.Handler {
+	proxy := httputil.NewSingleHostReverseProxy(api)
+	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		http.Error(w, "the gateway's api role is unavailable: "+err.Error(), http.StatusServiceUnavailable)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			local.ServeHTTP(w, r)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
 	})
 }
 

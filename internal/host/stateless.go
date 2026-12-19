@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -43,9 +44,11 @@ import (
 	"github.com/tycheg/reasonr-engine/port"
 )
 
-// Roles are the host's process roles: api (the ingress) and dispatch (the
-// bus from the event store); the engine kind adds its own (Engine.Roles).
-var Roles = []string{"api", "dispatch"}
+// Roles are the host's process roles: api (the ingress), gateway (the
+// ingress of reads, live queries and WebSockets, its writes forwarded to
+// the api role, compiler plan 0049) and dispatch (the bus from the event
+// store); the engine kind adds its own (Engine.Roles).
+var Roles = []string{"api", "gateway", "dispatch"}
 
 // Engine is a built engine.
 type Engine struct {
@@ -57,12 +60,15 @@ type Engine struct {
 	// name: a tenant's analytics move to one of them.
 	AnalyticsStores map[string]kind.Analytics
 	kind            kind.Engine // the engine kind opened on this host
+	// GatewayAPI is the api role's address a gateway forwards its writes to
+	// (gateway.api); nil — none set.
+	GatewayAPI *url.URL
 	// projections are the stores of the projections kept apart from the
 	// main store, by name: the census of files reads them.
 	projections map[string]kind.ProjectionStore
-	kindName        string
-	host            *hostOf
-	Programs        *kernel.Programs
+	kindName    string
+	host        *hostOf
+	Programs    *kernel.Programs
 	// Store is the main store as the kernel sees it: state:'s, or with
 	// tenants placed apart the store of each tenant (MainStores).
 	Store kind.UnitStore
@@ -380,6 +386,9 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		deps.Files = files.Test{FileStore: deps.Files} // the tests' files pass without content
 	}
 	e.Files = deps.Files
+	if cfg.Gateway != "" {
+		e.GatewayAPI, _ = url.Parse(cfg.Gateway) // checked by the configuration
+	}
 	async, byStore, err := placeProjections(cfg, programs, stores)
 	if err != nil {
 		return nil, err
@@ -811,6 +820,19 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		}
 		if e.Files != nil {
 			start("files", e.sweepFiles)
+		}
+	} else if slices.Contains(roles, "gateway") {
+		if e.GatewayAPI == nil {
+			return errors.New("the gateway role: set gateway.api — the address of the api role its writes go to")
+		}
+		x := e.Executor
+		if x == nil {
+			return fmt.Errorf("the gateway role: the engine kind %q gives no executor", e.kindName)
+		}
+		edge := e.Edge
+		edge.Forward = e.GatewayAPI
+		for _, l := range e.Listeners {
+			start("gateway", func(ctx context.Context) error { return l.Serve(ctx, unavailableRetry{x}, edge) })
 		}
 	} else if e.HealthAddr != "" {
 		start("health", e.serveHealth)

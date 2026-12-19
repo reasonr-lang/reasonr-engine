@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"errors"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -100,11 +101,14 @@ type Config struct {
 	Limits  Limits
 	// SLO are the environment's default objectives (compiler plan 0048,
 	// §6): a command's and a query's p99, the availability; a call's @slo wins.
-	SLO    obs.Objectives
+	SLO obs.Objectives
 	// FanoutRate is the rows a second each tenant's fan-outs run at
 	// (fanout.rate, compiler plan 0049); 0 — as fast as the timers fire.
 	FanoutRate float64
-	Crypto     Crypto
+	// Gateway is the address of the api role a gateway process forwards
+	// its writes to (gateway.api, compiler plan 0049); "" — none.
+	Gateway string
+	Crypto  Crypto
 	// Root is the parsed file: line numbers for diagnostics (nil for Default).
 	Root *Node
 }
@@ -213,7 +217,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "slo", "fanout"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "slo", "fanout", "gateway"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -480,6 +484,17 @@ func Decode(data []byte) (*Config, error) {
 			}
 		}
 		c.Metrics, c.Traces = t.Get("metrics"), t.Get("traces")
+	}
+	if n := root.Get("gateway"); n != nil {
+		if err := n.Only("api"); err != nil {
+			return nil, err
+		}
+		if c.Gateway, err = n.String("api", ""); err != nil {
+			return nil, err
+		}
+		if u, err := url.Parse(c.Gateway); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+			return nil, errAt(n.Line, "gateway.api %q: the api role's address, http://engine-api:8080", c.Gateway)
+		}
 	}
 	if n := root.Get("fanout"); n != nil {
 		if err := n.Only("rate"); err != nil {
