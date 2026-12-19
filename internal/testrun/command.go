@@ -63,7 +63,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	format := fl.String("format", "text", "output format: text or json")
 	verbose := fl.Bool("v", false, "print every test and its steps: errors, notifications, external requests")
 	determinism := fl.Bool("check-determinism", false, "run each command twice and compare the units of work (the memory driver)")
-	coverage := fl.String("coverage", "", "comma-separated coverage reports: ui — the app places no step went through (--driver web or mobile), transitions — the state machine transitions no test went through (--driver memory), model — the public commands and queries no test calls, the events no test raises, the errors no test expects (--driver memory)")
+	coverage := fl.String("coverage", "", "comma-separated coverage reports: ui — the app places no step went through (--driver web or mobile), transitions — the state machine transitions no test went through (--driver memory), model — the public commands and queries no test calls, the events no test raises, the errors no test expects (--driver memory), branches — the arms of the model's ifs, matches, loops, && and || no test took (--driver memory)")
 	driverList := fl.String("driver", "memory", "comma-separated drivers: memory, api, mcp, web, manual, mobile; a test runs on them in order")
 	serverURL := fl.String("url", "", "the test mode server address for api and web; without it the server starts in process")
 	cfgPath := fl.String("config", "", "the configuration of the server in process (engine.yaml); by default everything is in memory")
@@ -225,9 +225,8 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	return code
 }
 
-// CoverageKinds are the --coverage reports; branches, the coverage of
-// code (every branch of an if gone through), is on the roadmap.
-var CoverageKinds = []string{"ui", "transitions", "model"}
+// CoverageKinds are the --coverage reports.
+var CoverageKinds = []string{"ui", "transitions", "model", "branches"}
 
 // parseCoverage parses --coverage: kinds from CoverageKinds, each with the
 // driver it is counted on.
@@ -250,7 +249,7 @@ func parseCoverage(list string, drivers []string) (Coverage, error) {
 		case "model":
 			c.Model = true
 		case "branches":
-			return c, errors.New("branches, the coverage of code, is not there yet")
+			c.Branches = true
 		default:
 			return c, fmt.Errorf("unknown report %q (%s)", k, strings.Join(CoverageKinds, ", "))
 		}

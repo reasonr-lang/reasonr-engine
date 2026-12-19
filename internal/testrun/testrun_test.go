@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -138,6 +139,35 @@ func TestModelCoverage(t *testing.T) {
 	}
 	if !slices.Contains(rep.UncoveredMembers, "query Account.History: no test calls it") {
 		t.Errorf("a query only Look calls is not listed: %v", rep.UncoveredMembers)
+	}
+}
+
+// TestBranchCoverage: --coverage branches lists the arms no test took, by
+// file and line; a run counts its own (compiler plan 0049, T5).
+func TestBranchCoverage(t *testing.T) {
+	m := load(t, testmodels.Dir("files"), "")
+	none, err := Run(context.Background(), m, Options{Coverage: Coverage{Branches: true}, Run: regexp.MustCompile("^$")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(context.Background(), m, Options{Coverage: Coverage{Branches: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.Branches == 0 || len(none.UncoveredBranches) != none.Branches {
+		t.Fatalf("without tests: %d of %d arms uncovered", len(none.UncoveredBranches), none.Branches)
+	}
+	if len(rep.UncoveredBranches) >= len(none.UncoveredBranches) {
+		t.Fatalf("with the tests %d arms uncovered, without %d", len(rep.UncoveredBranches), len(none.UncoveredBranches))
+	}
+	// Upload's size check is taken both ways by its two tests.
+	for _, a := range rep.UncoveredBranches {
+		if strings.Contains(a, "(Driver.Upload)") {
+			t.Errorf("an arm of Upload the tests take: %s", a)
+		}
+	}
+	if !slices.ContainsFunc(none.UncoveredBranches, func(a string) bool { return strings.Contains(a, "docs.rr:") && strings.Contains(a, "(Driver.Upload)") }) {
+		t.Errorf("without tests Upload's arms are not listed: %v", none.UncoveredBranches)
 	}
 }
 
