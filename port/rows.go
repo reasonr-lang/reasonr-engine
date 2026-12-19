@@ -167,6 +167,28 @@ type RowWrite struct {
 	// Key is the canonical JSON of the id: asynchronous projections keep
 	// deletion marks by it.
 	Key string
+	// Increments, for a blind write (compiler plan 0032; a store with
+	// Capabilities.Increments): the store adds each to the stored row with
+	// no version check and writes the version + 1; a row that does not
+	// exist is written as Row (the defaults with the increments) with
+	// version 1.
+	Increments []Increment
+	// Ensure: the row is written only if it does not exist, and an existing
+	// one is left as it is, unlocked (the row of a sharded counter, compiler
+	// plan 0049, whose increments go to rows of their own).
+	Ensure bool
+}
+
+// Increment is a counted field of a blind write: Delta added to the
+// state's Field and, when the field is an index key, to its Column.
+type Increment struct {
+	Field  string     // the field's name in the state
+	Column string     // the key column; "" — not a key
+	Kind   ColumnKind // ColInt, ColFloat or ColNumeric
+	Delta  Scalar     // int64, float64 or the digits of a decimal
+	// Small: a 32-bit int, whose sum must fit; a sum that does not fails
+	// the commit.
+	Small bool
 }
 
 // RowDelete deletes a projection row.

@@ -31,6 +31,11 @@ func (k *Kernel) blindTarget(s *reasonr.Schema, call reasonr.CommandCall) *blind
 	if !mi.Blind || len(mi.Increments) == 0 {
 		return nil
 	}
+	for _, f := range mi.Increments {
+		if int(f) >= len(ti.Fields) || ti.Fields[f].Personal != nil {
+			return nil // a sealed value: the store cannot add to it
+		}
+	}
 	c, ok := k.codecs.Load(s)
 	if !ok {
 		c, _ = k.codecs.LoadOrStore(s, reasonr.NewRecordCodec(s))

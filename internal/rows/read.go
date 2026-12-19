@@ -37,6 +37,9 @@ func (s *Store) Load(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 	if err != nil {
 		return reasonr.Record{}, 0, false, err
 	}
+	if err := s.sumShards(ctx, s.db, tenant, m, tb, a, rows); err != nil {
+		return reasonr.Record{}, 0, false, err
+	}
 	return rows[0].State.Record(), r.Version, true, nil
 }
 
@@ -105,6 +108,9 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 	}
 	rows, err := m.decodeRows(ctx, seal, tb, a, found)
 	if err != nil {
+		return reasonr.Rows{}, err
+	}
+	if err := s.sumShards(ctx, db, tenant, m, tb, a, rows); err != nil {
 		return reasonr.Rows{}, err
 	}
 	all := make([]storekit.Row, len(rows))

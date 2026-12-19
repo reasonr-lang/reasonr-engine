@@ -3,6 +3,7 @@ package conformance
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -18,7 +19,7 @@ func RunUnitStore(t *testing.T, f Factory) {
 		name string
 		run  func(*testing.T, Factory)
 	}{
-		{"Load", testLoad}, {"CompositeID", testCompositeID}, {"Sequence", testSequence}, {"Conflict", testConflict},
+		{"Load", testLoad}, {"CompositeID", testCompositeID}, {"Increments", testIncrements}, {"Shards", testShards}, {"Sequence", testSequence}, {"Conflict", testConflict},
 		{"ConflictLimit", testConflictLimit}, {"Unique", testUnique}, {"Forget", testForget},
 		{"Migrate", testMigrate}, {"Find", testFind}, {"Text", testText}, {"TextKeys", testTextKeys}, {"Idempotency", testIdempotency},
 		{"Tenants", testTenants}, {"Capabilities", testCapabilities},
@@ -45,6 +46,119 @@ func testCompositeID(t *testing.T, sf Factory) {
 	st, v, ok := f.load(id, "Tally")
 	if !ok || v != 2 || f.field(st, "Tally", "count").Int() != 10 {
 		t.Fatalf("after two Adds: ok=%v v=%d %s", ok, v, f.a.Format(st))
+	}
+}
+
+// testIncrements: a store that adds a blind write's increments
+// (Capabilities.Increments, compiler plan 0032) takes concurrent writes of a
+// counter without a conflict, the first of them making the row; a command
+// that reads the counter then commits on the version the writes left.
+func testIncrements(t *testing.T, sf Factory) {
+	f := newFixture(t, sf, options{})
+	if !f.st.Unit.Capabilities().Increments {
+		t.Skip("the store does not add increments")
+	}
+	key := f.a.Record(f.typ("TallyKey"), reasonr.DateDays(739590), f.kind("small"))
+	id := f.a.ID(f.typ("Tally"), key.Value())
+	const n = 24
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a := reasonr.NewArena()
+			res, err := f.k.Command(context.Background(), &kind.CommandRequest{Tenant: f.tenant, Call: reasonr.CommandCall{
+				Entity: id.Type, ID: a.Copy(f.a, id), Command: f.method(id.Type, "Add"), Args: a.Record(0, reasonr.Int(int64(i%3+1))), Arena: a, Caller: admin,
+			}})
+			if err == nil && len(res.Errors) > 0 {
+				err = errors.New(errorTexts(res)[0])
+			}
+			if res != nil {
+				res.Release()
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("a concurrent increment: %v", err)
+		}
+	}
+	want := int64(0)
+	for i := range n {
+		want += int64(i%3 + 1)
+	}
+	st, v, ok := f.load(id, "Tally")
+	if !ok || v != n || f.field(st, "Tally", "count").Int() != want {
+		t.Fatalf("after %d increments: ok=%v version %d %s, want count %d", n, ok, v, f.a.Format(st), want)
+	}
+	if errs := f.exec(admin, id, "Reset"); errs != nil {
+		t.Fatalf("Reset: %v", errs)
+	}
+	if st, v, _ = f.load(id, "Tally"); v != n+1 || f.field(st, "Tally", "count").Int() != 0 {
+		t.Fatalf("after Reset: version %d %s", v, f.a.Format(st))
+	}
+}
+
+// testShards: a sharded counter (@sharded, compiler plan 0049) takes
+// concurrent blind writes; a load and a search read the sum, and a write
+// of the record's other fields keeps it.
+func testShards(t *testing.T, sf Factory) {
+	f := newFixture(t, sf, options{})
+	if !f.st.Unit.Capabilities().Increments {
+		t.Skip("the store does not add increments")
+	}
+	id := f.id("Hits")
+	const n = 24
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a := reasonr.NewArena()
+			res, err := f.k.Command(context.Background(), &kind.CommandRequest{Tenant: f.tenant, Call: reasonr.CommandCall{
+				Entity: id.Type, ID: a.Copy(f.a, id), Command: f.method(id.Type, "Hit"), Args: a.Record(0, reasonr.Int(int64(i+1))), Arena: a, Caller: admin,
+			}})
+			if err == nil && len(res.Errors) > 0 {
+				err = errors.New(errorTexts(res)[0])
+			}
+			if res != nil {
+				res.Release()
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("a concurrent hit: %v", err)
+		}
+	}
+	const want = n * (n + 1) / 2
+	if st, _, ok := f.load(id, "Hits"); !ok || f.field(st, "Hits", "count").Int() != want {
+		t.Fatalf("after %d hits: ok=%v %s, want count %d", n, ok, f.a.Format(st), want)
+	}
+	if errs := f.exec(admin, id, "Label", f.a.String("front")); errs != nil {
+		t.Fatalf("Label: %v", errs)
+	}
+	if errs := f.exec(admin, id, "Hit", reasonr.Int(100)); errs != nil {
+		t.Fatalf("Hit: %v", errs)
+	}
+	st, _, _ := f.load(id, "Hits")
+	if f.field(st, "Hits", "count").Int() != want+100 || f.a.Text(f.field(st, "Hits", "label")) != "front" {
+		t.Fatalf("after a write of another field: %s", f.a.Format(st))
+	}
+	rows, err := f.st.Unit.Find(context.Background(), f.tenant, f.a, &reasonr.FindSpec{Type: id.Type, Index: reasonr.NoIndex, Limit: -1, Cursor: reasonr.None})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recs := f.a.Elems(rows.Records); len(recs) != 1 || f.a.Elems(recs[0])[f.fieldRef("Hits", "count")].Int() != want+100 {
+		t.Fatalf("a search: %s", f.a.Format(rows.Records))
 	}
 }
 

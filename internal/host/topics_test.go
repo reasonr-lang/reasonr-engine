@@ -115,7 +115,7 @@ func TestTopics(t *testing.T) {
 	defer e.Close()
 	var bus []string
 	for _, tn := range []string{"default", "t2"} {
-		for _, s := range []string{"event.Box", "event.Contact", "event.Keeper", "event.Memo", "event.Tally", "event.Ticket", "notification.Keeper"} {
+		for _, s := range []string{"event.Box", "event.Contact", "event.Hits", "event.Keeper", "event.Memo", "event.Tally", "event.Ticket", "notification.Keeper"} {
 			bus = append(bus, "ev."+tn+"."+s)
 		}
 	}
@@ -204,7 +204,7 @@ integrations:
 	for _, tp := range ts {
 		got = append(got, tp.Component+" "+tp.Name)
 	}
-	want := []string{"bus ev.event.Box", "bus ev.event.Contact", "bus ev.event.Keeper", "bus ev.event.Memo", "bus ev.event.Tally", "bus ev.event.Ticket", "integrations.default req.default.Store"}
+	want := []string{"bus ev.event.Box", "bus ev.event.Contact", "bus ev.event.Hits", "bus ev.event.Keeper", "bus ev.event.Memo", "bus ev.event.Tally", "bus ev.event.Ticket", "integrations.default req.default.Store"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("topics %v, want %v", got, want)
 	}

@@ -34,6 +34,11 @@ type table struct {
 	port   port.Table
 	keys   []keyCol
 	byPath map[string]int // the key column by path
+	// shards is the table of the sharded counters' rows (shards.go), their
+	// fields and how many rows each entity's are spread over; nil — none.
+	shards  *port.Table
+	sharded []reasonr.FieldRef
+	nShards int
 }
 
 // model is a schema with its codecs and table layouts.
@@ -78,6 +83,9 @@ func (m *model) layout(name string) (*port.Layout, error) {
 	for _, t := range m.tables {
 		if t != nil {
 			l.Tables = append(l.Tables, t.port)
+			if t.shards != nil {
+				l.Tables = append(l.Tables, *t.shards)
+			}
 		}
 	}
 	return l, nil
@@ -183,6 +191,9 @@ func layout(s *reasonr.Schema, ti *reasonr.TypeInfo) (*table, error) {
 	t.port.Keys = make([]port.Column, len(t.keys))
 	for i := range t.keys {
 		t.port.Keys[i] = t.keys[i].Column
+	}
+	if ti.Kind != reasonr.TypeProjection {
+		t.shards, t.sharded, t.nShards = shardsOf(s, ti)
 	}
 	return t, nil
 }

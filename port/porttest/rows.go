@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -123,6 +125,40 @@ func RunRows(t *testing.T, open Open) {
 		}
 		if _, ok, _ := s.Load(ctx(t), T1, Orders, uuid(3)); ok {
 			t.Fatal("a refused unit wrote a row")
+		}
+	})
+	t.Run("Increments", func(t *testing.T) {
+		s := laidOut(t, open).(port.RowStore)
+		if !s.Capabilities().Increments {
+			t.Skip("the store does not add increments")
+		}
+		// A blind write (compiler plan 0032): the first makes the row, the
+		// next add to its state's fields and key columns, with no version.
+		blind := func(total int64, price string, rate float64) *port.UnitRecord {
+			r := order(7, "gus", total)
+			r.State = []byte(fmt.Sprintf(`{"customer":"gus","total":%d,"price":%q,"rate":%g}`, total, price, rate))
+			r.Keys[3], r.Keys[4] = price, rate
+			u := unit(Orders, r)
+			u.Writes[0].Increments = []port.Increment{
+				{Field: "total", Column: "k_total", Kind: port.ColInt, Delta: total, Small: true},
+				{Field: "price", Column: "k_price", Kind: port.ColNumeric, Delta: price},
+				{Field: "rate", Column: "k_rate", Kind: port.ColFloat, Delta: rate},
+			}
+			return u
+		}
+		commit(t, s, T1, blind(3, "1.25", 0.5))
+		commit(t, s, T1, blind(4, "1.25", 0.25))
+		commit(t, s, T1, blind(-2, "0.5", 0.25))
+		r := load(t, s, T1, Orders, uuid(7))
+		if want := `{"customer":"gus","total":5,"price":"3","rate":1}`; r.Version != 3 || !sameJSON(r.State, []byte(want)) {
+			t.Fatalf("after three increments: version %d %s, want %s", r.Version, r.State, want)
+		}
+		got, err := s.Find(ctx(t), T1, &port.Query{Table: Orders, Conds: []port.Cond{{Column: "k_total", Op: port.OpEq, Values: []port.Scalar{int64(5)}}}, Order: []port.Order{{Column: "id"}}, Limit: -1})
+		if err != nil || !sameIDs(got, uuid(7)) {
+			t.Fatalf("the key column after the increments: %x %v", ids(got), err)
+		}
+		if _, err := s.Commit(ctx(t), T1, blind(math.MaxInt32, "0", 0)); err == nil {
+			t.Fatal("a sum over 32 bits was written")
 		}
 	})
 	t.Run("Unique", func(t *testing.T) {

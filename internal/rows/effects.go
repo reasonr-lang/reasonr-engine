@@ -537,12 +537,26 @@ func (s *Store) entityRows(ctx context.Context, tenant port.Tenant, a *reasonr.A
 		if err != nil {
 			return nil, err
 		}
-		row, err := m.encodeRow(ctx, seal, tb, a, e.ID, e.State.Value())
+		state, err := m.mainState(tb, a, e.State.Value())
+		if err != nil {
+			return nil, err
+		}
+		row, err := m.encodeRow(ctx, seal, tb, a, e.ID, state)
 		if err != nil {
 			return nil, err
 		}
 		row.Version = e.Version
 		writes = append(writes, port.RowWrite{Table: &tb.port, Row: row})
+		if tb.shards != nil {
+			// The sharded counters' sums in the entity's first shard, with
+			// the entity's version: the kind keeps them in one value.
+			sw, _, err := m.shardRow(tb, a, e.ID, e.State.Value(), tb.sharded, 0)
+			if err != nil {
+				return nil, err
+			}
+			sw.Increments, sw.Row.Version = nil, e.Version
+			writes = append(writes, sw)
+		}
 	}
 	return writes, nil
 }
