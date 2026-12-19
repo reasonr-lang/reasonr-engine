@@ -41,3 +41,12 @@ test "Holding no granted scope shows nothing"
     [e1].Assign(to: []).as(admin)
   then
     Driver.Count().as(e1).matches(count: 0)
+
+test "An employee with a role besides their own"
+  given
+    [e1].Assign(to: []).as(admin)
+    [d1].Join(at: "north", isVip: false).as(e1, role: admin)
+  when
+    [d2].Join(at: "south", isVip: false).as(e1)
+  then
+    error(forbidden())
