@@ -9,7 +9,7 @@ The engine runs ReasonR models (see the [compiler](https://github.com/tycheg/rea
 
 The standard `reasonrd` is a manifest of the distribution ([reasonr-dist](https://github.com/tycheg/reasonr-dist)): the core with the official plugins ([PostgreSQL](https://github.com/tycheg/reasonr-postgres), [MongoDB](https://github.com/tycheg/reasonr-mongodb), [Kafka](https://github.com/tycheg/reasonr-kafka), the [Vault](https://github.com/tycheg/reasonr-vault) KMS), the engine kind [stateless](https://github.com/tycheg/reasonr-stateless), and the [web](https://github.com/tycheg/reasonr-web) bundle and test driver. A platform builds its own binary from a manifest of the plugins it needs (`reasonr-build`), as the pilot platform does. Rules for AI agents that test a model on the engine — [AGENTS.md](AGENTS.md).
 
-Active plans — [docs/plans](docs/plans): performance tests (0017), test run workers (0018), the engine part of the scale tests (0015, S4); the framework roadmap is in the [compiler](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md).
+Plans — [docs/plans](docs/plans); the open stages of the performance tests (0017) and of the scale tests (0015, S4) continue in the compiler's [plan 0052](https://github.com/tycheg/reasonr-compiler/blob/main/docs/plans/0052-performance-at-scale.md); the framework roadmap is in the [compiler](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md).
 
 ## Install
 

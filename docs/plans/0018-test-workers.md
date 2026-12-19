@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Basis** | [Roadmap](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md), item 10 |
+| **Basis** | [Roadmap](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md), §1 (tests: affected, demos, workers, manual runs) |
 | **Status** | W1, W2 — done; W3 — partly (2026-11-13, §6) |
 | **Branch** | `test-workers` |
 
