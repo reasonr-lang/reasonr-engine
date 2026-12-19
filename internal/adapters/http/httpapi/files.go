@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net/http"
@@ -14,7 +15,7 @@ import (
 	"github.com/tycheg/reasonr-engine/port"
 )
 
-// upload is POST /api/files?name=…: the body is the content, Content-Type
+// upload is POST /api/files?name=…[&for=…]: the body is the content, Content-Type
 // its media type. The answer is the file with its token, the value a
 // command takes as a file argument (compiler plan 0028).
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, c *call) {
@@ -38,8 +39,42 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, c *call) {
 		http.Error(w, "the name parameter and Content-Type are required", http.StatusBadRequest)
 		return
 	}
+	var body io.Reader = http.MaxBytesReader(w, r.Body, max+1)
+	// for=Type.Method.param or Type.field: the file's @file limits (plan
+	// 0049) — the smaller largest size, and a media type of the kind, by
+	// the header and by the content; the command checks them again.
+	if target := r.URL.Query().Get("for"); target != "" {
+		sc, err := s.x.Schema(tenant)
+		if err != nil {
+			s.fail(w, r, c, err)
+			return
+		}
+		limit, ok := sc.FileLimitOf(target)
+		if !ok {
+			http.Error(w, "for names no file field or parameter: "+target, http.StatusBadRequest)
+			return
+		}
+		if limit != nil && limit.Max > 0 && limit.Max < max {
+			max = limit.Max
+			body = http.MaxBytesReader(w, r.Body, max+1)
+		}
+		head := bufio.NewReaderSize(body, 512)
+		sniff, _ := head.Peek(512)
+		// The content contradicts the kind only when it is of a known type:
+		// a format the sniffer does not know (HEIC) passes by its header.
+		sniffed := "application/octet-stream"
+		if len(sniff) > 0 {
+			sniffed = http.DetectContentType(sniff)
+		}
+		if !limit.Media(media) || sniffed != "application/octet-stream" && !limit.Media(sniffed) {
+			s.meter.Add(obs.FilesTotal, tenant, 1, "upload", "refused")
+			http.Error(w, "the file is not of the kind "+limit.Kind+" that "+target+" takes", http.StatusUnsupportedMediaType)
+			return
+		}
+		body = head
+	}
 	start := time.Now()
-	f, err := s.opts.Files.Put(r.Context(), tenant, name, media, kind.FileOwner(a, caller), http.MaxBytesReader(w, r.Body, max+1), max)
+	f, err := s.opts.Files.Put(r.Context(), tenant, name, media, kind.FileOwner(a, caller), body, max)
 	s.meter.Dependency("files", "put", start, err)
 	if errors.Is(err, kind.ErrFileTooLarge) {
 		s.meter.Add(obs.FilesTotal, tenant, 1, "upload", "refused")

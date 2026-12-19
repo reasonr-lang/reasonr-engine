@@ -7,6 +7,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
+	"github.com/tycheg/reasonr-engine/internal/storekit"
 	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -120,4 +121,92 @@ func (k *Kernel) files(ctx context.Context, interp reasonr.Interpreter, tenant p
 		call.Args = a.Record(0, out...)
 	}
 	return nil, nil
+}
+
+// sealFiles seals with their subject's key the files the call passed that
+// its unit puts into sensitive fields (compiler plan 0049, D5), before the
+// commit: forget then destroys the key with the subject's other data.
+func (k *Kernel) sealFiles(ctx context.Context, s *reasonr.Schema, tenant port.Tenant, call reasonr.CommandCall, out *reasonr.Outcome) error {
+	sealer, ok := k.cfg.Files.(kind.FileSealer)
+	w := out.Work
+	if !ok || w == nil || call.Caller.Kind == reasonr.CallerTest {
+		return nil
+	}
+	passed := map[string]bool{}
+	a := call.Arena
+	var collect func(v reasonr.Value)
+	collect = func(v reasonr.Value) {
+		switch v.Kind {
+		case reasonr.KindString:
+			if f, ok := reasonr.ParseFile(a.Text(v)); ok {
+				passed[f.ID] = true
+			}
+		case reasonr.KindList, reasonr.KindRecord:
+			for _, e := range a.Elems(v) {
+				collect(e)
+			}
+		}
+	}
+	collect(call.Args.Value())
+	if len(passed) == 0 {
+		return nil
+	}
+	ua := out.Arena
+	for i := range w.Entities {
+		ec := &w.Entities[i]
+		ti := s.Type(ec.Type)
+		if ti == nil {
+			continue
+		}
+		state := ec.State.Value()
+		fields := ua.Elems(state)
+		for j := range ti.Fields {
+			f := &ti.Fields[j]
+			if f.Personal == nil || j >= len(fields) {
+				continue
+			}
+			var ids []string
+			fileIDs(s, ua, &f.Type, fields[j], &ids)
+			for _, id := range ids {
+				if !passed[id] {
+					continue
+				}
+				t, subj, ok := storekit.Subject(ua, state, ec.ID, f.Personal)
+				if !ok {
+					continue
+				}
+				refs, err := storekit.Refs(s, ua, []reasonr.Subject{{Type: t, ID: subj}})
+				if err != nil {
+					return err
+				}
+				if err := sealer.SealFor(ctx, tenant, id, refs[0]); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// fileIDs appends the identifiers of the files of a value of type t: a
+// file, a list or a set of them, a value object's.
+func fileIDs(s *reasonr.Schema, a *reasonr.Arena, t *reasonr.Type, v reasonr.Value, out *[]string) {
+	switch {
+	case t.Format == reasonr.FormatFile && v.Kind == reasonr.KindString:
+		if f, ok := reasonr.ParseFile(a.Text(v)); ok {
+			*out = append(*out, f.ID)
+		}
+	case (t.Kind == reasonr.KindList || t.Kind == reasonr.KindSet) && t.Elem != nil && v.Kind == t.Kind:
+		for _, e := range a.Elems(v) {
+			fileIDs(s, a, t.Elem, e, out)
+		}
+	case t.Kind == reasonr.KindRecord && v.Kind == reasonr.KindRecord:
+		if ti := s.Type(v.Type); ti != nil {
+			for i, e := range a.Elems(v) {
+				if i < len(ti.Fields) {
+					fileIDs(s, a, &ti.Fields[i].Type, e, out)
+				}
+			}
+		}
+	}
 }

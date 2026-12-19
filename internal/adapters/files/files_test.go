@@ -67,7 +67,46 @@ func TestStores(t *testing.T) {
 			if _, err := s.Stat(ctx, "t1", f.ID); err != nil {
 				t.Errorf("an attached file was swept: %v", err)
 			}
+			checkCensus(t, s, "t1")
 		})
+	}
+}
+
+// checkCensus: a taken file no row references is released and swept a
+// grace period later; one a row references again is taken again first
+// (plan 0049).
+func checkCensus(t *testing.T, s kind.FileStore, tenant port.Tenant) {
+	t.Helper()
+	ctx := context.Background()
+	c := s.(kind.FileCensus)
+	kept, _ := s.Put(ctx, tenant, "kept.txt", "text/plain", "u1", strings.NewReader("k"), 10)
+	gone, _ := s.Put(ctx, tenant, "gone.txt", "text/plain", "u1", strings.NewReader("g"), 10)
+	back, _ := s.Put(ctx, tenant, "back.txt", "text/plain", "u1", strings.NewReader("b"), 10)
+	if err := s.Attach(ctx, tenant, []string{kept.ID, gone.ID, back.ID}); err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string]bool{kept.ID: true}
+	if n, err := c.Census(ctx, tenant, refs); err != nil || n < 2 {
+		t.Fatalf("Census: %d %v", n, err)
+	}
+	// Within the grace period a released file stays.
+	if n, err := s.Sweep(ctx, time.Now().Add(-time.Hour)); err != nil || n != 0 {
+		t.Fatalf("a sweep within the grace: %d %v", n, err)
+	}
+	refs[back.ID] = true
+	if n, err := c.Census(ctx, tenant, refs); err != nil || n != 0 {
+		t.Fatalf("Census again: %d %v", n, err)
+	}
+	if n, err := s.Sweep(ctx, time.Now().Add(time.Minute)); err != nil || n < 1 {
+		t.Fatalf("Sweep: %d %v", n, err)
+	}
+	if _, err := s.Stat(ctx, tenant, gone.ID); !errors.Is(err, kind.ErrNoFile) {
+		t.Errorf("a file no row references: %v", err)
+	}
+	for _, f := range []string{kept.ID, back.ID} {
+		if _, err := s.Stat(ctx, tenant, f); err != nil {
+			t.Errorf("a referenced file was swept: %v", err)
+		}
 	}
 }
 

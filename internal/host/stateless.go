@@ -57,6 +57,9 @@ type Engine struct {
 	// name: a tenant's analytics move to one of them.
 	AnalyticsStores map[string]kind.Analytics
 	kind            kind.Engine // the engine kind opened on this host
+	// projections are the stores of the projections kept apart from the
+	// main store, by name: the census of files reads them.
+	projections map[string]kind.ProjectionStore
 	kindName        string
 	host            *hostOf
 	Programs        *kernel.Programs
@@ -331,6 +334,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		_ = e.Close()
 		return nil, err
 	}
+	var keyring *pii.Keyring
 	if sh, ok := main.(pii.Shared); ok { // RFC §31.2: one set of keys for every store
 		ring := sh.Keyring()
 		if e.router != nil && deps.KMS != nil {
@@ -343,6 +347,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 				o.UseKeyring(ring)
 			}
 		}
+		keyring = ring
 	}
 	e.Timers, _ = e.Store.(kind.TimerSource)
 	deps.State = main
@@ -367,6 +372,10 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	default:
 		deps.Files = files.NewMemory()
 	}
+	if keyring != nil {
+		// The files of sensitive fields sealed with their subject's key (plan 0049).
+		deps.Files = files.Sealing{FileStore: deps.Files, Ring: keyring}
+	}
 	if opts.Test {
 		deps.Files = files.Test{FileStore: deps.Files} // the tests' files pass without content
 	}
@@ -375,6 +384,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if err != nil {
 		return nil, err
 	}
+	e.projections = async
 	if err := e.buildDispatcher(cfg, programs, stores, byStore, deps, opts.Clock); err != nil {
 		_ = e.Close()
 		return nil, err
@@ -975,15 +985,27 @@ func (e *Engine) Roles() []string {
 }
 
 // sweepFiles deletes, every hour, the uploads no command took within a
-// day of the upload (compiler plan 0028).
+// day of the upload (compiler plan 0028), and the files no row has
+// referenced for a day: a census counts the rows' references every
+// CensusEvery (plan 0049).
 func (e *Engine) sweepFiles(ctx context.Context) error {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	var counted time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
+			if time.Since(counted) >= CensusEvery {
+				counted = time.Now()
+				switch n, err := e.censusFiles(ctx); {
+				case err != nil:
+					e.Log.Warn("files: counting the files the rows reference", "err", err)
+				case n > 0:
+					e.Log.Info("files: released the files no row references", "files", n)
+				}
+			}
 			n, err := e.Files.Sweep(ctx, time.Now().Add(-FileKeep))
 			switch {
 			case err != nil:
@@ -995,7 +1017,8 @@ func (e *Engine) sweepFiles(ctx context.Context) error {
 	}
 }
 
-// FileKeep is how long an upload no command took is kept.
+// FileKeep is how long an upload no command took is kept, and a file no
+// row references any more.
 const FileKeep = 24 * time.Hour
 
 func (e *Engine) serveMetrics(ctx context.Context) error {

@@ -168,6 +168,25 @@ type FileStore interface {
 	Sweep(ctx context.Context, before time.Time) (int, error)
 }
 
+// FileCensus is a file store whose taken files are released when no row
+// references them (compiler plan 0049): the api role counts the rows'
+// references every few hours. A released file is swept as an upload no
+// command took, FileKeep after its release, unless a census or a command
+// takes it again first.
+type FileCensus interface {
+	// Census releases the tenant's taken files not in refs, takes again its
+	// released files in refs, and returns how many it released.
+	Census(ctx context.Context, tenant port.Tenant, refs map[string]bool) (int, error)
+}
+
+// FileSealer is a file store that seals the file of a sensitive field with
+// its subject's key (compiler plan 0049): the kernel seals a file a command
+// puts into one before the commit; forget destroys the key, and the file
+// reads as none.
+type FileSealer interface {
+	SealFor(ctx context.Context, tenant port.Tenant, id string, subject port.SubjectRef) error
+}
+
 // FileRestorer is a file store that takes a file with its value as it is:
 // reasonrd import brings back the files of an export with their
 // identifiers (RFC §32). A restored file is taken: the sweep keeps it.

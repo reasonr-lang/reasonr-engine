@@ -80,6 +80,7 @@ func TestS3(t *testing.T) {
 	if _, err := s.Stat(ctx, "acme", f.ID); err != nil {
 		t.Fatalf("the attached file: %v", err)
 	}
+	checkCensus(t, s, "acme")
 	bad := *s
 	bad.SecretKey = "wrong"
 	if _, err := bad.Stat(ctx, "acme", f.ID); err == nil || errors.Is(err, kind.ErrNoFile) {
