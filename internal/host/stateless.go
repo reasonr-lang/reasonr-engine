@@ -64,6 +64,13 @@ type Engine struct {
 	// ACL consumer's name.
 	served []string
 	events bool // the effect streams write an event store (events:)
+	// remote are the bounded contexts of other processes whose events come
+	// from the bus (contexts.<C>.bus); busIn reads it, by busTemplate
+	// (plan 0050, C2). contextMain is contexts.<C>.main.
+	remote      []string
+	busIn       port.Subscriber
+	busTemplate string
+	contextMain map[string]string
 	// GatewayAPI is the api role's address a gateway forwards its writes to
 	// (gateway.api); nil — none set.
 	GatewayAPI *url.URL
@@ -367,6 +374,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		cfg.Contexts = servedContexts(programs, cfg.ContextMain, cfg.ContextsOff)
 	}
 	e.served, e.events = cfg.Contexts, cfg.Events != ""
+	e.remote, e.contextMain = cfg.ContextsBus, cfg.ContextMain
 	for i := range e.mainStores {
 		e.mainStores[i].Coordinator = e.coordinatorOf(e.mainStores[i].Store)
 	}
@@ -799,9 +807,11 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 		e.closer(pub)
 		// The adapter gets ready messages: the topic and the CloudEvents attributes.
 		broker = pub
+		e.busIn, _ = pub.(port.Subscriber)
 		ready := &bus.Ready{Publisher: pub}
 		if tb, ok := pub.(port.TopicBroker); ok {
 			ready.Template = tb.TopicTemplate()
+			e.busTemplate = ready.Template
 		}
 		pub = ready
 		if cfg.BusCodec != "" && cfg.BusCodec != "json" {
@@ -828,7 +838,8 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 	}
 	e.Bus = &dispatch.Bus{Feed: feed, Publisher: pub, Coord: e.coordinator(), Log: e.Log, Metrics: deps.Metrics}
 	e.busWake = e.Bus.Wake
-	if e.router != nil {
+	cm, contexts := e.Store.(*contextMain)
+	if e.router != nil || contexts {
 		// Each main store's own events, by its own positions and cursor.
 		e.busWakes = map[kind.UnitStore]func(){e.state: e.Bus.Wake}
 		for _, ms := range e.mainStores[1:] {
@@ -837,6 +848,9 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 				return fmt.Errorf("bus: the main store %q cannot give events to the bus (port.EventFeed)", ms.Name)
 			}
 			b := &dispatch.Bus{Feed: feed, Publisher: pub, Coord: ms.Coordinator, Log: e.Log, Metrics: deps.Metrics}
+			if contexts {
+				b.Store = cm.index[ms.Store] // a context's own store: its positions name it
+			}
 			e.buses = append(e.buses, b)
 			e.busWakes[ms.Store] = b.Wake
 		}
@@ -918,6 +932,18 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		start("bus", e.Bus.Run)
 		for _, b := range e.buses {
 			start("bus", b.Run)
+		}
+		if len(e.remote) > 0 {
+			// The ACL reactions to the events of contexts of other
+			// processes, from the bus (compiler plan 0050, C2).
+			k, ok := e.Executor.(kind.Kernel)
+			switch {
+			case e.busIn == nil:
+				return fmt.Errorf("contexts: the events of %s come from the bus, which this bus cannot read", strings.Join(e.remote, ", "))
+			case !ok:
+				return fmt.Errorf("contexts: the engine kind %q runs no ACL reactions from the bus", e.kindName)
+			}
+			start("acl-bus", func(ctx context.Context) error { return e.receiveACL(ctx, k) })
 		}
 	}
 	if e.Notifier != nil {

@@ -96,6 +96,10 @@ type Config struct {
 	// process does not serve (contexts.<C>.serve: false).
 	ContextMain map[string]string
 	ContextsOff []string
+	// ContextsBus are the bounded contexts whose events come from the bus
+	// (contexts.<C>.bus: true): they run in other processes, with stores
+	// this one does not reach.
+	ContextsBus []string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
 	// Demo holds the tenants with demo: true (RFC §27.5): demo data, the
@@ -250,7 +254,7 @@ func Decode(data []byte) (*Config, error) {
 			if v.Kind != Map && v.Kind != Null {
 				return nil, errAt(v.Line, "contexts.%s: expected {main, serve}", name)
 			}
-			if err := v.Only("main", "serve"); err != nil {
+			if err := v.Only("main", "serve", "bus"); err != nil {
 				return nil, err
 			}
 			if store, err := v.String("main", ""); err != nil {
@@ -264,6 +268,16 @@ func Decode(data []byte) (*Config, error) {
 			}
 			if !serve {
 				c.ContextsOff = append(c.ContextsOff, name)
+			}
+			bus, err := v.Bool("bus", false)
+			if err != nil {
+				return nil, err
+			}
+			if bus {
+				if serve {
+					return nil, errAt(v.Line, "contexts.%s: bus: true is a context of another process — serve: false", name)
+				}
+				c.ContextsBus = append(c.ContextsBus, name)
 			}
 		}
 	} else if c.Contexts, err = root.Strings("contexts"); err != nil {

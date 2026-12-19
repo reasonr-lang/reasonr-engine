@@ -35,6 +35,9 @@ type Bus struct {
 	Feed      port.EventFeed
 	Publisher port.Publisher
 	Coord     port.Coordinator
+	// Store is the number of a bounded context's own store the events are
+	// of (compiler plan 0050); 0 — the default store.
+	Store int
 	// Holder is the instance name in the lease; "" — the host, the process
 	// and a random suffix.
 	Holder   string
@@ -185,6 +188,11 @@ func (b *Bus) publish(ctx context.Context) (n int, moved bool, err error) {
 	msgs := make([]port.Message, len(evs))
 	for i := range evs {
 		msgs[i] = bus.FromEvent(&evs[i])
+		if b.Store > 0 {
+			// A bounded context's own store's event (compiler plan 0050):
+			// its position names the store, so its id is unique.
+			msgs[i].Position = kind.StorePosition(b.Store, msgs[i].Position)
+		}
 	}
 	if len(msgs) > 0 {
 		start := time.Now()
