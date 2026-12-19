@@ -16,7 +16,9 @@ import (
 
 // Live queries (compiler plan 0027 §1): GET /api/{Type}/{Query} with
 // Accept: text/event-stream streams the query's result, and again whenever
-// a committed change touches the types the query reads. Subscribers of the
+// a committed change touches the types the query reads; with ?diffs=rows a
+// page or a list of rows comes as patches after its first result
+// (rowdiff.go, plan 0049). Subscribers of the
 // same query, arguments and caller share one rerun, debounced; over the
 // limit, a subscription reruns on a timer instead.
 
@@ -292,23 +294,38 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, tenant port.Tenant
 		defer s.lives.leave(q, ch)
 	}
 	last := first
+	// send writes a result, or with ?diffs=rows its patch from the last
+	// one this subscriber got (rowdiff.go).
+	rowField, page, rows := rowKey(sc, mi)
+	diffs := rows && r.URL.Query().Get("diffs") == "rows"
+	send := func(b []byte) bool {
+		out := b
+		if diffs {
+			if prev, next := resultData(last), resultData(b); prev != nil && next != nil {
+				if p, ok := rowPatch(prev, next, rowField, page); ok {
+					out = p
+				}
+			}
+		}
+		last = b
+		if _, err := w.Write(out); err != nil {
+			return false
+		}
+		fl.Flush()
+		return true
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case b := <-ch:
-			if _, err := w.Write(b); err != nil {
+			if !send(b) {
 				return
 			}
-			fl.Flush()
 		case <-tick:
 			b, err := run(r.Context(), 0)
-			if err == nil && !bytes.Equal(b, last) {
-				last = b
-				if _, err := w.Write(b); err != nil {
-					return
-				}
-				fl.Flush()
+			if err == nil && !bytes.Equal(b, last) && !send(b) {
+				return
 			}
 		case <-heart.C:
 			if _, err := w.Write([]byte(": keep\n\n")); err != nil {

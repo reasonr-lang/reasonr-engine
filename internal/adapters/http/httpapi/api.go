@@ -539,7 +539,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 // JSON in the parameter; PageRequest from the size and cursor parameters. A
 // repeated or unknown parameter is a rule violation.
 func queryArgs(params []reasonr.FieldInfo, q url.Values) (body []byte, path, rule string) {
-	known := map[string]bool{"after": true, "access_token": true, "format": true} // format: a stream's (compiler plan 0047)
+	known := map[string]bool{"after": true, "access_token": true, "format": true, "diffs": true} // format: a stream's (compiler plan 0047); diffs: a live query's (plan 0049)
 	b := []byte{'{'}
 	n := 0
 	add := func(name string, raw []byte) {
