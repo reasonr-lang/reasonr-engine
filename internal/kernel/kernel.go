@@ -72,6 +72,10 @@ type Config struct {
 	// TimerAttempts is after how many faults a timer becomes dead; 0 —
 	// DefaultTimerAttempts.
 	TimerAttempts int
+	// FanoutRate is the rows a second each tenant's fan-outs run at
+	// (compiler plan 0049): a fan-out's next page waits for its tenant's
+	// share; 0 — no limit.
+	FanoutRate float64
 	// Contexts are the bounded contexts the process serves (RFC §23.2):
 	// commands and queries of others get port.ErrMisdirected, their ACL
 	// reactions do not enter this process's units of work; nil — all.
@@ -163,6 +167,8 @@ type Kernel struct {
 	codecs    sync.Map   // *reasonr.Schema → *reasonr.RecordCodec: default states of blind writes
 
 	meter *obs.Meter
+	// fanouts paces the tenants' fan-outs (fanout.go); nil — no limit.
+	fanouts *fanouts
 }
 
 // New returns a kernel. Programs and Store are required.
@@ -186,7 +192,7 @@ func New(cfg Config) (*Kernel, error) {
 		cfg.UUID = randomUUID
 	}
 	k := &Kernel{cfg: cfg, log: cfg.Logger, clock: cfg.Clock, placed: map[*reasonr.Schema][]kind.ProjectionStore{},
-		admission: newAdmission(cfg.Changes, cfg.AdmissionTTL, time.Now)}
+		admission: newAdmission(cfg.Changes, cfg.AdmissionTTL, time.Now), fanouts: newFanouts(cfg.FanoutRate)}
 	if k.log == nil {
 		k.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}

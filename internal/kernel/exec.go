@@ -278,6 +278,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		if len(out.Errors) > 0 {
 			return k.reject(ctx, tenant, call, key, fired, out)
 		}
+		k.pace(s, tenant, out.Work, call.Now)
 		if err := k.sealFiles(ctx, s, tenant, call, out); err != nil {
 			out.Release()
 			return nil, err

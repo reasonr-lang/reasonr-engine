@@ -101,7 +101,10 @@ type Config struct {
 	// SLO are the environment's default objectives (compiler plan 0048,
 	// §6): a command's and a query's p99, the availability; a call's @slo wins.
 	SLO    obs.Objectives
-	Crypto Crypto
+	// FanoutRate is the rows a second each tenant's fan-outs run at
+	// (fanout.rate, compiler plan 0049); 0 — as fast as the timers fire.
+	FanoutRate float64
+	Crypto     Crypto
 	// Root is the parsed file: line numbers for diagnostics (nil for Default).
 	Root *Node
 }
@@ -210,7 +213,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "slo"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "slo", "fanout"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -477,6 +480,16 @@ func Decode(data []byte) (*Config, error) {
 			}
 		}
 		c.Metrics, c.Traces = t.Get("metrics"), t.Get("traces")
+	}
+	if n := root.Get("fanout"); n != nil {
+		if err := n.Only("rate"); err != nil {
+			return nil, err
+		}
+		rate, err := n.Int("rate", 0)
+		if err != nil || rate < 0 {
+			return nil, errAt(n.Line, "fanout.rate: the rows a second a tenant's fan-outs run at, a number over 0")
+		}
+		c.FanoutRate = float64(rate)
 	}
 	if n := root.Get("slo"); n != nil {
 		if err := n.Only("command", "query", "availability"); err != nil {

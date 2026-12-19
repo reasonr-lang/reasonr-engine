@@ -226,3 +226,17 @@ events: main
 		t.Errorf("an unknown store: %v", err)
 	}
 }
+
+// TestFanoutRate: fanout.rate is the rows a second of each tenant's
+// fan-outs (compiler plan 0049); anything but a positive number is an error.
+func TestFanoutRate(t *testing.T) {
+	c, err := Decode([]byte("fanout: { rate: 500 }\n"))
+	if err != nil || c.FanoutRate != 500 {
+		t.Fatalf("fanout.rate: %v %v", c, err)
+	}
+	for _, bad := range []string{"fanout: { rate: -1 }\n", "fanout: { rate: fast }\n", "fanout: { pace: 1 }\n"} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
