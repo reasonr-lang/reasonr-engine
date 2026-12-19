@@ -171,6 +171,25 @@ aggregate Memo
     label = memoText
     rank = memoRank
 
+## A text search over two fields in one index (compiler plan 0049): a
+## term's words may begin a word of either.
+aggregate Contact
+  id uuid
+  person string
+  phone string?
+  rank int
+
+  @text
+  index lookup(person, phone)
+
+  command(admin) Note(contactPerson string, contactPhone string?, contactRank int)
+    noted(contactPerson: contactPerson, contactPhone: contactPhone, contactRank: contactRank)
+
+  event noted(contactPerson string, contactPhone string?, contactRank int)
+    person = contactPerson
+    phone = contactPhone
+    rank = contactRank
+
 ## The key of a tally: a day and a kind
 value TallyKey
   day date

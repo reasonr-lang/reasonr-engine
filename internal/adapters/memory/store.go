@@ -35,6 +35,7 @@ type Store struct {
 
 	mu     sync.Mutex
 	spaces map[port.Tenant]*space
+	plans  port.Plans // stores.<name>.plans: the hash plan's indexes (hashplan.go)
 
 	// analytics are the tenants' analytics rows (compiler plan 0047).
 	analyticsOnce sync.Once
@@ -110,6 +111,10 @@ type space struct {
 	// usage is the accounting of the rows by type (compiler plan 0048, O7):
 	// kept on every write and removal, recounted at each snapshot.
 	usage map[reasonr.TypeRef]*kind.MemoryUsage
+	// plans, hashed and buckets are the hash plan's (hashplan.go).
+	plans   port.Plans
+	hashed  map[reasonr.TypeRef][]*reasonr.IndexInfo
+	buckets map[hashKey]map[string]*row
 }
 
 // row is an entity or a projection row: the canonical encoding of the
@@ -129,8 +134,9 @@ type row struct {
 	sealed   []storekit.Sealed
 	blind    []blindKey
 	subjects []port.SubjectRef
-	size     int64 // the accounted bytes of its state and events
-	isize    int64 // of its unique index values
+	size     int64     // the accounted bytes of its state and events
+	isize    int64     // of its unique index values
+	hashed   []hashKey // its buckets of hash-planned indexes
 }
 
 // blindKey is the blind value of the personal index key path of a row and
@@ -181,6 +187,7 @@ func (s *Store) space(t port.Tenant) (*space, error) {
 		bySubject: map[port.SubjectRef]map[*row]bool{}, blindKeys: map[reasonr.TypeRef][]reasonr.FieldPath{},
 	}
 	sp.json = codecs.JSONOf(schema, codecs.Options{SealedPersonal: true})
+	sp.plans = s.plans
 	s.spaces[t] = sp
 	return sp, nil
 }
@@ -390,9 +397,17 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 	if err != nil {
 		return reasonr.Rows{}, err
 	}
+	text := storekit.TextIndex(sp.schema.Type(q.Type), q.Index, q.Where)
 	var found []*row
-	for _, r := range sp.rows[q.Type] {
-		if storekit.Matches(r.a, r.state, r.id, a, where) && blindMatch(r.blind, blind) {
+	candidates := sp.rows[q.Type]
+	if hc, ok := sp.hashCandidates(a, q, where); ok {
+		candidates = make(map[string]*row, len(hc))
+		for _, r := range hc {
+			candidates[r.key] = r
+		}
+	}
+	for _, r := range candidates {
+		if storekit.MatchesText(r.a, r.state, r.id, a, where, text) && blindMatch(r.blind, blind) {
 			found = append(found, r)
 		}
 	}

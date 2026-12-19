@@ -46,6 +46,9 @@ func (m *model) encodeRow(ctx context.Context, seal *pii.Sealer, t *table, a *re
 	for i := range t.keys {
 		k := &t.keys[i]
 		v := storekit.At(a, state, id, k.path)
+		if len(k.more) > 0 {
+			v = a.String(storekit.TextOf(a, state, id, append([]reasonr.FieldPath{k.path}, k.more...)))
+		}
 		if k.Kind != port.ColBlind {
 			if row.Keys[i], err = m.scalar(a, k.Kind, k.typ, v); err != nil {
 				return row, err

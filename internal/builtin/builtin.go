@@ -43,13 +43,16 @@ func init() {
 		if err := n.Only("type", "plans"); err != nil {
 			return nil, err
 		}
-		if _, err := port.ParsePlans(n); err != nil { // memory keeps no physical plans
+		plans, err := port.ParsePlans(n) // memory applies the hash plan (compiler plan 0049)
+		if err != nil {
 			return nil, fmt.Errorf("memory: %w", err)
 		}
+		st := memory.NewStore(d.Catalog)
 		if d.KMS != nil {
-			return memory.NewStoreKMS(d.Catalog, d.KMS), nil
+			st = memory.NewStoreKMS(d.Catalog, d.KMS)
 		}
-		return memory.NewStore(d.Catalog), nil
+		st.SetPlans(plans)
+		return st, nil
 	}, registry.PersonalData)
 	registry.RegisterHub("memory", func(n *config.Node, _ registry.Deps) (port.HubLink, error) {
 		return nil, n.Only("type")

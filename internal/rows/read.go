@@ -115,7 +115,7 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 		// Conditions on personal fields go over the decrypted values.
 		matched := all[:0]
 		for _, r := range all {
-			if storekit.Matches(a, r.State, r.ID, a, q.Where) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
+			if storekit.MatchesText(a, r.State, r.ID, a, q.Where, storekit.TextIndex(tb.ti, q.Index, q.Where)) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
 				matched = append(matched, r)
 			}
 		}
@@ -168,7 +168,7 @@ func (m *model) query(tb *table, a *reasonr.Arena, q *reasonr.FindSpec, where []
 		if c.Op == reasonr.OpMatches {
 			// Text search: the store searches its words column, or the
 			// rows are matched here (storekit.Matches).
-			col, ok := tb.words(c.Field)
+			col, ok := tb.wordsOf(storekit.TextIndex(tb.ti, q.Index, q.Where), c.Field)
 			if !matches || !ok {
 				return nil, false, nil
 			}

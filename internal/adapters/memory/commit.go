@@ -402,6 +402,7 @@ func (sp *space) uniqueKey(a *reasonr.Arena, t reasonr.TypeRef, in *reasonr.Inde
 // index, removing the previous ones.
 func (sp *space) index(r *row) error {
 	sp.unindex(r)
+	sp.hashRow(r)
 	ti := sp.schema.Type(r.t)
 	for ix := range ti.Indexes {
 		in := &ti.Indexes[ix]
@@ -423,6 +424,7 @@ func (sp *space) index(r *row) error {
 
 // unindex removes the values of a row's unique indexes.
 func (sp *space) unindex(r *row) {
+	sp.unhashRow(r)
 	for _, uk := range r.uniq {
 		if sp.uniq[uk] == r.key {
 			delete(sp.uniq, uk)
