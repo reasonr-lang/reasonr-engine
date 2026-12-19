@@ -53,7 +53,7 @@ func (s *Store) History(_ context.Context, tenant port.Tenant, a *reasonr.Arena,
 		if err != nil {
 			return nil, "", err
 		}
-		rec.Seq = i
+		rec.Seq, rec.By = i, ev.By
 		recs = append(recs, rec)
 	}
 	return kind.HistoryPage(s.withArchive(tenant, t, reasonr.AppendValue(nil, a, id), before, recs, size), size)
@@ -87,7 +87,7 @@ func (s *Store) journalHistory(tenant port.Tenant, units []kind.CommittedUnit, a
 				if err != nil {
 					return nil, "", err
 				}
-				rec.Seq = int(ev.Seq)
+				rec.Seq, rec.By = int(ev.Seq), u.By
 				recs = append(recs, rec)
 			}
 		}

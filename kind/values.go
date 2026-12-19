@@ -80,6 +80,10 @@ type Unit struct {
 	// (compiler plan 0048, §4): its consumers' deliveries and its external
 	// requests continue the trace; "" — not traced.
 	Trace string
+	// By is who made the unit of work (compiler plan 0049): an actor
+	// (Context.Type:id), "role r", "timer", "migration"; its events'
+	// history names it.
+	By string
 }
 
 // CommittedUnit is a committed unit of work in the effect stream: what
@@ -107,6 +111,8 @@ type CommittedUnit struct {
 	Contexts []string
 	// Trace is Unit.Trace: the traceparent of the call that committed it.
 	Trace string
+	// By is Unit.By: who made it.
+	By string
 }
 
 // EntityEvents are the events of one entity in a unit of work.

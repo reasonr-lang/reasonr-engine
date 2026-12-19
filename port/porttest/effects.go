@@ -269,6 +269,7 @@ func RunEvents(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	log := s.(port.EventLog)
 	all := []port.EventRecord{event(T1, 1, 0, "placed"), event(T1, 1, 1, "paid"), event(T2, 2, 0, "placed"), event(T1, 3, 0, "shipped")}
+	all[0].By, all[1].By, all[3].By = "Shop.Customer:c1", "Shop.Customer:c1", "role admin" // who made the units (compiler plan 0049)
 	must(t, log.Append(ctx(t), all[:2]))
 	must(t, log.Append(ctx(t), all[2:]))
 	must(t, log.Append(ctx(t), all[3:])) // a repeated append changes nothing
@@ -291,7 +292,7 @@ func RunEvents(t *testing.T, open Open) {
 	for i, e := range got {
 		w := all[i]
 		if e.Tenant != w.Tenant || e.Position != w.Position || e.Seq != w.Seq || e.Type != w.Type || !sameJSON(e.ID, w.ID) ||
-			e.Name != w.Name || !sameJSON(e.Args, w.Args) || !e.At.Equal(w.At) {
+			e.Name != w.Name || !sameJSON(e.Args, w.Args) || !e.At.Equal(w.At) || e.By != w.By {
 			t.Fatalf("event %d: %+v", i, e)
 		}
 	}
@@ -323,6 +324,9 @@ func runHistory(t *testing.T, s any) {
 				t.Fatalf("the time of %s: %v", e.Name, e.At)
 			}
 			out = append(out, e.Name)
+			if e.Name == "shipped" && e.By != "role admin" {
+				t.Fatalf("who made %s: %q", e.Name, e.By)
+			}
 		}
 		return out
 	}

@@ -290,7 +290,7 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 					return err
 				}
 				events = append(events, port.EventRecord{Tenant: u.Tenant, Position: u.Position, Entity: ei, Seq: int(ev.Seq),
-					Type: ti.Name, ID: id, Version: ee.Version, Name: mi.Name, Args: args, Sealed: sv, At: u.At})
+					Type: ti.Name, ID: id, Version: ee.Version, Name: mi.Name, Args: args, Sealed: sv, At: u.At, By: u.By})
 			}
 		}
 	}

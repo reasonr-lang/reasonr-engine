@@ -352,6 +352,9 @@ type EventRecord struct {
 	Args     []byte // canonical JSON, personal ones null
 	Sealed   []byte
 	At       time.Time
+	// By is who made the event's unit of work (compiler plan 0049); "" —
+	// not kept.
+	By string
 }
 
 // EventLog is the event store; it gives the bus its events (EventFeed).

@@ -289,6 +289,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		res.Notifications = k.address(out, call.Caller, call.Arena)
 		u := k.unit(s, call.Now, out, key, fired, res)
 		u.Offset = port.Offset(ctx)
+		u.By = By(s, call.Caller, call.Arena)
 		cctx, cspan := k.cfg.Tracer.Start(ctx, "commit", obs.SpanInternal)
 		u.Trace = obs.TraceParentOf(cctx)
 		if u.Trace == "" {
@@ -608,4 +609,38 @@ func (k *Kernel) changed(ctx context.Context, tenant port.Tenant, s *reasonr.Sch
 	if err := k.cfg.Hub.Publish(ctx, tenant, a, []reasonr.Notification{n}); err != nil {
 		k.log.Warn("the change signal not passed to the hub", "tenant", string(tenant), "error", err)
 	}
+}
+
+// By names the maker of a unit of work for its history (compiler plan
+// 0049): an actor as Context.Type:id, else its roles ("role admin"), else
+// a timer, a migration or an ACL's reaction, the test runner, a fake.
+func By(s *reasonr.Schema, c reasonr.Caller, a *reasonr.Arena) string {
+	if c.Subject.Kind == reasonr.KindID && a != nil {
+		if ti := s.Type(c.Subject.Type); ti != nil {
+			return ti.Name + ":" + idText(a, c.Subject)
+		}
+	}
+	if len(c.Roles) > 0 {
+		return "role " + strings.Join(c.Roles, ",")
+	}
+	switch c.Kind {
+	case reasonr.CallerTimer:
+		return "timer"
+	case reasonr.CallerMigration:
+		return "migration"
+	case reasonr.CallerTest:
+		return "test"
+	case reasonr.CallerFake:
+		return "fake"
+	}
+	return ""
+}
+
+// idText is an identifier's text: a uuid's, a string's, a number's.
+func idText(a *reasonr.Arena, id reasonr.Value) string {
+	f := a.Format(id)
+	if i := strings.IndexByte(f, '('); i >= 0 && strings.HasSuffix(f, ")") {
+		f = f[i+1 : len(f)-1]
+	}
+	return strings.Trim(f, `"`)
 }

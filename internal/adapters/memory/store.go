@@ -165,6 +165,7 @@ type storedEvent struct {
 	Name     reasonr.MethodRef
 	Args     []byte
 	Sealed   []storekit.Sealed
+	By       string // who made its unit of work
 }
 
 // kit returns the row for storekit comparisons.

@@ -111,7 +111,7 @@ func (s *Store) Apply(ctx context.Context, tenant port.Tenant, pos port.Position
 				return err
 			}
 		}
-		if err := sp.apply(a, p, pos, time.Time{}); err != nil {
+		if err := sp.apply(a, p, pos, time.Time{}, ""); err != nil {
 			return err
 		}
 		if p.deleted {
@@ -183,7 +183,7 @@ func (j *Events) append(units []kind.CommittedUnit, sealed [][]byte) {
 			j.sealed = append(j.sealed, sealed[ui])
 		}
 		a := reasonr.NewArena()
-		cu := kind.CommittedUnit{Tenant: u.Tenant, Position: u.Position, At: u.At, Arena: a}
+		cu := kind.CommittedUnit{Tenant: u.Tenant, Position: u.Position, At: u.At, Arena: a, By: u.By}
 		for _, ee := range u.Entities {
 			ee.ID = a.Copy(u.Arena, ee.ID)
 			evs := make([]reasonr.Event, len(ee.Events))

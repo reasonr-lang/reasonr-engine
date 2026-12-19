@@ -92,7 +92,7 @@ func HistoryPage(recs []port.EventRecord, size int) ([]reasonr.HistoryEntry, str
 		if err != nil {
 			return nil, "", fmt.Errorf("history: %s.%s: %w", r.Type, r.Name, err)
 		}
-		out[i] = reasonr.HistoryEntry{Event: r.Name, At: r.At, Args: args}
+		out[i] = reasonr.HistoryEntry{Event: r.Name, At: r.At, Args: args, By: r.By}
 	}
 	return out, next, nil
 }
