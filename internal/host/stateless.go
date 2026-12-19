@@ -386,8 +386,14 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		deps.Files = files.Test{FileStore: deps.Files} // the tests' files pass without content
 	}
 	e.Files = deps.Files
-	if cfg.Gateway != "" {
+	switch {
+	case cfg.Gateway != "":
 		e.GatewayAPI, _ = url.Parse(cfg.Gateway) // checked by the configuration
+	case os.Getenv("REASONR_GATEWAY_API") != "":
+		// The deployment's: every process reads one engine.yaml.
+		if u, err := url.Parse(os.Getenv("REASONR_GATEWAY_API")); err == nil && u.Host != "" {
+			e.GatewayAPI = u
+		}
 	}
 	async, byStore, err := placeProjections(cfg, programs, stores)
 	if err != nil {
@@ -823,7 +829,7 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		}
 	} else if slices.Contains(roles, "gateway") {
 		if e.GatewayAPI == nil {
-			return errors.New("the gateway role: set gateway.api — the address of the api role its writes go to")
+			return errors.New("the gateway role: set gateway.api (or REASONR_GATEWAY_API) — the address of the api role its writes go to")
 		}
 		x := e.Executor
 		if x == nil {
