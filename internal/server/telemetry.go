@@ -327,6 +327,7 @@ func telemetryLog(ctx context.Context, args []string, stdout, stderr io.Writer) 
 // calls' objectives and of the configuration's defaults.
 func telemetryRules(args []string, stdout, stderr io.Writer) int {
 	c := newCommon("telemetry rules", stderr)
+	c.modelsOnly = true
 	if err := c.fs.Parse(args); err != nil {
 		return 2
 	}
@@ -375,6 +376,7 @@ func (c *common) objectives() obs.Objectives {
 // telemetryDashboards writes Grafana's dashboards of the models into a directory.
 func telemetryDashboards(args []string, stdout, stderr io.Writer) int {
 	c := newCommon("telemetry dashboards", stderr)
+	c.modelsOnly = true
 	out := c.fs.String("out", "", "the directory of the dashboards' JSON files")
 	if code := c.load(args, stderr, false); code != 0 {
 		return code

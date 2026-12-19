@@ -171,10 +171,13 @@ type common struct {
 	cfg      *config.Config
 	log      *slog.Logger
 	switches *obs.Switches // the logs' run-time switches the logger follows
-	models   []*modelInfo
-	module   *reasonr.Module
-	programs *kernel.Programs
-	engine   *host.Engine
+	// models only: the configuration's checks against the deployment
+	// (reasonrd telemetry rules, dashboards) are not run.
+	modelsOnly bool
+	models     []*modelInfo
+	module     *reasonr.Module
+	programs   *kernel.Programs
+	engine     *host.Engine
 	// snap is the snapshot of the model files the engine was built from
 	// (reasonrd dev).
 	snap string
@@ -265,6 +268,9 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 	models := map[string]*reasonr.Model{}
 	for _, mi := range c.models {
 		models[mi.name] = mi.model
+	}
+	if c.modelsOnly {
+		return 0
 	}
 	problems := check.Check(c.cfg, models, check.Options{Test: test})
 	for _, p := range problems {
