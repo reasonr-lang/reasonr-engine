@@ -88,6 +88,8 @@ type Engine struct {
 	HealthAddr string
 	Prometheus *telemetry.Prometheus
 	process    *obs.Process // nil — no metrics
+	// Switches are the run-time switches of the logs and the traces; nil — none.
+	Switches *obs.Switches
 	// Requests are the transports of external requests and the send
 	// settings: the effect stream of a kind sends with them (Host.Effects);
 	// nil — the main store does not keep external requests.
@@ -179,6 +181,10 @@ type Options struct {
 	Models map[string]reasonr.Interpreter
 	// UI holds the model interfaces for the app API; nil — none.
 	UI ports.UICatalog
+	// Switches are the logs' and traces' run-time switches the logger
+	// follows (compiler plan 0048, §5): Build gives them the main store;
+	// nil — none.
+	Switches *obs.Switches
 }
 
 // Build builds the engine from the configuration for the tenant programs.
@@ -307,6 +313,16 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	}
 	for i := range e.mainStores {
 		e.mainStores[i].Coordinator = e.coordinatorOf(e.mainStores[i].Store)
+	}
+	if sw := opts.Switches; sw != nil {
+		// The switches live in the environment's main store: a restart keeps them.
+		if ts, ok := rows.As[port.TelemetryStore](stores[cfg.State]); ok {
+			sw.Store, sw.Log = ts, log
+			if err := sw.Load(context.Background()); err != nil {
+				log.Warn("telemetry switches not read", "error", err)
+			}
+		}
+		e.Switches = sw
 	}
 	if sh, ok := main.(pii.Shared); ok { // RFC §31.2: one set of keys for every store
 		ring := sh.Keyring()
@@ -802,6 +818,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 	}
 	if e.Features != nil && e.Features.Store != nil {
 		start("features", e.Features.Run)
+	}
+	if e.Switches != nil && e.Switches.Store != nil {
+		start("telemetry", e.Switches.Run)
 	}
 	if e.process != nil {
 		e.process.Up(roles)

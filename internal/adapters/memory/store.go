@@ -40,13 +40,15 @@ type Store struct {
 	analyticsOnce sync.Once
 	analytics     *Analytics
 	position      port.Position
-	outbox        []outboxEntry        // values in their own arenas, personal ones as ciphertexts
-	wake          chan struct{}        // closes on a new outbox entry
-	timerSeq      uint64               // the timer scheduling order
-	events        *Events              // the event store, when Store is an EventStore
-	forgets       []port.Forgotten     // the forget journal, when Store is a port.ForgetLog
-	features      []port.FeatureRule   // the feature flag rollout (port.FeatureStore)
-	flagLog       []port.FeatureChange // the rollout change journal
+	outbox        []outboxEntry          // values in their own arenas, personal ones as ciphertexts
+	wake          chan struct{}          // closes on a new outbox entry
+	timerSeq      uint64                 // the timer scheduling order
+	events        *Events                // the event store, when Store is an EventStore
+	forgets       []port.Forgotten       // the forget journal, when Store is a port.ForgetLog
+	features      []port.FeatureRule     // the feature flag rollout (port.FeatureStore)
+	flagLog       []port.FeatureChange   // the rollout change journal
+	switches      []port.TelemetrySwitch // the logs' and traces' run-time switches (port.TelemetryStore)
+	switchLog     []port.TelemetryChange // their journal
 
 	archMu  sync.Mutex
 	archive map[port.Tenant][]archived // the imported history (kind.HistoryImporter)

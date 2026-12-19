@@ -170,6 +170,7 @@ type common struct {
 	adjust   func(*config.Config) error
 	cfg      *config.Config
 	log      *slog.Logger
+	switches *obs.Switches // the logs' run-time switches the logger follows
 	models   []*modelInfo
 	module   *reasonr.Module
 	programs *kernel.Programs
@@ -240,10 +241,18 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 	if level == "" && test {
 		level = "info" // a model's author reads the engine's work in dev
 	}
-	if c.log, err = telemetry.Logger(stderr, c.cfg.Logs.Format, level); err != nil {
+	if level != "" {
+		if _, err := obs.ParseLevel(level); err != nil {
+			fmt.Fprintf(stderr, "reasonrd: telemetry.logs.level: %v\n", err)
+			return 2
+		}
+	}
+	c.switches = obs.NewSwitches(nil, level, 0)
+	if c.log, err = obs.NewLogger(stderr, c.cfg.Logs.Format, c.switches); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
 	}
+	c.log = c.log.With("process", telemetry.Process())
 	if c.module, c.programs, c.models, err = loadModels(*c.modelDir, c.cfg.Tenants, test, realSystems(c.cfg), stderr); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 1
@@ -280,7 +289,7 @@ func (c *common) build(ctx context.Context, stderr io.Writer, test bool) int {
 		c.addTestModels(models, stderr)
 	}
 	var err error
-	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Test: test, Models: models, UI: c.uiCatalog()}); err != nil {
+	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Test: test, Models: models, UI: c.uiCatalog(), Switches: c.switches}); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
 	}

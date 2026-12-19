@@ -31,11 +31,11 @@ func Logger(w io.Writer, format, level string) (*slog.Logger, error) {
 	default:
 		return nil, fmt.Errorf("telemetry: unknown log format %q (text, json)", format)
 	}
-	return slog.New(h).With("process", process()), nil
+	return slog.New(h).With("process", Process()), nil
 }
 
-// process names this process in the logs: the host and the process id.
-func process() string {
+// Process names this process in the logs: the host and the process id.
+func Process() string {
 	host, _ := os.Hostname()
 	return host + "/" + strconv.Itoa(os.Getpid())
 }

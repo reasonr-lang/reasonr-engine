@@ -96,6 +96,7 @@ func RunStore(t *testing.T, open Open) {
 	_, keys := probe.(port.KeyStore)
 	_, coord := probe.(port.Coordinator)
 	_, features := probe.(port.FeatureStore)
+	_, telemetry := probe.(port.TelemetryStore)
 	_, forget := probe.(port.ForgetLog)
 	_, transfer := probe.(port.Transfer)
 	_, sink := probe.(port.RowSink)
@@ -112,6 +113,7 @@ func RunStore(t *testing.T, open Open) {
 	run("RowSink", rows && schemas && sink, RunRowSink)
 	run("Coordinator", coord, RunCoordinator)
 	run("Features", features, RunFeatures)
+	run("Telemetry", telemetry, RunTelemetry)
 	run("ForgetLog", forget, RunForgetLog)
 }
 

@@ -99,7 +99,7 @@ func (c *common) openFeatures(ctx context.Context, args []string, stderr io.Writ
 		models[mi.name] = mi.model
 	}
 	var err error
-	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Models: models}); err != nil {
+	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Models: models, Switches: c.switches}); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return nil, 2
 	}
