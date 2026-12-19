@@ -799,14 +799,16 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		for _, l := range e.Listeners {
 			start("api", func(ctx context.Context) error { return l.Serve(ctx, x, e.Edge) })
 		}
-		if e.MetricsAddr != "" && e.Prometheus != nil {
-			start("metrics", e.serveMetrics)
-		}
 		if e.Files != nil {
 			start("files", e.sweepFiles)
 		}
 	} else if e.HealthAddr != "" {
 		start("health", e.serveHealth)
+	}
+	// The metrics' own address serves every process, whatever its roles:
+	// the monitoring scrapes the dispatch's and the timers' too (compiler plan 0048).
+	if e.MetricsAddr != "" && e.Prometheus != nil {
+		start("metrics", e.serveMetrics)
 	}
 	if e.kind != nil {
 		for _, kr := range e.kind.Roles() {
