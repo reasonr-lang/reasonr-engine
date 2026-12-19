@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -75,6 +76,24 @@ func (m *model) shardWrite(t *table, a *reasonr.Arena, id, inc reasonr.Value, fi
 		return port.RowWrite{}, false, nil
 	}
 	return m.shardRow(t, a, id, inc, mine, rand.IntN(t.nShards))
+}
+
+// addedWrite adds the increments of a write that is not blind to a shard
+// of the entity at random.
+func (m *model) addedWrite(t *table, a *reasonr.Arena, id reasonr.Value, added []reasonr.FieldValue) (port.RowWrite, error) {
+	vals := make([]reasonr.Value, len(t.ti.Fields))
+	for i := range t.ti.Fields {
+		vals[i] = reasonr.Zero(t.ti.Fields[i].Type.Kind)
+	}
+	var fields []reasonr.FieldRef
+	for _, fv := range added {
+		if int(fv.Field) < len(vals) && slices.Contains(t.sharded, fv.Field) {
+			vals[fv.Field] = fv.Value
+			fields = append(fields, fv.Field)
+		}
+	}
+	w, _, err := m.shardRow(t, a, id, a.Record(t.ti.Ref, vals...).Value(), fields, rand.IntN(t.nShards))
+	return w, err
 }
 
 // shardRow is the write of shard n of an entity: the fields' values of

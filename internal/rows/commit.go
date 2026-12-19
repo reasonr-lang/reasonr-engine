@@ -74,6 +74,14 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 				if sharded {
 					rec.Writes = append(rec.Writes, sw)
 				}
+			} else if tb.shards != nil && len(ch.Added) > 0 {
+				// A write that reads the record adds to its sharded counters
+				// too (an ACL's reaction): their increments go to a shard.
+				sw, err := m.addedWrite(tb, u.Arena, ch.ID, ch.Added)
+				if err != nil {
+					return 0, err
+				}
+				rec.Writes = append(rec.Writes, sw)
 			}
 			rec.Writes = append(rec.Writes, w)
 			versions[i] = ch.Version + 1
