@@ -187,7 +187,7 @@ func (h *hostOf) Effects(c kind.EffectsConfig) (*kind.Effects, error) {
 	var sender *dispatch.Sender
 	if old := e.Requests; old != nil && c.Requests != nil {
 		sender = &dispatch.Sender{Queue: c.Requests, Default: old.Default, Systems: old.Systems, Catalog: c.Catalog,
-			Workers: old.Workers, Retry: old.Retry, Log: old.Log, Metrics: old.Metrics}
+			Workers: old.Workers, Retry: old.Retry, Log: old.Log, Metrics: old.Metrics, Tracer: old.Tracer}
 		// The fake transport of test mode also runs the fake calls.
 		transports := []ports.Transport{old.Default}
 		names := make([]string, 0, len(old.Systems))
