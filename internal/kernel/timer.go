@@ -38,8 +38,10 @@ func (k *Kernel) Fire(ctx context.Context, t *kind.LeasedTimer) (*kind.CommandRe
 	}
 	call := reasonr.CommandCall{
 		Entity: t.Entity, ID: t.EntityID, Command: t.Command, Args: t.Args, Arena: t.Arena,
-		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: now, Contexts: k.contexts(),
+		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: now,
+		Contexts: k.group(interp.Schema(), contextOf(interp.Schema(), t.Entity)),
 	}
+	ctx = kind.WithContext(ctx, contextOf(interp.Schema(), t.Entity))
 	k.features(t.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	timerName := k.commandName(interp.Schema(), t)
 	ctx, span := k.cfg.Tracer.Start(obs.WithCall(ctx, t.Tenant, timerName), "timer "+timerName, obs.SpanInternal)
@@ -103,7 +105,8 @@ func (k *Kernel) PrepareTimer(ctx context.Context, t *kind.LeasedTimer) (*kind.C
 	ctx = port.WithOffset(ctx, t.Offset)
 	call := reasonr.CommandCall{
 		Entity: t.Entity, ID: t.EntityID, Command: t.Command, Args: t.Args, Arena: t.Arena,
-		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: k.clock.Now(t.Tenant).Add(t.Offset), Contexts: k.contexts(),
+		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: k.clock.Now(t.Tenant).Add(t.Offset),
+		Contexts: k.group(interp.Schema(), contextOf(interp.Schema(), t.Entity)),
 	}
 	k.features(t.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	if res, err := k.prepare(ctx, interp, t.Tenant, &call); res != nil || err != nil {

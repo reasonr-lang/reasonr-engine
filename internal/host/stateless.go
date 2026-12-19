@@ -60,6 +60,10 @@ type Engine struct {
 	// name: a tenant's analytics move to one of them.
 	AnalyticsStores map[string]kind.Analytics
 	kind            kind.Engine // the engine kind opened on this host
+	// served are the bounded contexts this process serves (nil — all): the
+	// ACL consumer's name.
+	served []string
+	events bool // the effect streams write an event store (events:)
 	// GatewayAPI is the api role's address a gateway forwards its writes to
 	// (gateway.api); nil — none set.
 	GatewayAPI *url.URL
@@ -323,6 +327,46 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		e.closer(e.router)
 		e.Store = e.router
 	}
+	if len(cfg.ContextMain) > 0 {
+		// Bounded contexts with main stores of their own (compiler plan
+		// 0050): a call routed by its type's context, each store with its
+		// own effect stream, timers and keys.
+		byContext := map[string]kind.UnitStore{}
+		names := make([]string, 0, len(cfg.ContextMain))
+		for cx := range cfg.ContextMain {
+			names = append(names, cx)
+		}
+		slices.Sort(names)
+		for _, cx := range names {
+			name := cfg.ContextMain[cx]
+			if name == cfg.State {
+				continue
+			}
+			st, ok := stores[name].(kind.UnitStore)
+			if !ok {
+				_ = e.Close()
+				return nil, fmt.Errorf("contexts.%s.main: store %q cannot be a main store (no UnitStore)", cx, name)
+			}
+			if err := ownStoreContext(programs, cx); err != nil {
+				_ = e.Close()
+				return nil, err
+			}
+			byContext[cx] = st
+			if !isMain[name] {
+				isMain[name] = true
+				e.mainStores = append(e.mainStores, kind.MainStore{Name: name, Store: st})
+			}
+		}
+		if len(byContext) > 0 {
+			e.Store = newContextMain(e.Store, byContext, programs)
+			logSplitReactions(log, programs, cfg.ContextMain)
+		}
+	}
+	if len(cfg.ContextsOff) > 0 {
+		// contexts as a map: every context but those of serve: false.
+		cfg.Contexts = servedContexts(programs, cfg.ContextMain, cfg.ContextsOff)
+	}
+	e.served, e.events = cfg.Contexts, cfg.Events != ""
 	for i := range e.mainStores {
 		e.mainStores[i].Coordinator = e.coordinatorOf(e.mainStores[i].Store)
 	}
@@ -400,6 +444,14 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		return nil, err
 	}
 	e.projections = async
+	for name := range async {
+		// A context's own store keeps its projections in its units of work:
+		// an asynchronous one's applied positions would mix two streams.
+		if cx, _, ok := strings.Cut(name, "."); ok && cfg.ContextMain[cx] != "" && cfg.ContextMain[cx] != cfg.State {
+			_ = e.Close()
+			return nil, fmt.Errorf("projections.%s: %s has a main store of its own (contexts.%s.main), whose projections stay in it", name, cx, cx)
+		}
+	}
 	if err := e.buildDispatcher(cfg, programs, stores, byStore, deps, opts.Clock); err != nil {
 		_ = e.Close()
 		return nil, err
@@ -434,6 +486,10 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		hub = test.Hub
 		test.Timers = e.Timers
 		test.Effects, _ = main.(kind.EffectSource)
+		if cm, ok := e.Store.(*contextMain); ok {
+			test.Effects = cm // every store's outbox (plan 0050)
+			test.Settle = e.settle
+		}
 		test.Store = e.Store
 		for _, st := range stores {
 			if d, ok := st.(testapi.Dropper); ok {
@@ -506,7 +562,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		Programs: programs, Store: e.Store, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
 		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
-		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
+		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, ContextMain: cfg.ContextMain, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
 		Files: deps.Files, FileLinks: deps.FileLinks, Changes: changes,
 	}
 	if e.Requests != nil {
@@ -561,13 +617,16 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		if u, ok := e.Analytics.(interface{ UseReader(kind.Reader) }); ok {
 			u.UseReader(e.Store)
 		}
-		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.tenantCoordinator}
+		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.positionCoordinator}
 	}
 	if h, ok := stores[cfg.Events].(kind.History); ok && cfg.Events != "" {
 		if e.router != nil {
 			h = e.router // the events are in each tenant's main store
 		}
-		kc.Events = eventLog{store: h, coord: e.tenantCoordinator}
+		if cm, ok := e.Store.(*contextMain); ok && cfg.Events == cfg.State {
+			h = cm // a context's own store keeps its events (plan 0050)
+		}
+		kc.Events = eventLog{store: h, coord: e.positionCoordinator}
 		e.History = h
 	} else {
 		e.History = e.Store
@@ -893,7 +952,7 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 // the tenant's main store's stream.
 type eventLog struct {
 	store kind.History
-	coord func(port.Tenant) port.Coordinator
+	coord func(port.Tenant, port.Position) (port.Coordinator, port.Position)
 }
 
 func (l eventLog) History(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value, size int, cursor string) ([]reasonr.HistoryEntry, string, error) {
@@ -901,15 +960,16 @@ func (l eventLog) History(ctx context.Context, tenant port.Tenant, a *reasonr.Ar
 }
 
 func (l eventLog) Reached(ctx context.Context, t port.Tenant, after port.Position) (bool, error) {
-	pos, err := l.coord(t).Cursor(ctx, dispatch.EventsConsumer)
-	return pos >= after, err
+	coord, at := l.coord(t, after)
+	pos, err := coord.Cursor(ctx, dispatch.EventsConsumer)
+	return pos >= at, err
 }
 
 // analyticsLog is the analytics store a kernel reads, its rows reached by
 // the analytics consumer's cursor (compiler plan 0047).
 type analyticsLog struct {
 	store kind.Analytics
-	coord func(port.Tenant) port.Coordinator
+	coord func(port.Tenant, port.Position) (port.Coordinator, port.Position)
 }
 
 func (l analyticsLog) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
@@ -921,8 +981,9 @@ func (l analyticsLog) AggregateStream(ctx context.Context, tenant port.Tenant, a
 }
 
 func (l analyticsLog) Reached(ctx context.Context, t port.Tenant, after port.Position) (bool, error) {
-	pos, err := l.coord(t).Cursor(ctx, kind.AnalyticsConsumer)
-	return pos >= after, err
+	coord, at := l.coord(t, after)
+	pos, err := coord.Cursor(ctx, kind.AnalyticsConsumer)
+	return pos >= at, err
 }
 
 // coordinator is the coordinator of the main store's effect stream and the
@@ -951,6 +1012,23 @@ func (e *Engine) coordinatorOf(st kind.UnitStore) port.Coordinator {
 		e.coords[st] = memory.NewCoordinator()
 	}
 	return e.coords[st]
+}
+
+// positionCoordinator is the coordinator of the stream a position is of:
+// a bounded context's own store's by its number (compiler plan 0050),
+// else the tenant's main store's; and the stream's own position.
+func (e *Engine) positionCoordinator(t port.Tenant, after port.Position) (port.Coordinator, port.Position) {
+	if cm, ok := e.Store.(*contextMain); ok {
+		if i, raw := kind.SplitPosition(after); i > 0 {
+			st := cm.storeAt(i)
+			for _, ms := range e.mainStores {
+				if ms.Store == st {
+					return ms.Coordinator, raw
+				}
+			}
+		}
+	}
+	return e.tenantCoordinator(t), after
 }
 
 // tenantCoordinator is the coordinator of a tenant's main store's stream:
@@ -1165,4 +1243,146 @@ func (e *Engine) buildTracer(cfg *config.Config, log *slog.Logger) error {
 	e.otlp = &obs.OTLP{Endpoint: endpoint, Service: service, Log: log}
 	e.Tracer = &obs.Tracer{Switches: e.Switches, Export: e.otlp.Export, Service: service}
 	return nil
+}
+
+// ownStoreContext checks that a bounded context may have a main store of
+// its own: it keeps no sensitive data, whose subjects' keys stay in the
+// tenant's store for now (compiler plan 0050).
+func ownStoreContext(programs *kernel.Programs, cx string) error {
+	for _, t := range programs.Tenants() {
+		s, err := programs.Schema(t)
+		if err != nil {
+			return err
+		}
+		for i := range s.Types {
+			ti := &s.Types[i]
+			if !strings.HasPrefix(ti.Name, cx+".") {
+				continue
+			}
+			sensitive := false
+			for j := range ti.Fields {
+				sensitive = sensitive || ti.Fields[j].Personal != nil
+			}
+			for j := range ti.Methods {
+				for k := range ti.Methods[j].Params {
+					sensitive = sensitive || ti.Methods[j].Params[k].Personal != nil
+				}
+			}
+			if sensitive {
+				return fmt.Errorf("contexts.%s.main: %s keeps sensitive data, whose keys stay in the tenant's main store: a context with a store of its own keeps none yet", cx, ti.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// servedContexts are the models' bounded contexts but those off.
+func servedContexts(programs *kernel.Programs, named map[string]string, off []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(c string) {
+		if c != "" && !seen[c] && !slices.Contains(off, c) {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for _, t := range programs.Tenants() {
+		s, err := programs.Schema(t)
+		if err != nil {
+			continue
+		}
+		for i := range s.Types {
+			if cx, _, ok := strings.Cut(s.Types[i].Name, "."); ok {
+				add(cx)
+			}
+		}
+	}
+	for c := range named {
+		add(c)
+	}
+	slices.Sort(out)
+	if out == nil {
+		out = []string{}
+	}
+	return out
+}
+
+// settle waits until the ACL consumer of every main store's effect stream
+// has delivered every unit (bounded contexts with stores of their own,
+// compiler plan 0050): a test's next step sees the reactions that crossed
+// between stores. moved — some were waited for.
+func (e *Engine) settle(ctx context.Context) (moved bool, err error) {
+	// The ACL reactions, and what their units write in another store's
+	// stream: its events and analytics rows.
+	names := []string{(&dispatch.ACL{Contexts: e.served}).Name()}
+	if e.events {
+		names = append(names, dispatch.EventsConsumer)
+	}
+	if e.Analytics != nil {
+		names = append(names, kind.AnalyticsConsumer)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		pending := false
+		for _, ms := range e.mainStores {
+			src, ok := ms.Store.(kind.EffectSource)
+			if !ok || ms.Coordinator == nil {
+				continue
+			}
+			for _, name := range names {
+				cursor, err := ms.Coordinator.Cursor(ctx, name)
+				if err != nil {
+					return moved, err
+				}
+				units, err := src.Read(ctx, cursor, 1)
+				if err != nil {
+					return moved, err
+				}
+				pending = pending || len(units) > 0
+			}
+		}
+		if !pending {
+			return moved, nil
+		}
+		moved = true
+		if time.Now().After(deadline) {
+			return moved, errors.New("the ACL reactions across the stores are not delivered within 10s")
+		}
+		select {
+		case <-ctx.Done():
+			return moved, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// logSplitReactions logs the ACL reactions that a bounded context's own
+// store makes asynchronous (compiler plan 0050): they ran in the unit of
+// work of the event and now run in their own, delivered from the effect
+// stream — the model must withstand the moment between.
+func logSplitReactions(log *slog.Logger, programs *kernel.Programs, stores map[string]string) {
+	seen := map[string]bool{}
+	for _, t := range programs.Tenants() {
+		s, err := programs.Schema(t)
+		if err != nil {
+			continue
+		}
+		for i := range s.Types {
+			ti := &s.Types[i]
+			from, _, ok := strings.Cut(ti.Name, ".")
+			if !ok {
+				continue
+			}
+			for j := range ti.Methods {
+				for _, to := range ti.Methods[j].ACL {
+					key := ti.Name + "." + ti.Methods[j].Name + "→" + to
+					if stores[from] != stores[to] && !seen[key] {
+						seen[key] = true
+						log.Info("an ACL reaction runs in its own unit of work: the contexts' main stores differ",
+							"event", ti.Name+"."+ti.Methods[j].Name, "reaction", to, "from", cmp.Or(stores[from], "state"), "to", cmp.Or(stores[to], "state"))
+					}
+				}
+			}
+		}
+	}
 }

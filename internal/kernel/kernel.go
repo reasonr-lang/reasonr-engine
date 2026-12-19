@@ -84,6 +84,11 @@ type Config struct {
 	// whose parts take bounded contexts from each other while they run
 	// (one moved between shards). nil from it — all.
 	ContextsOf func() []string
+	// ContextMain names the bounded contexts with main stores of their own
+	// (contexts.<C>.main, compiler plan 0050): a unit of work stays in one
+	// store — the ACL reactions of a context in another store are
+	// delivered from the effect stream, in their own unit of work.
+	ContextMain map[string]string
 	// CheckDeterminism: run each command twice and compare the results
 	// (reasonrd test --check-determinism).
 	CheckDeterminism bool
@@ -372,6 +377,11 @@ func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (out *reason
 // await waits until every asynchronous projection store of the model has
 // applied the position after; if not within ConsistencyWait — port.ErrNotReady.
 func (k *Kernel) await(ctx context.Context, tenant port.Tenant, s *reasonr.Schema, after port.Position) error {
+	if i, _ := kind.SplitPosition(after); i > 0 {
+		// A position of a bounded context's own store (plan 0050): its
+		// projections are synchronous, in its store.
+		return nil
+	}
 	var stores []kind.ProjectionStore
 	for _, ps := range k.placement(s) {
 		if ps == nil {
@@ -647,6 +657,61 @@ func (k *Kernel) local(s *reasonr.Schema, t reasonr.TypeRef) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s is in bounded context %s", port.ErrMisdirected, ti.Name, cx)
+}
+
+// group are the bounded contexts a call of context cx runs the ACL
+// reactions of in its unit of work: those the process serves whose main
+// store is cx's (plan 0050); nil — every context, as Config.Contexts.
+func (k *Kernel) group(s *reasonr.Schema, cx string) []string {
+	served := k.contexts()
+	if len(k.cfg.ContextMain) == 0 {
+		return served
+	}
+	store := k.cfg.ContextMain[cx]
+	var out []string
+	for _, c := range schemaContexts(s, k.cfg.ContextMain) {
+		if k.cfg.ContextMain[c] == store && (served == nil || slices.Contains(served, c)) {
+			out = append(out, c)
+		}
+	}
+	if out == nil {
+		out = []string{} // none here: not nil, which means all
+	}
+	return out
+}
+
+// schemaContexts are the bounded contexts of a schema's types and those
+// the configuration names.
+func schemaContexts(s *reasonr.Schema, named map[string]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(c string) {
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for i := range s.Types {
+		cx, _, _ := strings.Cut(s.Types[i].Name, ".")
+		if strings.Contains(s.Types[i].Name, ".") {
+			add(cx)
+		}
+	}
+	for c := range named {
+		add(c)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// contextOf is the bounded context of a type; "" — outside any.
+func contextOf(s *reasonr.Schema, t reasonr.TypeRef) string {
+	if ti := s.Type(t); ti != nil {
+		if cx, _, ok := strings.Cut(ti.Name, "."); ok {
+			return cx
+		}
+	}
+	return ""
 }
 
 // contexts are the bounded contexts the process serves now (Config); nil

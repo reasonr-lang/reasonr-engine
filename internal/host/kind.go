@@ -41,7 +41,7 @@ func (h *hostOf) Config() *kind.Config { return PortConfig(h.cfg) }
 
 // PortConfig is the part of engine.yaml an engine kind reads (port.Config).
 func PortConfig(c *config.Config) *kind.Config {
-	return &kind.Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts,
+	return &kind.Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts, ContextMain: c.ContextMain,
 		Tenants: c.Tenants, Limits: kind.Limits(c.Limits), Projections: c.Projections, Events: c.Events, Analytics: c.Analytics,
 		TenantAnalytics: c.TenantAnalytics, TenantMain: c.TenantMain}
 }
@@ -90,7 +90,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 // objectives and fan-out rate (port.Host.NewKernel).
 func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
 	kc := kernelConfig(c)
-	kc.SLO, kc.FanoutRate = h.cfg.SLO, h.cfg.FanoutRate
+	kc.SLO, kc.FanoutRate, kc.ContextMain = h.cfg.SLO, h.cfg.FanoutRate, h.cfg.ContextMain
 	return kernel.New(kc)
 }
 
@@ -128,7 +128,7 @@ func (h *hostOf) LocalKMS(key []byte, rand io.Reader) (port.KMS, error) {
 }
 
 func (h *hostOf) ACL(contexts []string, catalog kind.Catalog, run kind.DeliverFunc) kind.Consumer {
-	return &dispatch.ACL{Contexts: contexts, Catalog: catalog, Run: run}
+	return &dispatch.ACL{Contexts: contexts, Stores: h.cfg.ContextMain, Catalog: catalog, Run: run}
 }
 
 func (h *hostOf) ExportEntities(ctx context.Context, src kind.Reader, s *reasonr.Schema, tenant port.Tenant,

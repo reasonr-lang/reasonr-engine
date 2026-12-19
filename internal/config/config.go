@@ -89,6 +89,13 @@ type Config struct {
 	// bounded contexts; nil — all. The processes share the main store:
 	// events of other bounded contexts come from the outbox.
 	Contexts []string
+	// ContextMain names a bounded context's own main store
+	// (contexts.<C>.main, compiler plan 0050): its records, timers,
+	// outbox and sequences are there, apart from state:'s; the others'
+	// stay in state:. ContextsOff are the contexts the map names that this
+	// process does not serve (contexts.<C>.serve: false).
+	ContextMain map[string]string
+	ContextsOff []string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
 	// Demo holds the tenants with demo: true (RFC §27.5): demo data, the
@@ -234,7 +241,32 @@ func Decode(data []byte) (*Config, error) {
 	if err := root.Only(keys...); err != nil {
 		return nil, err
 	}
-	if c.Contexts, err = root.Strings("contexts"); err != nil {
+	if n := root.Get("contexts"); n != nil && n.Kind == Map {
+		// contexts: {Billing: {main: billing}, Dispatch: {serve: false}} —
+		// every bounded context is served but those of serve: false.
+		c.ContextMain = map[string]string{}
+		for i, name := range n.Keys {
+			v := n.Values[i]
+			if v.Kind != Map && v.Kind != Null {
+				return nil, errAt(v.Line, "contexts.%s: expected {main, serve}", name)
+			}
+			if err := v.Only("main", "serve"); err != nil {
+				return nil, err
+			}
+			if store, err := v.String("main", ""); err != nil {
+				return nil, err
+			} else if store != "" {
+				c.ContextMain[name] = store
+			}
+			serve, err := v.Bool("serve", true)
+			if err != nil {
+				return nil, err
+			}
+			if !serve {
+				c.ContextsOff = append(c.ContextsOff, name)
+			}
+		}
+	} else if c.Contexts, err = root.Strings("contexts"); err != nil {
 		return nil, err
 	}
 	if c.Plugins, err = root.Strings("plugins"); err != nil {

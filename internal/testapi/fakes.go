@@ -76,7 +76,7 @@ func (api *API) fake(w http.ResponseWriter, r *http.Request) {
 	res.Release()
 	if e != nil {
 		e.mu.Lock()
-		e.need = max(e.need, pos)
+		e.note(pos)
 		err = api.cascade(r.Context(), t, e)
 		e.mu.Unlock()
 		if err != nil {
@@ -93,17 +93,42 @@ func (api *API) fake(w http.ResponseWriter, r *http.Request) {
 // notifications to the initiator of these commands go to the hub journal,
 // the errors to the tenant's fake error journal. Called under e.mu.
 func (api *API) cascade(ctx context.Context, t port.Tenant, e *ephemeral) error {
+	for {
+		if err := api.cascadeOnce(ctx, t, e); err != nil || api.Settle == nil {
+			return err
+		}
+		// Reactions crossing between bounded contexts' own stores (compiler
+		// plan 0050) come from the effect stream: once they are delivered,
+		// their units may call fakes again.
+		moved, err := api.Settle(ctx)
+		if err != nil || !moved {
+			return err
+		}
+	}
+}
+
+func (api *API) cascadeOnce(ctx context.Context, t port.Tenant, e *ephemeral) error {
 	s, _ := api.Programs.Schema(t)
 	for n := 0; ; {
-		units, err := api.pending(ctx, e.cascaded, e.need)
-		if err != nil {
-			return err
+		// The outboxes in turn, until none has a unit left: a fake's
+		// command in one store may write another's (compiler plan 0050).
+		var units []kind.CommittedUnit
+		var c *cursors
+		for _, i := range api.streams() {
+			c = e.at(i)
+			var err error
+			if units, err = api.pending(ctx, i, c.cascaded, c.need); err != nil {
+				return err
+			}
+			if len(units) > 0 {
+				break
+			}
 		}
 		if len(units) == 0 {
 			return nil
 		}
 		for _, u := range units {
-			e.cascaded = u.Position
+			c.cascaded = u.Position
 			if u.Tenant != t {
 				continue
 			}
@@ -160,7 +185,7 @@ func (api *API) run(ctx context.Context, t port.Tenant, s *reasonr.Schema, e *ep
 		return err
 	}
 	defer res.Release()
-	e.need = max(e.need, res.Position)
+	e.note(res.Position)
 	api.Hub.mu.Lock()
 	if j := api.Hub.logs[t]; j != nil {
 		for _, n := range res.Notifications {

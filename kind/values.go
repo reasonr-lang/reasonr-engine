@@ -28,6 +28,14 @@ type Reader interface {
 	Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error)
 }
 
+// StoreStreams is a main store of bounded contexts with stores of their
+// own (compiler plan 0050): each store's effect stream by its number, 0 —
+// the default store's; a position it gives names its store
+// (SplitPosition).
+type StoreStreams interface {
+	StoreStreams() []EffectSource
+}
+
 // UnitStore is the main transactional store: entities, synchronous
 // projections, timers, the outbox, uniqueness, idempotency keys. The only
 // port on the commit path of the stateless engine.
@@ -72,6 +80,10 @@ type Unit struct {
 	// Contexts are the bounded contexts of the process that ran the unit:
 	// their ACL reactions are already in it (RFC §23.2); nil — all of them.
 	Contexts []string
+	// Context is the bounded context whose store the unit commits in when
+	// it changes no record (a rejected command's response by key, a fired
+	// timer): contexts with stores of their own (compiler plan 0050).
+	Context string
 	// Offset is the scenario clock offset (RFC §27.5): Now = the engine
 	// clock + Offset. A timer of the unit keeps its moment by the real clock
 	// (TimerOp.At − Offset) and its offset. 0 outside tests and demos.

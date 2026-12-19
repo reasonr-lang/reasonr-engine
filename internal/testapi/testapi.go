@@ -149,10 +149,14 @@ type API struct {
 	Models   map[string]reasonr.Interpreter // models by name: base or a tenant's extension
 	Timers   kind.TimerSource
 	Effects  kind.EffectSource
-	Store    kind.Reader // the main store: whether a fake instance exists
-	Clock    *Clock
-	Hub      *Hub
-	Stores   []Dropper
+	// Settle waits until the effect streams' ACL reactions are delivered
+	// (bounded contexts with stores of their own, compiler plan 0050);
+	// moved — some were waited for. nil — the reactions run in the units.
+	Settle func(ctx context.Context) (moved bool, err error)
+	Store  kind.Reader // the main store: whether a fake instance exists
+	Clock  *Clock
+	Hub    *Hub
+	Stores []Dropper
 	// Features is the feature flag rollout: test flags switch on in the
 	// test's tenant (RFC §23.4).
 	Features *features.Resolver
@@ -171,16 +175,48 @@ type API struct {
 }
 
 type ephemeral struct {
-	mu       sync.Mutex
-	read     port.Position // outbox read
-	cascaded port.Position // outbox processed by the fake cascade
-	// need is the position of the tenant's last known commit: of its
-	// commands from the API (the after parameter of captured), fakes and
-	// timers. The outbox is read up to it even if it is not visible at once (pending).
-	need     port.Position
+	mu sync.Mutex
+	// streams are the cursors of each main store's outbox by its number
+	// (0 — the default store; bounded contexts with stores of their own,
+	// compiler plan 0050, have theirs).
+	streams map[int]*cursors
+	// last is the position of the tenant's last known commit, as a client
+	// waits for it.
+	last     port.Position
 	a        *reasonr.Arena
 	requests []reasonr.ExternalRequest
 	fakeErrs []json.RawMessage // errors of commands the fakes called
+}
+
+// cursors are an outbox's: read is the position read, cascaded the one
+// the fake cascade processed, need the tenant's last known commit in it —
+// of its commands from the API (the after parameter of captured), fakes
+// and timers. The outbox is read up to it even if it is not visible at
+// once (pending).
+type cursors struct{ read, cascaded, need port.Position }
+
+// at are the cursors of outbox i.
+func (e *ephemeral) at(i int) *cursors {
+	if e.streams == nil {
+		e.streams = map[int]*cursors{}
+	}
+	c := e.streams[i]
+	if c == nil {
+		c = &cursors{}
+		e.streams[i] = c
+	}
+	return c
+}
+
+// note records a commit's position: the outbox it is in is read up to it.
+func (e *ephemeral) note(pos port.Position) {
+	if pos == 0 {
+		return
+	}
+	i, raw := kind.SplitPosition(pos)
+	c := e.at(i)
+	c.need = max(c.need, raw)
+	e.last = max(e.last, pos)
 }
 
 // DemoHandler holds the production server routes for demo tenants (demo:
@@ -453,9 +489,16 @@ func (api *API) clock(w http.ResponseWriter, r *http.Request) {
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		e.need = max(e.need, res.Position)
-		return api.cascade(r.Context(), t, e)
+		e.note(res.Position)
+		// Each timer's fakes at once; the reactions across stores once the
+		// clock is moved (below).
+		return api.cascadeOnce(r.Context(), t, e)
 	})
+	if err == nil && e != nil && api.Settle != nil {
+		e.mu.Lock()
+		err = api.cascade(r.Context(), t, e)
+		e.mu.Unlock()
+	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
@@ -489,10 +532,10 @@ const pendingWait = 10 * time.Second
 // tenants' included — so one's own commit with the position need may not
 // be visible at once: until cursor reaches need, pending waits for new
 // units. An empty result — everything up to need is read.
-func (api *API) pending(ctx context.Context, cursor, need port.Position) ([]kind.CommittedUnit, error) {
+func (api *API) pending(ctx context.Context, stream int, cursor, need port.Position) ([]kind.CommittedUnit, error) {
 	deadline := time.Now().Add(pendingWait)
 	for {
-		units, err := api.engine().Read(ctx, cursor, 0)
+		units, err := api.read(ctx, stream, cursor)
 		if err != nil || len(units) > 0 || cursor >= need {
 			return units, err
 		}
@@ -505,6 +548,27 @@ func (api *API) pending(ctx context.Context, cursor, need port.Position) ([]kind
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+}
+
+// streams are the numbers of the main stores' outboxes: 0, and bounded
+// contexts' own stores' (kind.StoreStreams, compiler plan 0050).
+func (api *API) streams() []int {
+	if ss, ok := api.Effects.(kind.StoreStreams); ok && api.Engine == nil {
+		out := make([]int, len(ss.StoreStreams()))
+		for i := range out {
+			out[i] = i
+		}
+		return out
+	}
+	return []int{0}
+}
+
+// read reads outbox i after the position from.
+func (api *API) read(ctx context.Context, i int, from port.Position) ([]kind.CommittedUnit, error) {
+	if ss, ok := api.Effects.(kind.StoreStreams); ok && api.Engine == nil {
+		return ss.StoreStreams()[i].Read(ctx, from, 0)
+	}
+	return api.engine().Read(ctx, from, 0)
 }
 
 // captured gives the tenant's notifications (from the hub) and external
@@ -525,29 +589,32 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 	codec := codecs.JSONOf(s, codecs.Options{})
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.need = max(e.need, port.Position(after))
+	e.note(port.Position(after))
 	if err := api.cascade(r.Context(), t, e); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	for {
-		units, err := api.pending(r.Context(), e.read, e.need)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, "%v", err)
-			return
-		}
-		if len(units) == 0 {
-			break
-		}
-		for _, u := range units {
-			e.read = u.Position
-			if u.Tenant != t {
-				continue
+	for _, i := range api.streams() {
+		c := e.at(i)
+		for {
+			units, err := api.pending(r.Context(), i, c.read, c.need)
+			if err != nil {
+				fail(w, http.StatusInternalServerError, "%v", err)
+				return
 			}
-			for _, rq := range u.Requests {
-				rq.Args = e.a.Copy(u.Arena, rq.Args.Value()).Record()
-				rq.Key = e.a.Copy(u.Arena, rq.Key)
-				e.requests = append(e.requests, rq)
+			if len(units) == 0 {
+				break
+			}
+			for _, u := range units {
+				c.read = u.Position
+				if u.Tenant != t {
+					continue
+				}
+				for _, rq := range u.Requests {
+					rq.Args = e.a.Copy(u.Arena, rq.Args.Value()).Record()
+					rq.Key = e.a.Copy(u.Arena, rq.Key)
+					e.requests = append(e.requests, rq)
+				}
 			}
 		}
 	}
@@ -585,7 +652,7 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 	// timers so far: the client's next query waits for it, so it sees what
 	// a cascade wrote, as it sees its own command.
 	reply(w, map[string]any{"notifications": notes, "requests": reqs, "fakeErrors": fakeErrs,
-		"after": strconv.FormatUint(uint64(e.need), 10)})
+		"after": strconv.FormatUint(uint64(e.last), 10)})
 }
 
 // EncodeNotification is a notification {"name", "type", "args", "to": {"type", "id"}}.

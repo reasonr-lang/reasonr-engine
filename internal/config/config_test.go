@@ -240,3 +240,21 @@ func TestFanoutRate(t *testing.T) {
 		}
 	}
 }
+
+// TestContextMain: contexts as a map names a bounded context's own main
+// store and the contexts this process does not serve (compiler plan 0050).
+func TestContextMain(t *testing.T) {
+	c, err := Decode([]byte("stores: { main: { type: memory }, billing: { type: memory } }\nstate: main\ncontexts: { Billing: { main: billing }, Dispatch: { serve: false } }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ContextMain["Billing"] != "billing" || len(c.ContextMain) != 1 || len(c.ContextsOff) != 1 || c.ContextsOff[0] != "Dispatch" || c.Contexts != nil {
+		t.Fatalf("contexts: %v %v %v", c.ContextMain, c.ContextsOff, c.Contexts)
+	}
+	if c, err := Decode([]byte("contexts: [Ordering, Auth]\n")); err != nil || len(c.Contexts) != 2 || c.ContextMain != nil {
+		t.Fatalf("contexts as a list: %v %v", c, err)
+	}
+	if _, err := Decode([]byte("contexts: { Billing: { store: x } }\n")); err == nil {
+		t.Fatal("an unknown key of a context is accepted")
+	}
+}

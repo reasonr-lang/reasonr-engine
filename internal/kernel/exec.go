@@ -46,7 +46,8 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 	call := req.Call
 	call.Caller.Tenant = string(req.Tenant)
 	call.Now = k.clock.Now(req.Tenant).Add(port.Offset(ctx))
-	call.Contexts = k.contexts()
+	call.Contexts = k.group(interp.Schema(), contextOf(interp.Schema(), call.Entity))
+	ctx = kind.WithContext(ctx, contextOf(interp.Schema(), call.Entity))
 	k.features(req.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	if req.Idempotency != "" {
 		if res, err := k.remembered(ctx, req.Tenant, req.Idempotency, call.Now); res != nil || err != nil {
@@ -293,6 +294,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		}
 		res.Notifications = k.address(out, call.Caller, call.Arena)
 		u := k.unit(s, call.Now, out, key, fired, res)
+		u.Contexts, u.Context = call.Contexts, kind.ContextOf(ctx)
 		u.Offset = port.Offset(ctx)
 		u.By = By(s, call.Caller, call.Arena)
 		cctx, cspan := k.cfg.Tracer.Start(ctx, "commit", obs.SpanInternal)
@@ -373,7 +375,7 @@ func (k *Kernel) reject(ctx context.Context, tenant port.Tenant, call reasonr.Co
 	if key == "" && fired.Kind == reasonr.KindNone {
 		return res, nil
 	}
-	u := &kind.Unit{Arena: out.Arena, Now: call.Now, FiredTimer: fired}
+	u := &kind.Unit{Arena: out.Arena, Now: call.Now, FiredTimer: fired, Context: kind.ContextOf(ctx)}
 	if key != "" {
 		u.Idempotency, u.Result, u.Expires = key, res, call.Now.Add(k.cfg.IdempotencyTTL)
 	}
@@ -555,8 +557,14 @@ func (k *Kernel) Deliver(ctx context.Context, tenant port.Tenant, a *reasonr.Are
 	if err != nil {
 		return nil, err
 	}
+	contexts := k.contexts()
+	if cx := kind.ContextOf(ctx); cx != "" {
+		// An ACL consumer of contexts with stores of their own delivers to
+		// the reactions of one store's (plan 0050).
+		contexts = k.group(interp.Schema(), cx)
+	}
 	call := reasonr.CommandCall{
-		Entity: t, ID: id, Command: ev, Args: args, Arena: a, Event: true, Contexts: k.contexts(),
+		Entity: t, ID: id, Command: ev, Args: args, Arena: a, Event: true, Contexts: contexts,
 		Caller: reasonr.Caller{Kind: reasonr.CallerMigration, Subject: reasonr.None, Tenant: string(tenant)},
 		Now:    k.clock.Now(tenant),
 	}
