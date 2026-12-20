@@ -39,11 +39,25 @@ func (s *Server) static() http.Handler {
 		}
 		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/ui")
 		name = strings.TrimPrefix(name, "/")
+		// An app's own web manifest (compiler plan 0053, U4).
+		app, rest, _ := strings.Cut(name, "/")
+		if rest == "manifest.webmanifest" && s.webManifest(w, r, app) {
+			return
+		}
 		if name == "" {
 			name = "index.html"
 		}
 		if st, err := fs.Stat(fsys, name); err != nil || st.IsDir() {
 			name = "index.html"
+			// The page under an app's path links the app's manifest.
+			if app != "" && app != name {
+				if page, ok := appIndex(fsys, app); ok {
+					w.Header().Set("Cache-Control", "no-cache")
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					_, _ = w.Write(page)
+					return
+				}
+			}
 		}
 		if strings.HasPrefix(name, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

@@ -28,6 +28,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
+	"github.com/tycheg/reasonr-engine/internal/adapters/push"
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	_ "github.com/tycheg/reasonr-engine/internal/codecs" // the built-in json
 	"github.com/tycheg/reasonr-engine/internal/config"
@@ -112,6 +113,57 @@ func init() {
 			return nil, fmt.Errorf("delay %q: %w", raw, err)
 		}
 		return &delayed{Transport: d.Fakes, lo: lo, hi: hi}, nil
+	})
+	// A request as a push notification (compiler plan 0053, U4): Web Push
+	// to a browser's subscription, Expo's service to a phone.
+	registry.RegisterIntegration("push", func(n *config.Node, d registry.Deps) (ports.Transport, error) {
+		if err := n.Only("type", "vapid", "expo", "fields", "ttl", "timeout"); err != nil {
+			return nil, err
+		}
+		t := &push.Transport{Catalog: d.Catalog}
+		if v := n.Get("vapid"); v != nil {
+			if err := v.Only("private", "private_env", "subject"); err != nil {
+				return nil, err
+			}
+			key, err := secret(v, "private")
+			if err != nil {
+				return nil, fmt.Errorf("integrations push: vapid: %w", err)
+			}
+			subject, err := v.String("subject", "")
+			if err != nil {
+				return nil, err
+			}
+			if key == "" && d.Test {
+				if key, _, err = push.NewVAPID(); err != nil {
+					return nil, err
+				}
+			}
+			if t.VAPID, err = push.ParseVAPID(key, subject); err != nil {
+				return nil, fmt.Errorf("integrations push: %w", err)
+			}
+		}
+		var err error
+		if t.Expo, err = n.String("expo", ""); err != nil {
+			return nil, err
+		}
+		if f := n.Get("fields"); f != nil {
+			if err := f.Only("token", "title", "body", "link"); err != nil {
+				return nil, err
+			}
+			t.Fields = map[string]string{}
+			for i, k := range f.Keys {
+				t.Fields[k] = f.Values[i].Value
+			}
+		}
+		if t.TTL, err = n.Duration("ttl", 24*time.Hour); err != nil {
+			return nil, err
+		}
+		timeout, err := n.Duration("timeout", 10*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		t.Client = &http.Client{Timeout: timeout}
+		return t, nil
 	})
 	registry.RegisterPublisher("log", func(n *config.Node, d registry.Deps) (port.Publisher, error) {
 		if err := n.Only("type", "notifications"); err != nil {
@@ -277,8 +329,15 @@ func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
 	if n == nil {
 		return opts, nil
 	}
-	if err := n.Only("dir", "proxy", "auth", "map", "receipts", "mobile", "themes", "theme"); err != nil {
+	if err := n.Only("dir", "proxy", "auth", "map", "receipts", "mobile", "themes", "theme", "push_key"); err != nil {
 		return opts, err
+	}
+	// The key browsers subscribe to Web Push with (compiler plan 0053, U4):
+	// the public one of integrations' push vapid (reasonrd push keys).
+	if k, err := n.String("push_key", ""); err != nil {
+		return opts, err
+	} else {
+		opts.PushKey = k
 	}
 	if err := themes(n, d, &opts); err != nil {
 		return opts, err

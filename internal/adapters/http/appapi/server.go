@@ -71,7 +71,10 @@ type Options struct {
 	// Themes are the brands (ingress.ui.themes, compiler plan 0053, U3) by
 	// name; Theme the app's ("" — every app's) when its tenant names none
 	// in TenantThemes (tenants.<t>.theme), by tenant and app.
-	Themes       map[string]*reasonr.Theme
+	Themes map[string]*reasonr.Theme
+	// PushKey is the VAPID public key the browsers subscribe with
+	// (ingress.ui.push_key, compiler plan 0053, U4); the manifest carries it.
+	PushKey      string
 	Theme        map[string]string
 	TenantThemes map[string]map[string]string
 	// MaxBody is the largest request body; 0 — 1 MB.
@@ -343,6 +346,7 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	m.Receipts = s.opts.Receipts
 	m.Map = cmp.Or(s.opts.Map, DefaultMap)
+	m.PushKey = s.opts.PushKey
 	if th := s.theme(q.tenant, q.app.Name); th != nil {
 		m.Theme = th
 		if th.MapStyle != "" {

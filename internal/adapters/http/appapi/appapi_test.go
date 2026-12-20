@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
@@ -395,5 +396,31 @@ func TestThemes(t *testing.T) {
 	plain := newEnv(t)
 	if m := plain.ok(plain.do("GET", "/app/Admin", adminS, "")); m.body["theme"] != nil {
 		t.Errorf("no themes: %s", m.raw)
+	}
+}
+
+// TestWebManifest: an app installs as its own (compiler plan 0053, U4):
+// its manifest before sign-in, in the brand's colours; its pages link it.
+func TestWebManifest(t *testing.T) {
+	themes := map[string]*reasonr.Theme{"lonestar": {Name: "lonestar", Tokens: map[string]string{"primary": "#b3261e", "background": "#faf6f0"}, Logo: "/brand/lonestar.png"}}
+	page := `<html><head><link rel="manifest" href="/ui/manifest.webmanifest" /></head></html>`
+	e := newEnvWith(t, appapi.Options{Themes: themes, Theme: map[string]string{"Admin": "lonestar"}, Bundle: fstest.MapFS{"index.html": {Data: []byte(page)}}})
+	m := e.ok(e.do("GET", "/ui/Admin/manifest.webmanifest", "", ""))
+	icons, _ := m.body["icons"].([]any)
+	if m.body["name"] != "Admin" || m.body["start_url"] != "/ui/Admin/" || m.body["scope"] != "/ui/Admin/" || m.body["theme_color"] != "#b3261e" ||
+		m.body["background_color"] != "#faf6f0" || len(icons) != 1 || icons[0].(map[string]any)["src"] != "/brand/lonestar.png" {
+		t.Errorf("the manifest: %s", m.raw)
+	}
+	resp, err := http.Get(e.srv.URL + "/ui/Admin/Ordering.AdminOrders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), `href="/ui/Admin/manifest.webmanifest"`) {
+		t.Errorf("the app's page: %s", body)
+	}
+	if r := e.do("GET", "/ui/Nope/manifest.webmanifest", "", ""); strings.Contains(r.raw, "start_url") {
+		t.Errorf("no app: %s", r.raw)
 	}
 }
