@@ -75,6 +75,11 @@ app(Staff, admin) Office
     Dispatch
 `
 
+// The live tests hold a thousand streams to one host: the default transport
+// keeps them idle, set before any test dials (a later write races with the
+// connections of the tests before).
+func init() { http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost = 1000 }
+
 // TestLiveScreen: a thousand watchers of a live screen get its data, read
 // about once, then, after a change, a patch of the board's rows — the
 // changed row, the row that left — from one rerun of the screen (compiler
@@ -163,7 +168,6 @@ func TestLiveScreen(t *testing.T) {
 		}
 	}
 	const watchers = 1000
-	http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost = watchers
 	subs := make([]<-chan string, watchers)
 	opening := x.queries.Load()
 	for i := range subs {
