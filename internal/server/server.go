@@ -214,7 +214,7 @@ type common struct {
 	// stopped: migrate --stopped — no process of the previous release runs,
 	// so the two-step changes (E1109) are made at once.
 	stopped bool
-	stdout     io.Writer
+	stdout  io.Writer
 }
 
 func newCommon(name string, stderr io.Writer) *common {
