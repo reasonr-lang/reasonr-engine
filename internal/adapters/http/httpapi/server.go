@@ -22,6 +22,7 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
 	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 	"github.com/tycheg/reasonr-engine/internal/egress"
@@ -124,7 +125,7 @@ type Server struct {
 	codecs map[*reasonr.Schema]*codecs.Values
 	polls  *polls
 	deps   ports.EdgeDeps
-	lives  *lives // live queries; nil — none
+	lives  *livehub.Hub // live queries; nil — none
 	// draining: the server is stopping; /readyz answers 503 and every
 	// answer closes its connection.
 	draining atomic.Bool
@@ -142,9 +143,9 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 	}
 	s := &Server{x: x, auth: deps.Auth, log: deps.Logger, opts: opts, codecs: map[*reasonr.Schema]*codecs.Values{}, deps: deps}
 	if opts.Live.Changes != nil {
-		s.lives = newLives(opts.Live)
+		s.lives = livehub.New(opts.Live)
 		if deps.Metrics != nil {
-			s.lives.gauge = obs.GaugeOf(deps.Metrics, obs.LiveSubscribers)
+			s.lives.SetGauge(obs.GaugeOf(deps.Metrics, obs.LiveSubscribers))
 		}
 	}
 	if s.log == nil {

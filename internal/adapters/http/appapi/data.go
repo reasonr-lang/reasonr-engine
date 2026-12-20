@@ -86,25 +86,40 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
-	l := &loader{s: s, q: q, ctx: r.Context(), data: map[int]typed{}, out: map[string]*State{}}
+	var after port.Position
 	if v := r.URL.Query().Get("after"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
 			invalid(w, "after", "type")
 			return
 		}
-		l.after = port.Position(n)
+		after = port.Position(n)
 	}
-	var ok bool
-	if l.params, ok = s.screenParams(w, r, q, sc); !ok {
+	params, ok := s.screenParams(w, r, q, sc)
+	if !ok {
 		return
 	}
+	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") && s.lives != nil && hasLiveNode(sc.Nodes) {
+		s.liveScreen(w, r, q, sc)
+		return
+	}
+	data, err := s.screenData(r.Context(), q, sc, params, after)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+// screenData is a screen's data (Data's JSON) with its parameters, read
+// after the position after.
+func (s *Server) screenData(ctx context.Context, q *req, sc *reasonr.UIScreen, params map[string]reasonr.Value, after port.Position) ([]byte, error) {
+	l := &loader{s: s, q: q, ctx: ctx, data: map[int]typed{}, out: map[string]*State{}, after: after, params: params}
 	l.nodes(sc.Nodes)
 	if l.err != nil {
-		s.fail(w, r, l.err)
-		return
+		return nil, l.err
 	}
-	params := map[string]json.RawMessage{}
+	out := map[string]json.RawMessage{}
 	for _, p := range sc.Params {
 		v, given := l.params[p.Name]
 		if !given || v == reasonr.None {
@@ -112,22 +127,15 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		t, err := typeOf(q.sc, p.Type)
 		if err != nil {
-			s.fail(w, r, err)
-			return
+			return nil, err
 		}
 		b, err := q.codec.Append(nil, q.a, t, v)
 		if err != nil {
-			s.fail(w, r, err)
-			return
+			return nil, err
 		}
-		params[p.Name] = b
+		out[p.Name] = b
 	}
-	data, err := json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes), Params: params})
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, data)
+	return json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes), Params: out})
 }
 
 func positionText(p port.Position) string {

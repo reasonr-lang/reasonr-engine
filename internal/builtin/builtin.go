@@ -26,6 +26,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
+	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
 	"github.com/tycheg/reasonr-engine/internal/adapters/presidio"
@@ -354,7 +355,8 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 // uiOptions reads ingress[].ui: the runtime build directory and OIDC
 // sign-in (RFC §22).
 func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
-	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch}
+	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch,
+		Live: livehub.Options{Changes: d.Changes}}
 	opts.Reader, _ = d.State.(kind.Reader) // the sign-in portal lists actors
 	if n == nil {
 		return opts, nil

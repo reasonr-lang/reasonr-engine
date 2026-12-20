@@ -1,4 +1,4 @@
-package httpapi
+package livehub
 
 import (
 	"bytes"
@@ -18,10 +18,10 @@ import (
 //	event: patch
 //	data: {"key":"rideId","upsert":[{…}],"remove":["…"],"order":["…"],"next":"…"}
 
-// rowKey is the identifier field of a query's rows, and whether the result
+// RowKey is the identifier field of a query's rows, and whether the result
 // is a page; ok is false when the result is no page or list of rows with
 // one.
-func rowKey(sc *reasonr.Schema, mi *reasonr.MethodInfo) (key string, page, ok bool) {
+func RowKey(sc *reasonr.Schema, mi *reasonr.MethodInfo) (key string, page, ok bool) {
 	t := mi.Result
 	if t == nil || t.Elem == nil || t.Kind != reasonr.KindPage && t.Kind != reasonr.KindList {
 		return "", false, false
@@ -41,8 +41,8 @@ func rowKey(sc *reasonr.Schema, mi *reasonr.MethodInfo) (key string, page, ok bo
 	return "", false, false
 }
 
-// resultData is the JSON of an SSE result event; nil for another event.
-func resultData(event []byte) []byte {
+// ResultData is the JSON of an SSE result event; nil for another event.
+func ResultData(event []byte) []byte {
 	b, ok := bytes.CutPrefix(event, []byte("event: result\ndata: "))
 	if !ok {
 		return nil
@@ -50,10 +50,10 @@ func resultData(event []byte) []byte {
 	return bytes.TrimRight(b, "\n")
 }
 
-// rowPatch is a patch event from the rows of the previous result to the
+// RowPatch is a patch event from the rows of the previous result to the
 // next one; ok is false when a whole result is the answer (either is not
 // rows, a row without its key).
-func rowPatch(prev, next []byte, key string, page bool) ([]byte, bool) {
+func RowPatch(prev, next []byte, key string, page bool) ([]byte, bool) {
 	type result struct {
 		Items []json.RawMessage `json:"items"`
 		Next  json.RawMessage   `json:"next"`

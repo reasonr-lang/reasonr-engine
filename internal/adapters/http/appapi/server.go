@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
@@ -85,6 +86,10 @@ type Options struct {
 	// test driver (plan 0036), and the identifiers its tests chose for
 	// create commands; nil — not kept.
 	Watch *testwatch.Journal
+	// Live streams live screens (compiler plan 0049, T4): their data again
+	// as patches whenever a change touches what their live nodes read;
+	// Live.Changes nil — the runtime rereads the screen on change signals.
+	Live livehub.Options
 }
 
 // DefaultMap is OpenStreetMap's tile server: fit for development and small
@@ -112,6 +117,7 @@ type Server struct {
 	mu     sync.Mutex
 	codecs map[*reasonr.Schema]*codecs.Values
 	views  map[viewKey]*view // screen descriptions in JSON
+	lives  *livehub.Hub      // live screens; nil — none
 }
 
 type viewKey struct {
@@ -131,6 +137,9 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 		codecs: map[*reasonr.Schema]*codecs.Values{}, views: map[viewKey]*view{}}
 	if s.log == nil {
 		s.log = telemetry.Discard()
+	}
+	if opts.Live.Changes != nil {
+		s.lives = livehub.New(opts.Live)
 	}
 	if deps.Metrics != nil {
 		s.receipts = obs.CounterOf(deps.Metrics, obs.ScreensTotal)

@@ -1,4 +1,4 @@
-package httpapi
+package livehub
 
 import "testing"
 
@@ -20,13 +20,13 @@ func TestRowPatch(t *testing.T) {
 			`{"key":"id","upsert":[],"remove":[],"next":null}`, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, ok := rowPatch([]byte(c.prev), []byte(c.next), "id", c.page)
+			got, ok := RowPatch([]byte(c.prev), []byte(c.next), "id", c.page)
 			if want := "event: patch\ndata: " + c.want + "\n\n"; !ok || string(got) != want {
 				t.Fatalf("%q, want %q", got, want)
 			}
 		})
 	}
-	if _, ok := rowPatch([]byte(`[{"n":1}]`), []byte(`[{"n":2}]`), "id", false); ok {
+	if _, ok := RowPatch([]byte(`[{"n":1}]`), []byte(`[{"n":2}]`), "id", false); ok {
 		t.Fatal("rows without their key make a patch")
 	}
 }
