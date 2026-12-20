@@ -79,3 +79,11 @@ type DeadLetter struct {
 	Reason   string
 	At       time.Time
 }
+
+// Pinger is a store that tells whether it can be reached now, in a round
+// trip: the engine's /readyz answers 503 while a main store does not, so a
+// balancer sends its calls elsewhere. Optional: a store without it is
+// taken as ready.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}

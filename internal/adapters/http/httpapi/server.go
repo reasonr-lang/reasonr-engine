@@ -427,6 +427,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, c *call, err error
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"failed","error":"unavailable"}`))
 		return
 	}
+	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		// The caller went away (a closed connection, a client's timeout):
+		// nobody reads the answer, and it is no fault of the engine.
+		s.log.InfoContext(r.Context(), "the caller went away", "method", r.Method, "path", r.URL.Path, "tenant", string(c.tenant))
+		return
+	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	c.incident = hex.EncodeToString(b[:])

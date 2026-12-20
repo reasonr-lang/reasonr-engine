@@ -175,6 +175,10 @@ type Limits struct {
 	// may run, a page's and a stream's (compiler plan 0047): past it the
 	// query stops with tooHeavy. 0 — 10 s and 10 min.
 	AnalyticsPage, AnalyticsStream time.Duration
+	// CallTimeout is how long one attempt of a command or a query waits on
+	// the stores before it is unavailable for now (503, repeated by the
+	// apps): a store that hangs rather than refuses. 0 — 15 s.
+	CallTimeout time.Duration
 }
 
 // Retry is the retry strategy of external requests (integrations.retry);
@@ -715,7 +719,7 @@ func Decode(data []byte) (*Config, error) {
 		}
 	}
 	if l := root.Get("limits"); l != nil {
-		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream"); err != nil {
+		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream", "call_timeout"); err != nil {
 			return nil, err
 		}
 		if c.Limits.Retries, err = l.Int("retries", 0); err != nil {
@@ -731,6 +735,9 @@ func Decode(data []byte) (*Config, error) {
 			return nil, err
 		}
 		if c.Limits.AnalyticsStream, err = l.Duration("analytics_stream", 0); err != nil {
+			return nil, err
+		}
+		if c.Limits.CallTimeout, err = l.Duration("call_timeout", 0); err != nil {
 			return nil, err
 		}
 	}

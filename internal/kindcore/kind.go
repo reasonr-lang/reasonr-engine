@@ -69,6 +69,8 @@ type Limits struct {
 	// AnalyticsPage and AnalyticsStream bound an aggregate search's time
 	// (compiler plan 0047); 0 — 10 s and 10 min.
 	AnalyticsPage, AnalyticsStream time.Duration
+	// CallTimeout bounds one attempt of a call on the stores; 0 — 15 s.
+	CallTimeout time.Duration
 }
 
 // Projection returns the store of the projection name (the model's full

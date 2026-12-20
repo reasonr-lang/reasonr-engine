@@ -707,6 +707,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"unavailable"}]}`))
 		return
 	}
+	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		// The caller went away (a closed tab, a client's timeout): no fault.
+		s.log.InfoContext(r.Context(), "appapi: the caller went away", "path", r.URL.Path)
+		return
+	}
 	obs.Critical(r.Context(), s.log, "execution fault", "path", r.URL.Path, "error", err) // an incident: logged at the default level
 	writeJSON(w, http.StatusInternalServerError, []byte(`{"status":"rejected","errors":[{"name":"internalError"}]}`))
 }

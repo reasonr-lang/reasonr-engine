@@ -83,6 +83,8 @@ type Engine struct {
 	// GatewayAPI is the api role's address a gateway forwards its writes to
 	// (gateway.api); nil — none set.
 	GatewayAPI *url.URL
+	// CallTimeout bounds one attempt of a call on the stores (limits.call_timeout).
+	CallTimeout time.Duration
 	// projections are the stores of the projections kept apart from the
 	// main store, by name: the census of files reads them.
 	projections map[string]kind.ProjectionStore
@@ -152,6 +154,12 @@ type Engine struct {
 	Topics []Topic
 	// Stores are the stores by name from engine.yaml.
 	Stores map[string]any
+	// pings are the main stores' adapters that tell whether they can be
+	// reached (port.Pinger), by store name: /readyz asks them.
+	pings   map[string]port.Pinger
+	readyMu sync.Mutex
+	readyAt time.Time
+	readyOK error
 	// KMS is the personal data master key (crypto.kms); nil — not set.
 	KMS port.KMS
 	// Features is the feature flag rollout (the features store, RFC §23.4).
@@ -319,6 +327,12 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		if err != nil {
 			_ = e.Close()
 			return nil, fmt.Errorf("stores.%s: %w", name, err)
+		}
+		if p, ok := raw.(port.Pinger); ok && isMainName(cfg, name) {
+			if e.pings == nil {
+				e.pings = map[string]port.Pinger{}
+			}
+			e.pings[name] = p
 		}
 		// A row store of another repository is seen as model values (plan 0021).
 		stores[name] = rows.Wrap(raw, programs, rows.Options{KMS: deps.KMS, Keys: pii.Options{Subjects: cfg.Crypto.Subjects, SubjectTTL: cfg.Crypto.TTL}})
@@ -507,6 +521,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		_ = e.Close()
 		return nil, err
 	}
+	e.CallTimeout = cfg.Limits.CallTimeout
 	hf, err := registry.Hub(config.Type(cfg.Hub))
 	if err != nil {
 		return nil, fmt.Errorf("notifications.hub: %w", err)
@@ -952,7 +967,7 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 			return fmt.Errorf("the api role: the engine kind %q gives no executor", e.kindName)
 		}
 		if x != nil {
-			x = unavailableRetry{x}
+			x = unavailableRetry{Executor: x, Timeout: e.CallTimeout}
 		}
 		for _, l := range e.Listeners {
 			start("api", func(ctx context.Context) error { return l.Serve(ctx, x, e.Edge) })
@@ -971,7 +986,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		edge := e.Edge
 		edge.Forward = e.GatewayAPI
 		for _, l := range e.Listeners {
-			start("gateway", func(ctx context.Context) error { return l.Serve(ctx, unavailableRetry{x}, edge) })
+			start("gateway", func(ctx context.Context) error {
+				return l.Serve(ctx, unavailableRetry{Executor: x, Timeout: e.CallTimeout}, edge)
+			})
 		}
 	} else if e.HealthAddr != "" {
 		start("health", e.serveHealth)
@@ -1267,12 +1284,54 @@ func (e *Engine) serveMetrics(ctx context.Context) error {
 	return nil
 }
 
-// ready is the kind's readiness (kind.Readiness): ready when it has none.
+// ready is the process's readiness: the kind's (kind.Readiness), and every
+// main store reached (port.Pinger) — a main store down makes every call
+// fail, so a balancer should send them elsewhere. The answer is kept a
+// second: probes come often, and each asks the stores.
 func (e *Engine) ready(ctx context.Context) error {
 	if r, ok := e.kind.(kind.Readiness); ok {
-		return r.Ready(ctx)
+		if err := r.Ready(ctx); err != nil {
+			return err
+		}
 	}
-	return nil
+	if len(e.pings) == 0 {
+		return nil
+	}
+	e.readyMu.Lock()
+	defer e.readyMu.Unlock()
+	if time.Since(e.readyAt) < time.Second {
+		return e.readyOK
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	e.readyOK = nil
+	names := make([]string, 0, len(e.pings))
+	for name := range e.pings {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if err := e.pings[name].Ping(pctx); err != nil {
+			e.readyOK = fmt.Errorf("the main store %s cannot be reached: %w", name, err)
+			break
+		}
+	}
+	e.readyAt = time.Now()
+	return e.readyOK
+}
+
+// isMainName: the store keeps calls' state — the main store, a tenant's or
+// a bounded context's own.
+func isMainName(cfg *config.Config, name string) bool {
+	if name == cfg.State || slices.Contains(mainStoreNames(cfg), name) {
+		return true
+	}
+	for _, v := range cfg.ContextMain {
+		if v == name {
+			return true
+		}
+	}
+	return false
 }
 
 // serveHealth serves, in a process without the api role, its health at the
