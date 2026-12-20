@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 
@@ -25,8 +26,13 @@ type Sealed struct {
 	Data     []byte
 	// Member is the name the value is encrypted under (part of the AAD):
 	// for one read from the store — the stored one, for a field renamed with
-	// was — the former one; "" — the current name of Field.
+	// was — the former one; "" — the current name of Field. A personal
+	// field inside Field's value (a leaf, leaves.go) has its dotted name:
+	// "profile.email".
 	Member string
+	// Path is a leaf's place inside Field's value when it is sealed; one
+	// read from the store finds it by Member.
+	Path []int
 }
 
 // member returns the value name for the AAD.
@@ -40,6 +46,9 @@ func (sv *Sealed) member(fields []reasonr.FieldInfo) string {
 // Renamed reports whether the value is encrypted under the former field
 // name (was): a migration reseals it under the current one.
 func (sv *Sealed) Renamed(fields []reasonr.FieldInfo) bool {
+	if top, _, leaf := strings.Cut(sv.Member, "."); leaf {
+		return top != fields[sv.Field].Name
+	}
 	return sv.Member != "" && sv.Member != fields[sv.Field].Name
 }
 
@@ -49,11 +58,14 @@ type Crypto struct {
 	schema *reasonr.Schema
 	json   *codecs.Values
 	rec    *reasonr.RecordCodec
+
+	leavesMu sync.Mutex
+	leaves   map[reasonr.TypeRef][]leaf // the personal fields inside a value type's values
 }
 
 // NewCrypto returns the encryption for a schema.
 func NewCrypto(s *reasonr.Schema) *Crypto {
-	return &Crypto{schema: s, json: codecs.JSONOf(s, codecs.Options{}), rec: reasonr.NewRecordCodec(s)}
+	return &Crypto{schema: s, json: codecs.JSONOf(s, codecs.Options{}), rec: reasonr.NewRecordCodec(s), leaves: map[reasonr.TypeRef][]leaf{}}
 }
 
 // ErrNoSubject: a personal value has no subject (the subject field is
@@ -127,7 +139,10 @@ func (c *Crypto) SubjectsOf(a *reasonr.Arena, fields []reasonr.FieldInfo, state,
 	return func(i int) ([]port.SubjectRef, error) {
 		p := fields[i].Personal
 		if p == nil {
-			return nil, nil
+			if !c.HasLeaves(&fields[i]) {
+				return nil, nil
+			}
+			p = &reasonr.Personal{} // the value's personal fields are the record's own
 		}
 		t, v, ok := Subject(a, state, id, p)
 		if !ok {
@@ -171,9 +186,10 @@ func (c *Crypto) Seal(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 	subjects func(i int) ([]port.SubjectRef, error)) (reasonr.Value, []Sealed, error) {
 	var sealed []Sealed
 	var strip []int
-	vals := a.Elems(rec)
-	for i := range vals {
-		if i >= len(fields) || vals[i].Kind == reasonr.KindNone {
+	stripped := map[int]reasonr.Value{} // a field's value with its leaves none
+	n := len(a.Elems(rec))
+	for i := range n {
+		if i >= len(fields) || a.Elems(rec)[i].Kind == reasonr.KindNone {
 			continue
 		}
 		refs, err := subjects(i)
@@ -181,6 +197,17 @@ func (c *Crypto) Seal(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 			return reasonr.None, nil, fmt.Errorf("storekit: %s.%s: %w", owner, fields[i].Name, err)
 		}
 		if len(refs) == 0 {
+			continue
+		}
+		if c.HasLeaves(&fields[i]) {
+			v, ss, err := c.sealLeaves(ctx, s, a, owner, &fields[i], i, a.Elems(rec)[i], refs)
+			if err != nil {
+				return reasonr.None, nil, err
+			}
+			if len(ss) > 0 || v != a.Elems(rec)[i] {
+				sealed = append(sealed, ss...)
+				stripped[i] = v
+			}
 			continue
 		}
 		data, err := c.SealValue(ctx, s, a, fields[i].Type, a.Elems(rec)[i], refs, owner, fields[i].Name)
@@ -194,10 +221,42 @@ func (c *Crypto) Seal(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 		sealed = append(sealed, Sealed{Field: i, Subjects: refs, Data: data})
 		strip = append(strip, i)
 	}
-	if len(strip) == 0 {
+	if len(strip) == 0 && len(stripped) == 0 {
 		return rec, nil, nil
 	}
-	return Strip(a, rec, strip), sealed, nil
+	out := Strip(a, rec, strip)
+	for i, v := range stripped {
+		a.Elems(out)[i] = v
+	}
+	return out, sealed, nil
+}
+
+// sealLeaves encrypts the personal fields inside the value v of field f
+// (number i) with the keys refs: it returns v with them none, and their
+// ciphertexts. One whose key the resealer cannot use becomes none in the
+// record too, as a field does.
+func (c *Crypto) sealLeaves(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owner string, f *reasonr.FieldInfo, i int,
+	v reasonr.Value, refs []port.SubjectRef) (reasonr.Value, []Sealed, error) {
+	var sealed []Sealed
+	out := v
+	for _, l := range c.leavesOf(f.Type) {
+		x := leafAt(a, v, l.path)
+		if x.Kind == reasonr.KindNone {
+			continue
+		}
+		member := f.Name + "." + l.name
+		data, err := c.SealValue(ctx, s, a, l.typ, x, refs, owner, member)
+		if errors.Is(err, pii.ErrKeyGone) {
+			setLeaf(a, v, l.path, reasonr.None)
+			continue
+		}
+		if err != nil {
+			return reasonr.None, nil, err
+		}
+		sealed = append(sealed, Sealed{Field: i, Subjects: refs, Data: data, Member: member, Path: l.path})
+		out = withLeaf(a, out, l.path, reasonr.None)
+	}
+	return out, sealed, nil
 }
 
 // Strip returns a copy of the record rec where the values fields are none.
@@ -222,7 +281,21 @@ func (c *Crypto) Open(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 		if sv.Field >= len(fields) {
 			return fmt.Errorf("storekit: a ciphertext of field %d of %s with %d fields", sv.Field, owner, len(fields))
 		}
-		v, err := c.OpenValue(ctx, s, a, fields[sv.Field].Type, sv.Subjects, owner, sv.member(fields), sv.Data)
+		member := sv.member(fields)
+		if strings.Contains(member, ".") {
+			// A personal field inside the field's value.
+			l, ok := c.leafNamed(&fields[sv.Field], member)
+			if !ok {
+				continue // the value has no such field any more
+			}
+			v, err := c.OpenValue(ctx, s, a, l.typ, sv.Subjects, owner, member, sv.Data)
+			if err != nil {
+				return err
+			}
+			setLeaf(a, a.Elems(rec)[sv.Field], l.path, v)
+			continue
+		}
+		v, err := c.OpenValue(ctx, s, a, fields[sv.Field].Type, sv.Subjects, owner, member, sv.Data)
 		if err != nil {
 			return err
 		}

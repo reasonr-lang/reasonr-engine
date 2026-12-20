@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -55,11 +56,15 @@ func sealedJSON(ss []Sealed, name func(i int) string) []jsonSealed {
 }
 
 // sealedFrom reads ciphertexts; index is the value number by name (-1 —
-// the value is no longer in the model: the ciphertext is skipped).
+// the value is no longer in the model: the ciphertext is skipped). A
+// dotted name is a personal field inside a value: its value's number.
 func sealedFrom(js []jsonSealed, index func(name string) int) []Sealed {
 	var out []Sealed
 	for _, x := range js {
 		i := index(x.Field)
+		if top, _, leaf := strings.Cut(x.Field, "."); i < 0 && leaf {
+			i = index(top) // a personal field inside the value of top (leaves.go)
+		}
 		if i < 0 {
 			continue
 		}
@@ -352,7 +357,7 @@ func encodeUnitCall(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, a 
 	if pc != nil {
 		own := pc.Crypto.SubjectsOf(a, mi.Params, reasonr.None, uc.ID)
 		subjects := func(i int) ([]port.SubjectRef, error) {
-			if mi.Params[i].Personal == nil {
+			if mi.Params[i].Personal == nil && !pc.Crypto.HasLeaves(&mi.Params[i]) {
 				return nil, nil
 			}
 			refs, err := own(i)
