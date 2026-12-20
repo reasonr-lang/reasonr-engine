@@ -115,8 +115,9 @@ func (c *checker) plans(models map[string]*reasonr.Model) {
 }
 
 // standardMarks are the compiler's annotations; the others are declared
-// by the model or its modules.
-var standardMarks = map[string]bool{"text": true, "recent": true, "append": true, "large": true}
+// by the model or its modules. @nocorrect is the engine's own (compiler
+// plan 0051, G3): it refuses an operator's correction.
+var standardMarks = map[string]bool{"text": true, "recent": true, "append": true, "large": true, "nocorrect": true}
 
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))

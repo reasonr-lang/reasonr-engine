@@ -48,6 +48,8 @@ type Deps struct {
 	Test bool
 	// Demo holds the tenants with demo: true (RFC §27.5).
 	Demo map[string]bool
+	// TenantThemes are the brands of the tenants' apps (tenants.<t>.theme).
+	TenantThemes map[string]map[string]string
 	// Issuers are the token issuers from auth (issuer of jwt): the
 	// authorization servers in the MCP protected resource metadata.
 	Issuers []string

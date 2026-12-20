@@ -68,6 +68,12 @@ type Options struct {
 	// Map is the tile source of Map primitives (ingress.ui.map, plan 0033);
 	// nil — OpenStreetMap's tiles (DefaultMap).
 	Map *reasonr.MapTiles
+	// Themes are the brands (ingress.ui.themes, compiler plan 0053, U3) by
+	// name; Theme the app's ("" — every app's) when its tenant names none
+	// in TenantThemes (tenants.<t>.theme), by tenant and app.
+	Themes       map[string]*reasonr.Theme
+	Theme        map[string]string
+	TenantThemes map[string]map[string]string
 	// MaxBody is the largest request body; 0 — 1 MB.
 	MaxBody int64
 	// Now is the clock for layout expressions; nil — time.Now.
@@ -337,6 +343,14 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	m.Receipts = s.opts.Receipts
 	m.Map = cmp.Or(s.opts.Map, DefaultMap)
+	if th := s.theme(q.tenant, q.app.Name); th != nil {
+		m.Theme = th
+		if th.MapStyle != "" {
+			mt := *m.Map
+			mt.Tiles, mt.Style, mt.StyleDark = "", th.MapStyle, cmp.Or(th.MapStyleDark, th.MapStyle)
+			m.Map = &mt
+		}
+	}
 	m.Permissions, m.PermissionGroups = q.sc.Permissions, q.sc.PermissionGroups // for PermissionTree (plan 0029)
 	m.Scopes = grantable(q.sc.Scopes)                                           // for ScopeInput
 	for i, f := range q.sc.Features {
@@ -364,6 +378,20 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, data)
+}
+
+// theme is the brand of a tenant's app: the tenant's for the app, for its
+// every app, then the configuration's for the app, for every app; nil —
+// the catalog's own look.
+func (s *Server) theme(t port.Tenant, app string) *reasonr.Theme {
+	for _, choice := range []map[string]string{s.opts.TenantThemes[string(t)], s.opts.Theme} {
+		for _, key := range []string{app, ""} {
+			if name, ok := choice[key]; ok {
+				return s.opts.Themes[name]
+			}
+		}
+	}
+	return nil
 }
 
 func platform(r *http.Request) string {

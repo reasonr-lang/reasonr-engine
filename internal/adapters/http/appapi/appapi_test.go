@@ -371,3 +371,29 @@ func TestReceipts(t *testing.T) {
 		t.Fatalf("receipts off: %d", r.status)
 	}
 }
+
+// TestThemes: the manifest carries the brand of the tenant's app (compiler
+// plan 0053, U3), its map style in place of ui.map's.
+func TestThemes(t *testing.T) {
+	themes := map[string]*reasonr.Theme{
+		"fareline": {Name: "fareline", Tokens: map[string]string{"primary": "#2f6fed"}},
+		"lonestar": {Name: "lonestar", Tokens: map[string]string{"primary": "#b3261e", "radius": "2"}, MapStyle: "/brand/lonestar.json"},
+	}
+	e := newEnvWith(t, appapi.Options{Themes: themes, Theme: map[string]string{"": "fareline"}})
+	m := e.ok(e.do("GET", "/app/Admin", adminS, ""))
+	if th, _ := m.body["theme"].(map[string]any); th["name"] != "fareline" {
+		t.Errorf("the apps' theme: %s", m.raw)
+	}
+	e = newEnvWith(t, appapi.Options{Themes: themes, Theme: map[string]string{"": "fareline"},
+		TenantThemes: map[string]map[string]string{string(port.DefaultTenant): {"Admin": "lonestar"}}})
+	m = e.ok(e.do("GET", "/app/Admin", adminS, ""))
+	th, _ := m.body["theme"].(map[string]any)
+	mp, _ := m.body["map"].(map[string]any)
+	if th["name"] != "lonestar" || mp["style"] != "/brand/lonestar.json" || mp["tiles"] != nil {
+		t.Errorf("the tenant's theme: %s", m.raw)
+	}
+	plain := newEnv(t)
+	if m := plain.ok(plain.do("GET", "/app/Admin", adminS, "")); m.body["theme"] != nil {
+		t.Errorf("no themes: %s", m.raw)
+	}
+}

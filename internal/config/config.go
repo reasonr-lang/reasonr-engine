@@ -110,6 +110,9 @@ type Config struct {
 	ContextPeers map[string]string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
+	// TenantThemes are the brands of the tenants' apps (compiler plan 0053,
+	// U3): by tenant, by app ("" for every app), a theme of ui.themes.
+	TenantThemes map[string]map[string]string
 	// Demo holds the tenants with demo: true (RFC §27.5): demo data, the
 	// scenario clock offset (Reasonr-Time-Offset), test sign-in and fakes of
 	// external systems.
@@ -483,7 +486,7 @@ func Decode(data []byte) (*Config, error) {
 		c.Tenants = map[string]string{}
 		for i, name := range t.Keys {
 			v := t.Values[i]
-			if err := v.Only("extension", "demo", "analytics", "main"); err != nil {
+			if err := v.Only("extension", "demo", "analytics", "main", "theme"); err != nil {
 				return nil, err
 			}
 			ext, err := v.String("extension", "")
@@ -515,6 +518,16 @@ func Decode(data []byte) (*Config, error) {
 					c.TenantMain = map[string]string{}
 				}
 				c.TenantMain[name] = mainStore
+			}
+			if th := v.Get("theme"); th != nil {
+				byApp, err := ThemeChoice(th, "tenants."+name+".theme")
+				if err != nil {
+					return nil, err
+				}
+				if c.TenantThemes == nil {
+					c.TenantThemes = map[string]map[string]string{}
+				}
+				c.TenantThemes[name] = byApp
 			}
 			demo, err := v.Bool("demo", false)
 			if err != nil {
@@ -865,4 +878,27 @@ func filesS3(n *Node) (*FilesS3, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// ThemeChoice reads a choice of themes: a theme's name for every app, or
+// a map app → name with default for the others.
+func ThemeChoice(n *Node, where string) (map[string]string, error) {
+	switch n.Kind {
+	case Scalar:
+		return map[string]string{"": n.Value}, nil
+	case Map:
+		out := map[string]string{}
+		for i, app := range n.Keys {
+			v := n.Values[i]
+			if v.Kind != Scalar {
+				return nil, errAt(v.Line, "%s.%s: a theme's name", where, app)
+			}
+			if app == "default" {
+				app = ""
+			}
+			out[app] = v.Value
+		}
+		return out, nil
+	}
+	return nil, errAt(n.Line, "%s: a theme's name, or a map app → theme with default", where)
 }

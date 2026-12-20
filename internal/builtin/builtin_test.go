@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
 	"github.com/tycheg/reasonr-engine/internal/config"
 	"github.com/tycheg/reasonr-engine/internal/registry"
@@ -76,5 +77,40 @@ func TestUIMap(t *testing.T) {
 	}
 	if _, err := read("map: { attribution: x }"); err == nil || !strings.Contains(err.Error(), "tiles") {
 		t.Fatalf("neither tiles nor a style: %v", err)
+	}
+}
+
+// TestUIThemes: ui.themes are brands with WCAG AA's contrast, ui.theme and
+// tenants.<t>.theme choose among them (compiler plan 0053, U3).
+func TestUIThemes(t *testing.T) {
+	read := func(yaml string) (appapi.Options, error) {
+		t.Helper()
+		cfg, err := config.Decode([]byte(yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uiOptions(cfg.Ingress[0].Get("ui"), registry.Deps{TenantThemes: cfg.TenantThemes})
+	}
+	const head = "tenants:\n  default: {}\n  lonestar: { theme: { default: lonestar, Driver: night } }\ningress:\n  - type: http\n    ui:\n      theme: fareline\n      themes:\n"
+	opts, err := read(head + `        fareline: { primary: "#2f6fed", radius: 8 }
+        lonestar: { primary: "#b3261e", font: Georgia, logo: /brand/lonestar.svg, map_style: /brand/lonestar.json }
+        night: { background: "#101418", surface: "#1b2128", text: "#e6e9ee", dark: { primary: "#3b6fd8" } }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Theme[""] != "fareline" || opts.TenantThemes["lonestar"]["Driver"] != "night" || opts.TenantThemes["lonestar"][""] != "lonestar" ||
+		opts.Themes["lonestar"].Logo != "/brand/lonestar.svg" || opts.Themes["lonestar"].Tokens["font"] != "Georgia" || opts.Themes["night"].Dark["primary"] != "#3b6fd8" {
+		t.Errorf("themes: %+v %+v", opts.Theme, opts.TenantThemes)
+	}
+	if _, err := read(head + `        fareline: { primary: "#ffd54f" }
+        lonestar: { primary: "#b3261e" }
+        night: { primary: "#b3261e" }
+`); err == nil || !strings.Contains(err.Error(), "white on primary is") {
+		t.Errorf("a pale primary: %v", err)
+	}
+	if _, err := read(head + `        fareline: { primary: "#2f6fed" }
+`); err == nil || !strings.Contains(err.Error(), "not in ui.themes") {
+		t.Errorf("a tenant's unknown theme: %v", err)
 	}
 }

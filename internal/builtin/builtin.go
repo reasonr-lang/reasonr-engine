@@ -13,9 +13,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"maps"
 	mrand "math/rand/v2"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -275,7 +277,10 @@ func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
 	if n == nil {
 		return opts, nil
 	}
-	if err := n.Only("dir", "proxy", "auth", "map", "receipts", "mobile"); err != nil {
+	if err := n.Only("dir", "proxy", "auth", "map", "receipts", "mobile", "themes", "theme"); err != nil {
+		return opts, err
+	}
+	if err := themes(n, d, &opts); err != nil {
 		return opts, err
 	}
 	// UI receipts (pilot plan F16): on in test mode, otherwise by ui.receipts.
@@ -344,6 +349,65 @@ func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
 	}
 	opts.OIDC = oidc
 	return opts, nil
+}
+
+// themes reads ingress[].ui.themes — the brands by name: colour tokens
+// (quoted, "#b3261e"), font, radius, density, dark (its colours), logo,
+// map_style, map_style_dark — and ui.theme, the apps' theme without a
+// tenant's (compiler plan 0053, U3). A theme's contrast is WCAG AA's; a
+// tenant's theme is one of them.
+func themes(n *config.Node, d registry.Deps, opts *appapi.Options) error {
+	if t := n.Get("themes"); t != nil {
+		if t.Kind != config.Map {
+			return fmt.Errorf("ui.themes: a map name → tokens")
+		}
+		opts.Themes = map[string]*reasonr.Theme{}
+		for i, name := range t.Keys {
+			v := t.Values[i]
+			th := &reasonr.Theme{Name: name, Tokens: map[string]string{}}
+			for j, k := range v.Keys {
+				x := v.Values[j]
+				switch k {
+				case "dark":
+					th.Dark = map[string]string{}
+					for l, dk := range x.Keys {
+						th.Dark[dk] = x.Values[l].Value
+					}
+				case "logo":
+					th.Logo = x.Value
+				case "map_style":
+					th.MapStyle = x.Value
+				case "map_style_dark":
+					th.MapStyleDark = x.Value
+				default:
+					if x.Kind != config.Scalar {
+						return fmt.Errorf("ui.themes.%s.%s: a value", name, k)
+					}
+					th.Tokens[k] = x.Value
+				}
+			}
+			if p := reasonr.ThemeProblems(th); len(p) > 0 {
+				return fmt.Errorf("ui.themes.%s: %s", name, strings.Join(p, "; "))
+			}
+			opts.Themes[name] = th
+		}
+	}
+	if t := n.Get("theme"); t != nil {
+		choice, err := config.ThemeChoice(t, "ui.theme")
+		if err != nil {
+			return err
+		}
+		opts.Theme = choice
+	}
+	opts.TenantThemes = d.TenantThemes
+	for _, choice := range append([]map[string]string{opts.Theme}, slices.Collect(maps.Values(d.TenantThemes))...) {
+		for _, name := range choice {
+			if opts.Themes[name] == nil {
+				return fmt.Errorf("the theme %s is not in ui.themes", name)
+			}
+		}
+	}
+	return nil
 }
 
 // sessions reads ingress[].ui.auth.session: the engine signs people in

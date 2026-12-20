@@ -270,7 +270,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 			return nil, fmt.Errorf("metrics %q are not in the build (prometheus); OTLP is the adapters/otel module", t)
 		}
 	}
-	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: metrics, Delivery: cfg.Delivery, Test: opts.Test, Demo: cfg.Demo, Issuers: issuers(cfg),
+	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: metrics, Delivery: cfg.Delivery, Test: opts.Test, Demo: cfg.Demo, TenantThemes: cfg.TenantThemes, Issuers: issuers(cfg),
 		Workers: cfg.RequestWorkers, UI: opts.UI, Ready: e.ready}
 	switch {
 	case cfg.Crypto.KMS != nil:
