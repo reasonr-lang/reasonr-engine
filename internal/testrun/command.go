@@ -82,6 +82,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	bench := fl.Bool("bench", false, "microbenchmarks: the when step of each test again and again in memory, ns/op and allocs/op")
 	benchTime := fl.Duration("bench-time", time.Second, "--bench: how long each test's step runs")
 	benchBase := fl.String("baseline", "", "--bench: a previous --format json report: a step 20 % slower fails")
+	cpuProfile := fl.String("cpuprofile", "", "a CPU profile of the run, for go tool pprof")
 	if env.Web != nil {
 		env.Web.Flags(fl)
 	}
@@ -99,6 +100,14 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	if *format != "text" && *format != "json" {
 		fmt.Fprintf(stderr, "reasonr: unknown format %q\n", *format)
 		return 2
+	}
+	if *cpuProfile != "" {
+		stop, err := CPUProfile(*cpuProfile)
+		if err != nil {
+			fmt.Fprintf(stderr, "reasonr: --cpuprofile: %v\n", err)
+			return 2
+		}
+		defer stop()
 	}
 	if *bench {
 		return benchCommand(ctx, fl.Args(), *ext, *runRe, *benchTime, *benchBase, *format, stdout, stderr)

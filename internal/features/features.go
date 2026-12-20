@@ -7,7 +7,6 @@ package features
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -43,7 +42,7 @@ type Resolver struct {
 // hub hub (nil — without broadcasting).
 func New(store port.FeatureStore, hub ports.FeatureHub, log *slog.Logger) *Resolver {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = slog.New(slog.DiscardHandler)
 	}
 	r := &Resolver{Store: store, Hub: hub, Log: log}
 	if hub != nil {

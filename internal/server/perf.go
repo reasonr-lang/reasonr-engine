@@ -15,6 +15,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/perf"
+	"github.com/tycheg/reasonr-engine/internal/testrun"
 )
 
 // perfCommand is reasonrd perf smoke|load|capacity|stress|spike|soak|
@@ -64,8 +65,17 @@ func perfCommand(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	window := fl.Duration("window", 10*time.Minute, "soak: the window the then checks hold in")
 	spike := fl.Float64("spike", 10, "spike: how many times the rate the spike is")
 	configs := fl.String("configs", "", "scalability: the configurations, comma-separated, each started in this process")
+	cpuProfile := fl.String("cpuprofile", "", "a CPU profile of this process (the server in it among them), for go tool pprof")
 	if err := fl.Parse(args[1:]); err != nil {
 		return 2
+	}
+	if *cpuProfile != "" {
+		stop, err := testrun.CPUProfile(*cpuProfile)
+		if err != nil {
+			fmt.Fprintf(stderr, "reasonrd perf: --cpuprofile: %v\n", err)
+			return 2
+		}
+		defer stop()
 	}
 	rate := def.rate
 	if *rateText != "" {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -126,7 +125,7 @@ func (s *Sender) init() {
 			s.Now = time.Now
 		}
 		if s.Log == nil {
-			s.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+			s.Log = slog.New(slog.DiscardHandler)
 		}
 		if s.Metrics == nil {
 			s.Metrics = ports.Nop{}

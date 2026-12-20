@@ -41,4 +41,4 @@ func Process() string {
 }
 
 // Discard is a logger that writes nothing.
-func Discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func Discard() *slog.Logger { return slog.New(slog.DiscardHandler) }

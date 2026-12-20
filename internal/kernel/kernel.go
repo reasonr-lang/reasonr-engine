@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
-	"io"
 	"log/slog"
 	"slices"
 	"sort"
@@ -206,7 +205,7 @@ func New(cfg Config) (*Kernel, error) {
 	k := &Kernel{cfg: cfg, log: cfg.Logger, clock: cfg.Clock, placed: map[*reasonr.Schema][]kind.ProjectionStore{},
 		admission: newAdmission(cfg.Changes, cfg.AdmissionTTL, time.Now), fanouts: newFanouts(cfg.FanoutRate)}
 	if k.log == nil {
-		k.log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		k.log = slog.New(slog.DiscardHandler)
 	}
 	if k.clock == nil {
 		k.clock = ports.SystemClock{}

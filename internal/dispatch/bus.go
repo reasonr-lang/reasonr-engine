@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -69,7 +68,7 @@ func (b *Bus) init() {
 			b.Poll = 500 * time.Millisecond
 		}
 		if b.Log == nil {
-			b.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+			b.Log = slog.New(slog.DiscardHandler)
 		}
 		if b.Metrics == nil {
 			b.Metrics = ports.Nop{}
@@ -248,7 +247,7 @@ func (n *Notifier) init() {
 			n.Batch = 500
 		}
 		if n.Log == nil {
-			n.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+			n.Log = slog.New(slog.DiscardHandler)
 		}
 		if n.Metrics == nil {
 			n.Metrics = ports.Nop{}

@@ -9,7 +9,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"sync"
 
@@ -49,7 +48,7 @@ const (
 // New returns a hub over the link.
 func New(link port.HubLink, log *slog.Logger) *Hub {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = slog.New(slog.DiscardHandler)
 	}
 	return &Hub{link: link, local: memory.NewHub(false), log: log}
 }
