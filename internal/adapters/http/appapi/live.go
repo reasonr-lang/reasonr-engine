@@ -71,10 +71,15 @@ func (s *Server) liveScreen(w http.ResponseWriter, r *http.Request, q *req, sc *
 		}
 		return s.screenData(ctx, &rq, sc, params, after)
 	}
-	first, err := run(r.Context(), 0)
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	key := livehub.Key{Tenant: q.tenant, Query: q.app.Name + "/" + sc.Name, Args: sortedQuery(query),
+		Caller: livehub.CallerKey(q.caller) + "/" + subject + "/" + q.acting}
+	first := s.lives.Last(key)
+	if first == nil {
+		var err error
+		if first, err = run(r.Context(), 0); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -84,8 +89,6 @@ func (s *Server) liveScreen(w http.ResponseWriter, r *http.Request, q *req, sc *
 	_, _ = w.Write(sse("data", first))
 	fl.Flush()
 	s.lives.Follow()
-	key := livehub.Key{Tenant: q.tenant, Query: q.app.Name + "/" + sc.Name, Args: sortedQuery(query),
-		Caller: livehub.CallerKey(q.caller) + "/" + subject + "/" + q.acting}
 	lq, ch, poll := s.lives.Join(key, liveReads(q.sc, sc.Nodes), run, first)
 	heart := time.NewTicker(s.lives.Opts().Heartbeat)
 	defer heart.Stop()

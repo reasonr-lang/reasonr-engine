@@ -75,9 +75,10 @@ app(Staff, admin) Office
     Dispatch
 `
 
-// TestLiveScreen: a thousand watchers of a live screen get its data, then,
-// after a change, a patch of the board's rows — the changed row, the row
-// that left — from one rerun of the screen (compiler plan 0049, T4).
+// TestLiveScreen: a thousand watchers of a live screen get its data, read
+// about once, then, after a change, a patch of the board's rows — the
+// changed row, the row that left — from one rerun of the screen (compiler
+// plan 0049, T4).
 func TestLiveScreen(t *testing.T) {
 	m, err := reasonr.LoadFS(fstest.MapFS{"m.rr": {Data: []byte(boardScreenModel)}}, "m")
 	if err != nil {
@@ -164,6 +165,7 @@ func TestLiveScreen(t *testing.T) {
 	const watchers = 1000
 	http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost = watchers
 	subs := make([]<-chan string, watchers)
+	opening := x.queries.Load()
 	for i := range subs {
 		subs[i] = watch()
 	}
@@ -171,6 +173,10 @@ func TestLiveScreen(t *testing.T) {
 		if d := next(ch); !strings.HasPrefix(d, "data ") || !strings.Contains(d, j1) || !strings.Contains(d, j2) {
 			t.Fatalf("watcher %d, its data: %q", i, d)
 		}
+	}
+	// The watchers that join a running screen start from its latest data.
+	if n := x.queries.Load() - opening; n > 10 {
+		t.Errorf("%d watchers opening: %d queries", watchers, n)
 	}
 	before := x.queries.Load()
 	post("/api/Job/" + j1 + "/Move")

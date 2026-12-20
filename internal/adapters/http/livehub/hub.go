@@ -198,6 +198,22 @@ func (ls *Hub) Join(key Key, reads []string, run func(context.Context, port.Posi
 	return q, ch, false
 }
 
+// Last is the latest result of the shared query of key; nil — none runs.
+// A watcher that joins one starts from it, so a thousand watchers opening
+// a screen at once (a reconnect after a rolling update) read it once; a
+// change pending its rerun reaches them with it.
+func (ls *Hub) Last(key Key) []byte {
+	ls.mu.Lock()
+	q := ls.byID[key]
+	ls.mu.Unlock()
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.last
+}
+
 // Leave removes a subscriber of a shared query.
 func (ls *Hub) Leave(q *Query, ch chan []byte) {
 	ls.mu.Lock()
