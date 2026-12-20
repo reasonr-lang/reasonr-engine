@@ -37,8 +37,16 @@ func newOperatorFlags(name string, stderr io.Writer) *operatorFlags {
 	o.fs.StringVar(&o.config, "config", "engine.yaml", "the engine configuration")
 	o.fs.StringVar(&o.model, "model", "", "the model module directory")
 	o.fs.StringVar(&o.tenant, "tenant", string(port.DefaultTenant), "the tenant")
-	o.fs.StringVar(&o.operator, "operator", os.Getenv("USER"), "the operator, named in the history and the log")
+	o.fs.StringVar(&o.operator, "operator", "", "the operator, named in the history and the log ($USER by default)")
 	return o
+}
+
+// operatorName is --operator, else the user running the command.
+func (o *operatorFlags) operatorName() string {
+	if o.operator != "" {
+		return o.operator
+	}
+	return os.Getenv("USER")
 }
 
 // entityCommand is reasonrd entity correct Type id --set field=value
@@ -76,12 +84,12 @@ func entityCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return code
 	}
 	defer t.Engine.Close()
-	pos, err := t.Engine.Correct(ctx, host.CorrectOptions{Tenant: port.Tenant(o.tenant), Type: rest[0], ID: rest[1], Set: fields, Reason: reason, Operator: o.operator})
+	pos, err := t.Engine.Correct(ctx, host.CorrectOptions{Tenant: port.Tenant(o.tenant), Type: rest[0], ID: rest[1], Set: fields, Reason: reason, Operator: o.operatorName()})
 	if err != nil {
 		fmt.Fprintf(stderr, "reasonrd entity correct: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "reasonrd entity correct: %s:%s corrected at %d by %s\n", rest[0], rest[1], pos, o.operator)
+	fmt.Fprintf(stdout, "reasonrd entity correct: %s:%s corrected at %d by %s\n", rest[0], rest[1], pos, o.operatorName())
 	return 0
 }
 
@@ -102,7 +110,7 @@ func queryCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return code
 	}
 	defer t.Engine.Close()
-	rows, err := t.Engine.QueryRows(ctx, port.Tenant(o.tenant), rest[0], o.operator)
+	rows, err := t.Engine.QueryRows(ctx, port.Tenant(o.tenant), rest[0], o.operatorName())
 	if err != nil {
 		fmt.Fprintf(stderr, "reasonrd query: %v\n", err)
 		return 1
@@ -138,7 +146,7 @@ func callCommand(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return code
 	}
 	defer t.Engine.Close()
-	out, err := t.Engine.CallAs(ctx, host.CallOptions{Tenant: port.Tenant(o.tenant), As: as, Roles: roles, Target: rest[0], Args: body, Operator: o.operator})
+	out, err := t.Engine.CallAs(ctx, host.CallOptions{Tenant: port.Tenant(o.tenant), As: as, Roles: roles, Target: rest[0], Args: body, Operator: o.operatorName()})
 	if err != nil {
 		fmt.Fprintf(stderr, "reasonrd call: %v\n", err)
 		return 1
