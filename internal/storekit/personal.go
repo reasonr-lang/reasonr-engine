@@ -591,7 +591,8 @@ func (c *Crypto) SplitConds(ctx context.Context, s *pii.Sealer, a *reasonr.Arena
 // NeedsReseal reports whether the storage of a record diverges from the
 // model (RFC §20): state has a value of a personal field (the field became
 // personal or was written before encryption), or the ciphertexts sealed
-// have a field that is not personal, renamed (was) or removed.
+// have a field that is not personal, renamed (was) or removed. A value's
+// personal field ("address.street") is sealed in a field that is not.
 func NeedsReseal(a *reasonr.Arena, fields []reasonr.FieldInfo, state reasonr.Value, sealed []byte) (bool, error) {
 	for i, v := range a.Elems(state) {
 		if i < len(fields) && fields[i].Personal != nil && v.Kind != reasonr.KindNone {
@@ -604,10 +605,11 @@ func NeedsReseal(a *reasonr.Arena, fields []reasonr.FieldInfo, state reasonr.Val
 	}
 next:
 	for _, n := range names {
+		top, _, leaf := strings.Cut(n, ".")
 		for i := range fields {
-			if fields[i].Name == n {
-				if fields[i].Personal == nil {
-					return true, nil
+			if fields[i].Name == top {
+				if fields[i].Personal == nil && !leaf || fields[i].Personal != nil && leaf {
+					return true, nil // a field no longer personal, or a value's field of one that is now whole
 				}
 				continue next
 			}
