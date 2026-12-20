@@ -211,6 +211,9 @@ type common struct {
 	// of more rows (reasonrd migrate --plan --refuse-rows); nil or < 0 —
 	// none refused.
 	refuseRows *int64
+	// stopped: migrate --stopped — no process of the previous release runs,
+	// so the two-step changes (E1109) are made at once.
+	stopped bool
 	stdout     io.Writer
 }
 
@@ -364,7 +367,7 @@ func (c *common) planSchemas(ctx context.Context, stderr io.Writer) int {
 				return 1
 			}
 			if prev != nil {
-				if errs := mi.model.Compatible(prev); errs != nil {
+				if errs := c.compatible(mi.model, prev); errs != nil {
 					out.Write(errs.Text)
 					fmt.Fprintf(out, "  incompatible with the stored data: a manual migration is needed (RFC §32)\n")
 					continue
@@ -487,6 +490,15 @@ func (c *common) ensureSchemas(ctx context.Context, stderr io.Writer) int {
 	return 0
 }
 
+// compatible checks the model against the stored schema: with --stopped,
+// without the changes only a rollout makes unsafe.
+func (c *common) compatible(m *reasonr.Model, prev *reasonr.Schema) *reasonr.Errors {
+	if c.stopped {
+		return m.CompatibleStopped(prev)
+	}
+	return m.Compatible(prev)
+}
+
 func (c *common) ensureStore(ctx context.Context, ss ports.SchemaStore, stderr io.Writer) int {
 	for _, mi := range c.models {
 		prev, err := ss.LastSchema(ctx, mi.name)
@@ -495,7 +507,7 @@ func (c *common) ensureStore(ctx context.Context, ss ports.SchemaStore, stderr i
 			return 1
 		}
 		if prev != nil {
-			if errs := mi.model.Compatible(prev); errs != nil {
+			if errs := c.compatible(mi.model, prev); errs != nil {
 				stderr.Write(errs.Text)
 				fmt.Fprintf(stderr, "reasonrd: model %s is incompatible with the stored data: a manual migration is needed (RFC §32)\n", mi.name)
 				return 1
@@ -561,6 +573,7 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c.refuseRows = c.fs.Int64("refuse-rows", -1, "with --plan: exit 1 when a statement makes writes wait, until the migration commits, on a table of more rows than this (the pipeline's limit, compiler plan 0046)")
 	c.stdout = stdout
 	tenant := c.fs.String("tenant", "", "a data tenant; by default — all with this migration")
+	c.fs.BoolVar(&c.stopped, "stopped", false, "every process of the previous release is stopped (an update with downtime, no rollout): a renamed field, a field that became or stopped being @sensitive, is changed at once (E1109)")
 	finish := c.fs.Bool("finish", false, "after a rollout: fill again the key columns the migration added on tables with rows, which the previous release did not write while it ran (compiler plan 0046)")
 	// An engine that runs elsewhere (another process): migrate works through
 	// it as a tool process, a manual migration goes through the kind; when the

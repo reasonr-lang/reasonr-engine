@@ -23,7 +23,7 @@ import (
 // journal (Events) is not part of the snapshot: an engine kind keeps it in a
 // separate store.
 
-const snapshotVersion = 2 // 2: entity events keep their time
+const snapshotVersion = 3 // 2: entity events keep their time; 3: a blind key names its text index
 
 // Snapshot writes the store state to w.
 func (s *Store) Snapshot(w io.Writer) error {
@@ -77,7 +77,7 @@ func (s *Store) Restore(r io.Reader) error {
 	defer s.mu.Unlock()
 	sr := &snapReader{r: bufio.NewReaderSize(r, 1<<20)}
 	v := sr.u()
-	if sr.err == nil && v != snapshotVersion && v != 1 {
+	if sr.err == nil && (v < 1 || v > snapshotVersion) {
 		return fmt.Errorf("memory: snapshot version %d, want %d", v, snapshotVersion)
 	}
 	sr.version = v
@@ -234,6 +234,7 @@ func (w *snapWriter) space(sp *space) {
 			w.str(b.subject.Type)
 			w.str(b.subject.ID)
 			w.str(b.value)
+			w.str(b.index)
 		}
 		w.u(uint64(len(r.events)))
 		for _, e := range r.events {
@@ -496,6 +497,9 @@ func (r *snapReader) space(sp *space) error {
 			}
 			b.subject = port.SubjectRef{Type: r.str(), ID: r.str()}
 			b.value = r.str()
+			if r.version >= 3 {
+				b.index = r.str()
+			}
 			blind = append(blind, b)
 		}
 		var events []storedEvent

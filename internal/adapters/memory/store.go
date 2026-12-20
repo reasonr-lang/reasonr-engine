@@ -147,6 +147,9 @@ type blindKey struct {
 	path    reasonr.FieldPath
 	subject port.SubjectRef
 	value   string
+	// index, for a text token of an @text index of personal fields
+	// (storekit.TextToken), names the index; "" — a blind index value.
+	index string
 }
 
 // uniqKey is a unique index key value: the canonical encoding of the key
@@ -414,7 +417,7 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 		return reasonr.Rows{}, err
 	}
 	seal := s.ring.Sealer(tenant)
-	where, blind, err := sp.crypto.SplitConds(ctx, seal, a, q.Type, q.Where)
+	where, blind, err := sp.crypto.SplitConds(ctx, seal, a, q.Type, q.Index, q.Where)
 	if err != nil {
 		return reasonr.Rows{}, err
 	}
@@ -428,7 +431,7 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 		}
 	}
 	for _, r := range candidates {
-		if storekit.MatchesText(r.a, r.state, r.id, a, where, text) && blindMatch(r.blind, blind) {
+		if storekit.MatchesText(sp.schema.Type(q.Type), r.a, r.state, r.id, a, where, text) && blindMatch(r.blind, blind) {
 			found = append(found, r)
 		}
 	}

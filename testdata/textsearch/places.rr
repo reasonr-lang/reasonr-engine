@@ -30,3 +30,30 @@ aggregate Place
       .sort(label)
       .limit(20)
     return Found(count: rows.count, first: rows.first?.label ?? "")
+
+## People found by their whole name or phone (compiler plan 0049): the
+## fields are sensitive, kept encrypted, so the index matches a field's
+## whole text by a blind token — case, accents and spaces aside
+aggregate Person
+  id uuid
+  @sensitive name string?
+  @sensitive phone string?
+
+  @text
+  index byNameOrPhone(name, phone)
+
+  command(admin) Join(@sensitive personName string, @sensitive personPhone string)
+    joined(personName: personName, personPhone: personPhone)
+
+  command(admin) Leave()
+    forget(id)
+
+  event joined(@sensitive personName string?, @sensitive personPhone string?)
+    name = personName
+    phone = personPhone
+
+  query(admin) Find(text string?) Found
+    let rows = [Person]
+      .where(byNameOrPhone.matches(text))
+      .limit(20)
+    return Found(count: rows.count, first: rows.first?.name ?? "")

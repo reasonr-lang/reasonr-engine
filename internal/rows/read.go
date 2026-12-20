@@ -151,7 +151,7 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 	where := q.Where
 	var blind []storekit.BlindCond
 	if tb.port.Personal {
-		plain, b, err := m.crypto.SplitConds(ctx, seal, a, q.Type, q.Where)
+		plain, b, err := m.crypto.SplitConds(ctx, seal, a, q.Type, q.Index, q.Where)
 		if err != nil {
 			return reasonr.Rows{}, err
 		}
@@ -184,7 +184,7 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 		// Conditions on personal fields go over the decrypted values.
 		matched := all[:0]
 		for _, r := range all {
-			if storekit.MatchesText(a, r.State, r.ID, a, q.Where, storekit.TextIndex(tb.ti, q.Index, q.Where)) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
+			if storekit.MatchesText(tb.ti, a, r.State, r.ID, a, q.Where, storekit.TextIndex(tb.ti, q.Index, q.Where)) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
 				matched = append(matched, r)
 			}
 		}
@@ -276,6 +276,19 @@ func (m *model) query(tb *table, a *reasonr.Arena, q *reasonr.FindSpec, where []
 		pq.Conds = append(pq.Conds, pc)
 	}
 	for _, bc := range blind {
+		if bc.Index != "" {
+			// Words over personal fields: the term's token among the record's.
+			i, ok := tb.byPath["words index "+bc.Index]
+			if !ok || !matches {
+				return nil, false, nil
+			}
+			pc := port.Cond{Column: tb.keys[i].Name, Op: port.OpMatches}
+			for _, v := range bc.Values {
+				pc.Values = append(pc.Values, v)
+			}
+			pq.Conds = append(pq.Conds, pc)
+			continue
+		}
 		i, ok := tb.byPath[pathKey(bc.Field)]
 		if !ok || tb.keys[i].Kind != port.ColBlind {
 			return nil, false, nil

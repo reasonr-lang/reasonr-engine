@@ -2,8 +2,10 @@ package storekit
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tycheg/reasonr-engine/internal/codecs"
@@ -401,20 +403,91 @@ func (c *Crypto) Blind(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t r
 }
 
 // BlindCond is a search condition on a personal field: the path and the
-// blind values it is compared with (== — one, in — each).
+// blind values it is compared with (== — one, in — each). Index, for a
+// search by words over an @text index of personal fields, names the index:
+// its values are text tokens (TextToken), any of the record's to match.
 type BlindCond struct {
 	Field  reasonr.FieldPath
 	Values []string
+	Index  string
+}
+
+// BlindText reports whether an @text index is over personal fields: its
+// keys are kept encrypted, so a search by it matches a key's whole text,
+// by a blind token (compiler plan 0049; the compiler allows no index of
+// personal and other fields together).
+func BlindText(ti *reasonr.TypeInfo, in *reasonr.IndexInfo) bool {
+	if ti == nil || in == nil || !in.Text || len(in.Keys) == 0 {
+		return false
+	}
+	for _, k := range in.Keys {
+		if len(k.Field) == 0 || k.Field[0] == reasonr.IDField || int(k.Field[0]) >= len(ti.Fields) || ti.Fields[k.Field[0]].Personal == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// NormText is a text as a search by words compares it whole: its words,
+// lowercase and without accents, one space between them.
+func NormText(s string) string { return strings.Join(Words(s), " ") }
+
+// TextToken is the blind token of a whole text in the @text index of type
+// t: the keyed hash of its normal form (NormText), hex, behind an x — one
+// word of the index's words column.
+func (c *Crypto) TextToken(ctx context.Context, s *pii.Sealer, t reasonr.TypeRef, index, text string) (string, error) {
+	b, err := s.Blind(ctx, "text "+c.schema.Type(t).Name+"."+index, []byte(NormText(text)))
+	if err != nil {
+		return "", err
+	}
+	return "x" + hex.EncodeToString(b[:]), nil
+}
+
+// TextTokens are the blind tokens of a record's keys in an @text index of
+// personal fields: one per key with a text, the index's words.
+func (c *Crypto) TextTokens(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t reasonr.TypeRef, in *reasonr.IndexInfo, state, id reasonr.Value) ([]string, error) {
+	var out []string
+	for _, k := range in.Keys {
+		v := At(a, state, id, k.Field)
+		if v.Kind != reasonr.KindString || NormText(a.Text(v)) == "" {
+			continue
+		}
+		tok, err := c.TextToken(ctx, s, t, in.Name, a.Text(v))
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, tok) {
+			out = append(out, tok)
+		}
+	}
+	return out, nil
 }
 
 // SplitConds splits the search conditions of type t into ordinary ones and
 // conditions on personal fields with blind values (only == and in, E0905).
-func (c *Crypto) SplitConds(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t reasonr.TypeRef, where []reasonr.Cond) ([]reasonr.Cond, []BlindCond, error) {
+func (c *Crypto) SplitConds(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t reasonr.TypeRef, index reasonr.IndexRef, where []reasonr.Cond) ([]reasonr.Cond, []BlindCond, error) {
 	var plain []reasonr.Cond
 	var blind []BlindCond
 	for _, cd := range where {
 		if !c.Personal(t, cd.Field) {
 			plain = append(plain, cd)
+			continue
+		}
+		if cd.Op == reasonr.OpMatches {
+			// Words over personal fields: the term's whole text, blind.
+			ti := c.schema.Type(t)
+			in := TextIndex(ti, index, where)
+			if !BlindText(ti, in) {
+				return nil, nil, fmt.Errorf("storekit: a search by words over the personal field %s has no @text index", c.BlindName(t, cd.Field))
+			}
+			if cd.Value.Kind != reasonr.KindString || NormText(a.Text(cd.Value)) == "" {
+				continue // a none or empty term does not restrict
+			}
+			tok, err := c.TextToken(ctx, s, t, in.Name, a.Text(cd.Value))
+			if err != nil {
+				return nil, nil, err
+			}
+			blind = append(blind, BlindCond{Field: in.Keys[0].Field, Values: []string{tok}, Index: in.Name})
 			continue
 		}
 		bc := BlindCond{Field: cd.Field}
