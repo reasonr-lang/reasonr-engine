@@ -7,7 +7,7 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 )
 
 // RunRequests runs the set of external requests waiting to be sent

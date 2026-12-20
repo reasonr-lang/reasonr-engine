@@ -33,9 +33,9 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/testrun"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/kind"
 )
 
 // Modes of a run: the system runs the given steps, or nothing runs by itself.

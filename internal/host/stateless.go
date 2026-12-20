@@ -33,6 +33,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/hub"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
@@ -41,7 +42,6 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/testapi"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

@@ -19,11 +19,11 @@ import (
 
 	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/kindreg"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 	plugin "github.com/tycheg/reasonr-engine/port/registry"
 )
@@ -109,7 +109,7 @@ type (
 	KMSFactory func(n *port.Node, d Deps) (port.KMS, error)
 	// RecognizerFactory creates the recognizer of personal data in free
 	// text (egress.recognizer, compiler plan 0054).
-	RecognizerFactory func(n *port.Node, d Deps) (port.PIIRecognizer, error)
+	RecognizerFactory func(n *port.Node, d Deps) (ports.PIIRecognizer, error)
 )
 
 var (

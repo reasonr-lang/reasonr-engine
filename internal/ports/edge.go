@@ -6,8 +6,8 @@ import (
 	"net/url"
 
 	"github.com/tycheg/reasonr-compiler"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

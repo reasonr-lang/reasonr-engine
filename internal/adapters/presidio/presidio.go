@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/tycheg/reasonr-engine/internal/ports"
 )
 
 // Entities are Presidio's entities of each kind of the policy.
@@ -43,7 +43,7 @@ type Recognizer struct {
 	Languages []string
 }
 
-var _ port.PIIRecognizer = (*Recognizer)(nil)
+var _ ports.PIIRecognizer = (*Recognizer)(nil)
 
 type finding struct {
 	Entity string  `json:"entity_type"`
@@ -54,7 +54,7 @@ type finding struct {
 
 // Analyze asks the analyzer for the findings of the kinds; their offsets,
 // in code points, become the text's byte offsets.
-func (r *Recognizer) Analyze(ctx context.Context, text, lang string, kinds []string) ([]port.PIIFinding, error) {
+func (r *Recognizer) Analyze(ctx context.Context, text, lang string, kinds []string) ([]ports.PIIFinding, error) {
 	kindOf := map[string]string{}
 	var entities []string
 	for _, k := range kinds {
@@ -92,14 +92,14 @@ func (r *Recognizer) Analyze(ctx context.Context, text, lang string, kinds []str
 	if err := json.Unmarshal(raw, &found); err != nil {
 		return nil, fmt.Errorf("presidio: %w", err)
 	}
-	out := make([]port.PIIFinding, 0, len(found))
+	out := make([]ports.PIIFinding, 0, len(found))
 	for _, f := range found {
 		k := kindOf[f.Entity]
 		if k == "" {
 			continue
 		}
 		at := egress.RuneToByte(text, f.Start, f.End)
-		out = append(out, port.PIIFinding{Kind: k, Start: at[0], End: at[1], Score: f.Score})
+		out = append(out, ports.PIIFinding{Kind: k, Start: at[0], End: at[1], Score: f.Score})
 	}
 	return out, nil
 }

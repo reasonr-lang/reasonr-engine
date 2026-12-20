@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/tycheg/reasonr-engine/internal/engerr"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -162,7 +163,7 @@ func ErrorCode(err error) string {
 		return "canceled"
 	case errors.Is(err, port.ErrPermanent):
 		return "internal.permanent"
-	case errors.Is(err, port.ErrTooHeavy):
+	case errors.Is(err, engerr.ErrTooHeavy):
 		return "tooHeavy"
 	case errors.Is(err, port.ErrUnknownTenant):
 		return "unknownTenant"

@@ -17,7 +17,7 @@ func person(id string, phone byte) port.Row {
 }
 
 func subject(id string) port.SubjectRef {
-	return port.SubjectRef{Type: People.Type, ID: `"` + id + `"`}
+	return port.SubjectRef{Type: peopleTable.Type, ID: `"` + id + `"`}
 }
 
 // erase is the rewriter of forget: it drops the personal values and blind
@@ -31,10 +31,10 @@ func erase(_ context.Context, _ port.Tenant, _ *port.Table, r port.Row) (port.Ro
 	return r, true, nil
 }
 
-// RunKeys checks port.KeyStore and the keys of a unit of work: tenant
+// runKeys checks port.KeyStore and the keys of a unit of work: tenant
 // keys, subject keys with versions and tombstones, the key versions a
 // unit used, forgetting subjects in rows, personal values in rows.
-func RunKeys(t *testing.T, open Open) {
+func runKeys(t *testing.T, open Open) {
 	t.Run("TenantKeys", func(t *testing.T) {
 		ks := laidOut(t, open).(port.KeyStore)
 		if k, err := ks.TenantKey(ctx(t), T1); k != nil || err != nil {
@@ -82,11 +82,11 @@ func RunKeys(t *testing.T, open Open) {
 		}
 		// A unit creates a key of its own: version 1, a key created by now
 		// in another way is a conflict.
-		u := unit(People, person("bob", 2))
+		u := unit(peopleTable, person("bob", 2))
 		u.NewKeys = []port.WrappedKey{{Subject: subject("bob"), Version: 1, Wrapped: []byte("b1")}}
 		u.Keys = []port.KeyVersion{{Subject: subject("ann"), Version: 1}}
 		commit(t, rs, T1, u)
-		u = unit(People, person("cid", 3))
+		u = unit(peopleTable, person("cid", 3))
 		u.NewKeys = []port.WrappedKey{{Subject: subject("bob"), Version: 1, Wrapped: []byte("b2")}}
 		if _, err := rs.Commit(ctx(t), T1, u); !errors.Is(err, port.ErrConflict) {
 			t.Fatalf("a key created twice: %v", err)
@@ -103,7 +103,7 @@ func RunKeys(t *testing.T, open Open) {
 		if got, _ := ks.SubjectKeys(ctx(t), T2, []port.SubjectRef{subject("ann")}); len(got) != 0 {
 			t.Fatalf("the keys of another tenant: %+v", got)
 		}
-		r := load(t, rs, T1, People, "bob")
+		r := load(t, rs, T1, peopleTable, "bob")
 		if !sameJSON(r.Sealed, person("bob", 2).Sealed) || len(r.Subjects) != 1 || r.Subjects[0] != subject("bob") {
 			t.Fatalf("a row with personal values: %+v", r)
 		}
@@ -116,24 +116,24 @@ func RunKeys(t *testing.T, open Open) {
 				t.Fatal(err)
 			}
 		}
-		commit(t, rs, T1, unit(People, person("ann", 1), person("bob", 2)))
-		commit(t, rs, T2, unit(People, person("ann", 1)))
-		u := unit(People)
-		u.Forget, u.ForgetTables, u.Rewrite = []port.SubjectRef{subject("ann")}, []*port.Table{People}, erase
+		commit(t, rs, T1, unit(peopleTable, person("ann", 1), person("bob", 2)))
+		commit(t, rs, T2, unit(peopleTable, person("ann", 1)))
+		u := unit(peopleTable)
+		u.Forget, u.ForgetTables, u.Rewrite = []port.SubjectRef{subject("ann")}, []*port.Table{peopleTable}, erase
 		commit(t, rs, T1, u)
-		r := load(t, rs, T1, People, "ann")
+		r := load(t, rs, T1, peopleTable, "ann")
 		if r.Version != 2 || len(r.Sealed) != 0 || len(r.Subjects) != 0 || !bytes.Contains(r.State, []byte("forgotten")) {
 			t.Fatalf("a forgotten row: %+v", r)
 		}
-		got, err := rs.Find(ctx(t), T1, &port.Query{Table: People, Conds: []port.Cond{{Column: "k_phone", Op: port.OpEq, Values: []port.Scalar{[]byte{'b', 1}}}},
+		got, err := rs.Find(ctx(t), T1, &port.Query{Table: peopleTable, Conds: []port.Cond{{Column: "k_phone", Op: port.OpEq, Values: []port.Scalar{[]byte{'b', 1}}}},
 			Order: []port.Order{{Column: "id"}}, Limit: -1})
 		if err != nil || len(got) != 0 {
 			t.Fatalf("the blind key of a forgotten row: %v %v", ids(got), err)
 		}
-		if r := load(t, rs, T1, People, "bob"); r.Version != 1 || len(r.Subjects) != 1 {
+		if r := load(t, rs, T1, peopleTable, "bob"); r.Version != 1 || len(r.Subjects) != 1 {
 			t.Fatalf("another subject's row: %+v", r)
 		}
-		if r := load(t, rs, T2, People, "ann"); r.Version != 1 || len(r.Subjects) != 1 {
+		if r := load(t, rs, T2, peopleTable, "ann"); r.Version != 1 || len(r.Subjects) != 1 {
 			t.Fatalf("another tenant's row: %+v", r)
 		}
 		keys, err := ks.SubjectKeys(ctx(t), T1, []port.SubjectRef{subject("ann")})
@@ -142,7 +142,7 @@ func RunKeys(t *testing.T, open Open) {
 		}
 		// A unit encrypted with the destroyed key is refused; a new key
 		// after the tombstone has the next version.
-		u = unit(People, person("cid", 3))
+		u = unit(peopleTable, person("cid", 3))
 		u.Keys = []port.KeyVersion{{Subject: subject("ann"), Version: 1}}
 		if _, err := rs.Commit(ctx(t), T1, u); !errors.Is(err, port.ErrConflict) {
 			t.Fatalf("a unit with a destroyed key: %v", err)
@@ -153,14 +153,14 @@ func RunKeys(t *testing.T, open Open) {
 	})
 }
 
-// RunProjections checks port.AsyncProjections: rows written by position,
+// runProjections checks port.AsyncProjections: rows written by position,
 // deletion marks, a repeated or older position, forget, the applied position.
-func RunProjections(t *testing.T, open Open) {
+func runProjections(t *testing.T, open Open) {
 	ps := laidOut(t, open).(port.AsyncProjections)
 	w := func(id string, sum int64) port.RowWrite {
-		return port.RowWrite{Table: Totals, Key: `"` + id + `"`, Row: port.Row{ID: id, State: state("sum", int(sum)), Keys: []port.Scalar{sum}}}
+		return port.RowWrite{Table: totalsTable, Key: `"` + id + `"`, Row: port.Row{ID: id, State: state("sum", int(sum)), Keys: []port.Scalar{sum}}}
 	}
-	del := func(id string) port.RowDelete { return port.RowDelete{Table: Totals, ID: id, Key: `"` + id + `"`} }
+	del := func(id string) port.RowDelete { return port.RowDelete{Table: totalsTable, ID: id, Key: `"` + id + `"`} }
 	apply := func(tenant port.Tenant, pos port.Position, writes []port.RowWrite, deletes []port.RowDelete) {
 		t.Helper()
 		must(t, ps.Apply(ctx(t), tenant, pos, writes, deletes, nil, nil, keep))
@@ -170,16 +170,16 @@ func RunProjections(t *testing.T, open Open) {
 	}
 	apply(T1, 3, []port.RowWrite{w("ann", 1), w("bob", 2)}, nil)
 	apply(T1, 2, []port.RowWrite{w("ann", 100)}, nil) // older: changes nothing
-	if r := load(t, ps, T1, Totals, "ann"); r.Version != 3 || !sameJSON(r.State, state("sum", 1)) {
+	if r := load(t, ps, T1, totalsTable, "ann"); r.Version != 3 || !sameJSON(r.State, state("sum", 1)) {
 		t.Fatalf("a row is written with the version of its position: %+v", r)
 	}
 	apply(T1, 5, nil, []port.RowDelete{del("bob")})
 	apply(T1, 4, []port.RowWrite{w("bob", 4)}, nil) // older than the deletion
-	if _, ok, err := ps.Load(ctx(t), T1, Totals, "bob"); ok || err != nil {
+	if _, ok, err := ps.Load(ctx(t), T1, totalsTable, "bob"); ok || err != nil {
 		t.Fatalf("a deleted row stays deleted: %v %v", ok, err)
 	}
 	apply(T1, 6, []port.RowWrite{w("bob", 6)}, nil)
-	if r := load(t, ps, T1, Totals, "bob"); r.Version != 6 {
+	if r := load(t, ps, T1, totalsTable, "bob"); r.Version != 6 {
 		t.Fatalf("a row written after its deletion: %+v", r)
 	}
 	apply(T2, 1, nil, nil) // only the position
@@ -189,16 +189,16 @@ func RunProjections(t *testing.T, open Open) {
 	if pos, _ := ps.Applied(ctx(t), T2); pos != 1 {
 		t.Fatalf("Applied of another tenant: %d", pos)
 	}
-	got, err := ps.Find(ctx(t), T1, &port.Query{Table: Totals, Conds: []port.Cond{{Column: "k_sum", Op: port.OpGe, Values: []port.Scalar{int64(1)}}},
+	got, err := ps.Find(ctx(t), T1, &port.Query{Table: totalsTable, Conds: []port.Cond{{Column: "k_sum", Op: port.OpGe, Values: []port.Scalar{int64(1)}}},
 		Order: []port.Order{{Column: "k_sum"}, {Column: "id"}}, Limit: -1})
 	if err != nil || !sameIDs(got, "ann", "bob") {
 		t.Fatalf("a search: %v %v", ids(got), err)
 	}
 	// Forget erases the rows of the subject in the tables named.
-	pw := port.RowWrite{Table: People, Key: `"ann"`, Row: person("ann", 1)}
+	pw := port.RowWrite{Table: peopleTable, Key: `"ann"`, Row: person("ann", 1)}
 	must(t, ps.Apply(ctx(t), T1, 7, []port.RowWrite{pw}, nil, nil, nil, keep))
-	must(t, ps.Apply(ctx(t), T1, 8, nil, nil, []port.SubjectRef{subject("ann")}, []*port.Table{People}, erase))
-	if r := load(t, ps, T1, People, "ann"); len(r.Subjects) != 0 || !bytes.Contains(r.State, []byte("forgotten")) {
+	must(t, ps.Apply(ctx(t), T1, 8, nil, nil, []port.SubjectRef{subject("ann")}, []*port.Table{peopleTable}, erase))
+	if r := load(t, ps, T1, peopleTable, "ann"); len(r.Subjects) != 0 || !bytes.Contains(r.State, []byte("forgotten")) {
 		t.Fatalf("a forgotten row: %+v", r)
 	}
 	runBatchProjections(t, ps, w)
@@ -216,18 +216,18 @@ func runBatchProjections(t *testing.T, ps port.AsyncProjections, w func(id strin
 		r := w(id, sum)
 		return port.ProjectionRow{Pos: pos, Table: r.Table, Key: r.Key, Row: r.Row}
 	}
-	gone := port.ProjectionRow{Pos: 11, Table: Totals, Key: `"bob"`, Row: port.Row{ID: "bob"}, Delete: true}
+	gone := port.ProjectionRow{Pos: 11, Table: totalsTable, Key: `"bob"`, Row: port.Row{ID: "bob"}, Delete: true}
 	must(t, bp.ApplyBatch(ctx(t), []port.ProjectionBatch{
 		{Tenant: T1, Position: 12, Rows: []port.ProjectionRow{row(10, "ann", 10), gone, row(12, "cid", 12), row(1, "dan", 1)}},
 		{Tenant: T2, Position: 9, Rows: []port.ProjectionRow{row(9, "ann", 9)}},
 	}))
-	if r := load(t, ps, T1, Totals, "ann"); r.Version != 10 || !sameJSON(r.State, state("sum", 10)) {
+	if r := load(t, ps, T1, totalsTable, "ann"); r.Version != 10 || !sameJSON(r.State, state("sum", 10)) {
 		t.Fatalf("a batch row is written with the version of its position: %+v", r)
 	}
-	if _, ok, err := ps.Load(ctx(t), T1, Totals, "bob"); ok || err != nil {
+	if _, ok, err := ps.Load(ctx(t), T1, totalsTable, "bob"); ok || err != nil {
 		t.Fatalf("a batch deletes a row: %v %v", ok, err)
 	}
-	if r := load(t, ps, T2, Totals, "ann"); r.Version != 9 {
+	if r := load(t, ps, T2, totalsTable, "ann"); r.Version != 9 {
 		t.Fatalf("a batch writes each tenant's rows: %+v", r)
 	}
 	if pos, _ := ps.Applied(ctx(t), T1); pos != 12 {
@@ -237,13 +237,13 @@ func runBatchProjections(t *testing.T, ps port.AsyncProjections, w func(id strin
 		t.Fatalf("a batch records each tenant's position: %d", pos)
 	}
 	must(t, bp.ApplyBatch(ctx(t), []port.ProjectionBatch{{Tenant: T1, Position: 13, Rows: []port.ProjectionRow{row(8, "ann", 8)}}}))
-	if r := load(t, ps, T1, Totals, "ann"); r.Version != 10 {
+	if r := load(t, ps, T1, totalsTable, "ann"); r.Version != 10 {
 		t.Fatalf("an older batch row changes nothing: %+v", r)
 	}
 }
 
-// RunCoordinator checks port.Coordinator: cursors, leases, dead letters.
-func RunCoordinator(t *testing.T, open Open) {
+// runCoordinator checks port.Coordinator: cursors, leases, dead letters.
+func runCoordinator(t *testing.T, open Open) {
 	c := laidOut(t, open).(port.Coordinator)
 	if pos, err := c.Cursor(ctx(t), "events"); pos != 0 || err != nil {
 		t.Fatalf("a new cursor: %d %v", pos, err)
@@ -283,9 +283,9 @@ func RunCoordinator(t *testing.T, open Open) {
 	}
 }
 
-// RunFeatures checks port.FeatureStore: switching on and off at levels,
+// runFeatures checks port.FeatureStore: switching on and off at levels,
 // everywhere, the journal.
-func RunFeatures(t *testing.T, open Open) {
+func runFeatures(t *testing.T, open Open) {
 	fs := laidOut(t, open).(port.FeatureStore)
 	change := func(c port.FeatureChange) {
 		t.Helper()
@@ -332,9 +332,9 @@ func RunFeatures(t *testing.T, open Open) {
 	}
 }
 
-// RunForgetLog checks port.ForgetLog: entries by position from a moment,
+// runForgetLog checks port.ForgetLog: entries by position from a moment,
 // a repeated entry.
-func RunForgetLog(t *testing.T, open Open) {
+func runForgetLog(t *testing.T, open Open) {
 	fl := laidOut(t, open).(port.ForgetLog)
 	e := func(tenant port.Tenant, pos port.Position, id string) port.Forgotten {
 		return port.Forgotten{Tenant: tenant, Position: pos, At: Start.Add(time.Duration(pos) * time.Minute), Subject: subject(id)}

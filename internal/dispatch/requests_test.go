@@ -13,8 +13,8 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
 	"github.com/tycheg/reasonr-engine/internal/dispatch"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/kind"
 )
 
 // sender is the request sender of the fixture's store with the sender

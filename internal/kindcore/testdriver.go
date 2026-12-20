@@ -1,4 +1,4 @@
-package kind
+package kindcore
 
 import (
 	"context"

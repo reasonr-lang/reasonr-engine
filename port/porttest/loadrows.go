@@ -9,10 +9,10 @@ import (
 	"github.com/tycheg/reasonr-engine/port/flags"
 )
 
-// RunLoadRows checks port.RowBatchReader (compiler plan 0056): the rows
+// runLoadRows checks port.RowBatchReader (compiler plan 0056): the rows
 // found by their identifiers, in the order asked, each as Load gives it;
 // a missing row, another tenant's among them, left out.
-func RunLoadRows(t *testing.T, open Open) {
+func runLoadRows(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	rs := s.(port.RowStore)
 	br := s.(port.RowBatchReader)
@@ -41,9 +41,9 @@ func RunLoadRows(t *testing.T, open Open) {
 		asked = append(asked, 1200-n)
 	}
 	for part := range slices.Chunk(counters, 400) {
-		commit(t, rs, T1, unit(Counters, part...))
+		commit(t, rs, T1, unit(counterTable, part...))
 	}
-	got, err = br.LoadRows(c, T1, Counters, asked)
+	got, err = br.LoadRows(c, T1, counterTable, asked)
 	must(t, err)
 	if len(got) != 1200 || !sameScalar(got[0].ID, int64(1200)) || !sameScalar(got[1199].ID, int64(1)) {
 		t.Fatalf("LoadRows of 1200 counters: %d rows, first %v", len(got), firstID(got))
@@ -63,10 +63,10 @@ func sameRow(a, b port.Row) bool {
 		slices.EqualFunc(a.Keys, b.Keys, sameScalar)
 }
 
-// EachFlag runs f with the framework's flags at their defaults, then once
+// eachFlag runs f with the framework's flags at their defaults, then once
 // more for each flag declared in the binary with it set the other way (the
 // conformance suites on both paths, compiler plan 0056, F1).
-func EachFlag(t *testing.T, f func(t *testing.T)) {
+func eachFlag(t *testing.T, f func(t *testing.T)) {
 	t.Run("defaults", f)
 	for _, fl := range flags.All() {
 		state := map[bool]string{true: "on", false: "off"}[!fl.Default()]

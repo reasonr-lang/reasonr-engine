@@ -107,8 +107,8 @@ func Override(t interface{ Cleanup(func()) }, f *Flag, on bool) {
 	t.Cleanup(func() { f.set.Store(prev) })
 }
 
-// Lookup returns a declared flag by name.
-func Lookup(name string) (*Flag, bool) {
+// lookup returns a declared flag by name.
+func lookup(name string) (*Flag, bool) {
 	mu.Lock()
 	defer mu.Unlock()
 	f, ok := declared[name]
@@ -131,7 +131,7 @@ func All() []*Flag {
 // has (a flag removed since, or a typo), which it leaves.
 func Apply(settings map[string]bool) (unknown []string) {
 	for name, on := range settings {
-		if f, ok := Lookup(name); ok {
+		if f, ok := lookup(name); ok {
 			f.Set(on)
 		} else {
 			unknown = append(unknown, name)
@@ -141,9 +141,9 @@ func Apply(settings map[string]bool) (unknown []string) {
 	return unknown
 }
 
-// Parse reads a list of settings: "a,-b,c=false" — a and the others named
+// parse reads a list of settings: "a,-b,c=false" — a and the others named
 // bare on, -b off, name=bool as written.
-func Parse(s string) (map[string]bool, error) {
+func parse(s string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, item := range strings.Split(s, ",") {
 		item = strings.TrimSpace(item)
@@ -171,19 +171,9 @@ const Env = "REASONR_FLAGS"
 
 // FromEnv applies REASONR_FLAGS; it returns the names no flag has.
 func FromEnv() (unknown []string, err error) {
-	settings, err := Parse(os.Getenv(Env))
+	settings, err := parse(os.Getenv(Env))
 	if err != nil {
 		return nil, err
 	}
 	return Apply(settings), nil
-}
-
-// Settings are the flags' states in this process, by name: what a report
-// or a test server's configuration carries.
-func Settings() map[string]bool {
-	out := map[string]bool{}
-	for _, f := range All() {
-		out[f.Name] = f.Enabled()
-	}
-	return out
 }

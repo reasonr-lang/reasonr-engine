@@ -10,7 +10,7 @@ func TestFlags(t *testing.T) {
 	if f.Enabled() || !on.Enabled() {
 		t.Fatal("defaults: off until On, on after")
 	}
-	settings, err := Parse("test.batch, -test.on, gone=true")
+	settings, err := parse("test.batch, -test.on, gone=true")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,15 +31,17 @@ func TestFlags(t *testing.T) {
 	}
 	f.Reset()
 	on.Reset()
-	if _, err := Parse("x=maybe"); err == nil {
+	if _, err := parse("x=maybe"); err == nil {
 		t.Fatal("a bad value parsed")
 	}
 	t.Setenv(Env, "test.batch")
 	if unknown, err := FromEnv(); err != nil || len(unknown) != 0 || !f.Enabled() {
 		t.Fatal("REASONR_FLAGS not read", unknown, err)
 	}
-	if s := Settings(); !s["test.batch"] || !s["test.on"] {
-		t.Fatalf("settings %v", s)
+	for _, name := range []string{"test.batch", "test.on"} {
+		if g, _ := lookup(name); !g.Enabled() {
+			t.Fatalf("%s is off", name)
+		}
 	}
 	defer func() {
 		if recover() == nil {

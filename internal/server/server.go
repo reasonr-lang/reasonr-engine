@@ -46,12 +46,12 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/config"
 	"github.com/tycheg/reasonr-engine/internal/host"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/plugins"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
 	"github.com/tycheg/reasonr-engine/internal/servertest"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 	"github.com/tycheg/reasonr-engine/port/flags"
 )

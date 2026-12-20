@@ -8,7 +8,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/conformance"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 )
 
 // Tests of the in-memory engine: the event store, identifiers by Seed,

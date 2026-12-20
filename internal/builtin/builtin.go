@@ -33,11 +33,11 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	_ "github.com/tycheg/reasonr-engine/internal/codecs" // the built-in json
 	"github.com/tycheg/reasonr-engine/internal/config"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -71,7 +71,7 @@ func init() {
 	registry.RegisterKMS("local", localKMS)
 	// Presidio's analyzer finds personal data in free text (compiler plan
 	// 0054): a service in the perimeter.
-	registry.RegisterRecognizer("presidio", func(n *config.Node, d registry.Deps) (port.PIIRecognizer, error) {
+	registry.RegisterRecognizer("presidio", func(n *config.Node, d registry.Deps) (ports.PIIRecognizer, error) {
 		if err := n.Only("type", "url", "url_env", "languages", "timeout"); err != nil {
 			return nil, err
 		}

@@ -4,7 +4,7 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 
 	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 )
 
 // The call journal (compiler plan 0051, G1): a unit of work keeps the call

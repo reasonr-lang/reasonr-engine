@@ -26,7 +26,13 @@ const (
 )
 
 // NewMap returns a map of key, string value pairs.
-func NewMap(kv ...string) *Node { return port.NewNodeMap(kv...) }
+func NewMap(kv ...string) *Node {
+	n := &Node{Kind: port.NodeMap}
+	for i := 0; i+1 < len(kv); i += 2 {
+		n.Set(kv[i], &Node{Kind: port.NodeScalar, Value: kv[i+1]})
+	}
+	return n
+}
 
 // Parse parses a YAML document.
 func Parse(data []byte) (*Node, error) { return port.ParseNode(data) }

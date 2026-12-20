@@ -11,8 +11,8 @@ import (
 
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

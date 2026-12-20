@@ -16,9 +16,9 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
-	"github.com/tycheg/reasonr-engine/kind"
 )
 
 var _ kind.TestAPI = (*HTTPDriver)(nil)

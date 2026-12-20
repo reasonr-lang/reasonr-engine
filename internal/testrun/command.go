@@ -20,7 +20,7 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 )
 
 // Env is what the core lacks: a UI driver and a test mode server.

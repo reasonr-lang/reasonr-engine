@@ -30,8 +30,8 @@ import (
 	"time"
 
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

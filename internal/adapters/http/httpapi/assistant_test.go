@@ -139,10 +139,10 @@ func TestAssistantWithModel(t *testing.T) {
 // phones finds the phones of a text, as Presidio's analyzer would.
 type phones struct{}
 
-func (phones) Analyze(_ context.Context, text, _ string, _ []string) ([]port.PIIFinding, error) {
-	var out []port.PIIFinding
+func (phones) Analyze(_ context.Context, text, _ string, _ []string) ([]ports.PIIFinding, error) {
+	var out []ports.PIIFinding
 	for _, m := range regexp.MustCompile(`\+7999[0-9]{7}`).FindAllStringIndex(text, -1) {
-		out = append(out, port.PIIFinding{Kind: "phone", Start: m[0], End: m[1], Score: 0.9})
+		out = append(out, ports.PIIFinding{Kind: "phone", Start: m[0], End: m[1], Score: 0.9})
 	}
 	return out, nil
 }

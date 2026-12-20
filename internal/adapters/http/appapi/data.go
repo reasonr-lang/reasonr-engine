@@ -12,8 +12,9 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/tycheg/reasonr-engine/internal/engerr"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -695,7 +696,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"notReady"}]}`))
 		return
 	}
-	if errors.Is(err, port.ErrTooHeavy) {
+	if errors.Is(err, engerr.ErrTooHeavy) {
 		// A report past its time (compiler plan 0047): narrow it, or download it.
 		writeJSON(w, http.StatusUnprocessableEntity, []byte(`{"status":"rejected","errors":[{"name":"tooHeavy"}]}`))
 		return
