@@ -145,8 +145,25 @@ func (d *HTTPDriver) do(ctx context.Context, method, path, auth string, body []b
 		d.observe(apiMethod(path), time.Since(start), status, err)
 		return status, data, err
 	}
-	return d.send(ctx, method, path, auth, body, nil)
+	status, data, err := d.send(ctx, method, path, auth, body, nil)
+	// A query whose asynchronous reads have not caught up (notReady, 503)
+	// is repeated as the apps repeat it, by Retry-After: under a parallel
+	// run the effect stream may be behind consistency_wait.
+	for deadline := time.Now().Add(NotReadyWait); err == nil && method == http.MethodGet && status == http.StatusServiceUnavailable &&
+		bytes.Contains(data, []byte(`"notReady"`)) && time.Now().Before(deadline); {
+		select {
+		case <-ctx.Done():
+			return status, data, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+		status, data, err = d.send(ctx, method, path, auth, body, nil)
+	}
+	return status, data, err
 }
+
+// NotReadyWait is how long the API driver repeats a query answered
+// notReady before the step fails with it.
+var NotReadyWait = 15 * time.Second
 
 // apiMethod is "Type.method" of the path /api/Type/[id/]method[?…].
 func apiMethod(path string) string {
