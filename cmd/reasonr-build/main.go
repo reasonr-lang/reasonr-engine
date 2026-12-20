@@ -13,6 +13,7 @@
 //	  - example.com/acme/reasonr-oracle v1.2.0
 //	replace:                                  # modules from local directories, relative to the manifest
 //	  example.com/acme/reasonr-oracle: ./oracle
+//	flags: [brnone]                           # the framework's build-time flags: build tags reasonr_<name>
 //
 // It generates main.go and go.mod in a temporary module, resolves the
 // versions with the go command and builds the binary. Every module of the
@@ -44,6 +45,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -63,6 +65,19 @@ type Manifest struct {
 	Plugins        []Requirement
 	// Replace maps a module (module or module@version) to a directory.
 	Replace map[string]string
+	// Flags are the framework's build-time flags (compiler plan 0056, F2):
+	// the build tags reasonr_<name>, for code that must not compile in
+	// before every engine reads what it writes.
+	Flags []string
+}
+
+// Tags is the -tags value of the manifest's flags; "" — none.
+func (m *Manifest) Tags() string {
+	tags := make([]string, len(m.Flags))
+	for i, f := range m.Flags {
+		tags[i] = "reasonr_" + f
+	}
+	return strings.Join(tags, ",")
 }
 
 // Requirement is a module or package with its version.
@@ -154,7 +169,7 @@ func Load(path string) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
-	if err := root.Only("module", "binary", "engine", "port", "plugins", "replace"); err != nil {
+	if err := root.Only("module", "binary", "engine", "port", "plugins", "replace", "flags"); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
 	m := &Manifest{Replace: map[string]string{}}
@@ -182,6 +197,14 @@ func Load(path string) (*Manifest, error) {
 	plugins, err := root.Strings("plugins")
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	if m.Flags, err = root.Strings("flags"); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	for _, f := range m.Flags {
+		if !flagName.MatchString(f) {
+			return nil, fmt.Errorf("%s: flags: %q: a build flag is a lower case word (reasonr_<name> is its build tag)", path, f)
+		}
 	}
 	for _, p := range plugins {
 		r, err := requirement(p)
@@ -331,9 +354,16 @@ func (m *Manifest) Build(out string, keep bool, log io.Writer) error {
 	if err := oneVersion(graph, m.Port.Path); err != nil {
 		return err
 	}
-	_, err = gocmd("build", "-trimpath", "-o", out, ".")
+	args := []string{"build", "-trimpath"}
+	if tags := m.Tags(); tags != "" {
+		args = append(args, "-tags", tags)
+	}
+	_, err = gocmd(append(args, "-o", out, ".")...)
 	return err
 }
+
+// flagName is a build flag's name: brnone, loadrows2.
+var flagName = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 
 // oneVersion checks that the modules of the graph (go mod graph) require
 // one version of the module mod.
