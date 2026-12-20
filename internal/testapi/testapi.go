@@ -18,6 +18,7 @@
 package testapi
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -25,9 +26,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,6 +152,9 @@ type API struct {
 	Models   map[string]reasonr.Interpreter // models by name: base or a tenant's extension
 	Timers   kind.TimerSource
 	Effects  kind.EffectSource
+	// Peers are the processes of the bounded contexts this one forwards to
+	// (contexts.<C>.at): a test's tenant, clock and flags go there too.
+	Peers []string
 	// Settle waits until the effect streams' ACL reactions are delivered
 	// (bounded contexts with stores of their own, compiler plan 0050);
 	// moved — some were waited for. nil — the reactions run in the units.
@@ -235,12 +241,12 @@ func (api *API) DemoHandler() http.Handler {
 func (api *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /_test/tenants", api.create)
-	mux.HandleFunc("DELETE /_test/tenants/{tenant}", api.remove)
-	mux.HandleFunc("POST /_test/{tenant}/clock", api.clock)
+	mux.HandleFunc("DELETE /_test/tenants/{tenant}", api.peered(api.remove))
+	mux.HandleFunc("POST /_test/{tenant}/clock", api.peered(api.clock))
 	mux.HandleFunc("GET /_test/{tenant}/captured", api.captured)
 	mux.HandleFunc("POST /_test/{tenant}/ids/{type}", api.id)
 	mux.HandleFunc("POST /_test/{tenant}/fakes/{system}/{command}", api.fake)
-	mux.HandleFunc("POST /_test/{tenant}/features/{feature}", api.feature)
+	mux.HandleFunc("POST /_test/{tenant}/features/{feature}", api.peered(api.feature))
 	mux.HandleFunc("GET /_test/features", api.features)
 	mux.HandleFunc("POST /_test/features", api.changeFeature)
 	mux.HandleFunc("GET /_test/features/log", api.featureLog)
@@ -260,10 +266,81 @@ func reply(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// peered runs h, then, when it succeeded, the same request on the
+// processes of the bounded contexts this one forwards to (Peers, compiler
+// plan 0050): a test's tenant, clock and flags are theirs too.
+func (api *API) peered(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if len(api.Peers) == 0 {
+			h(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "body: %v", err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rec := &recorder{header: http.Header{}, code: http.StatusOK}
+		h(rec, r)
+		if rec.code < 300 {
+			for _, peer := range api.Peers {
+				if err := toPeer(r.Context(), peer, r.Method, r.URL.RequestURI(), r.Header, body); err != nil {
+					fail(w, http.StatusBadGateway, "%v", err)
+					return
+				}
+			}
+		}
+		for k, v := range rec.header {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.code)
+		_, _ = w.Write(rec.body.Bytes())
+	}
+}
+
+// PeerHeader marks a test API call of the primary process to its peer.
+const PeerHeader = "Reasonr-Test-Peer"
+
+// recorder keeps a response to write it once the peers are done.
+type recorder struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (r *recorder) Header() http.Header         { return r.header }
+func (r *recorder) WriteHeader(code int)        { r.code = code }
+func (r *recorder) Write(b []byte) (int, error) { return r.body.Write(b) }
+
+// toPeer sends a test API request to a peer process.
+func toPeer(ctx context.Context, peer, method, uri string, h http.Header, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(peer, "/")+uri, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	for k, v := range h {
+		req.Header[k] = v
+	}
+	req.Header.Set(PeerHeader, "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("the peer %s: %w", peer, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("the peer %s: %s %s: %d %s", peer, method, uri, resp.StatusCode, b)
+	}
+	return nil
+}
+
 func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Extension string    `json:"extension"`
 		Now       time.Time `json:"now"`
+		// Tenant is the tenant a peer process makes as its primary did.
+		Tenant string `json:"tenant"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "body: %v", err)
@@ -281,6 +358,9 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	tenant := port.Tenant(TenantPrefix + hex.EncodeToString(b[:]))
+	if strings.HasPrefix(req.Tenant, TenantPrefix) {
+		tenant = port.Tenant(req.Tenant)
+	}
 	if err := api.engine().CreateTenant(r.Context(), tenant, model, req.Now); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
@@ -294,6 +374,13 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	api.Hub.mu.Lock()
 	api.Hub.logs[tenant] = &journal{a: reasonr.NewArena()}
 	api.Hub.mu.Unlock()
+	for _, peer := range api.Peers {
+		body, _ := json.Marshal(map[string]any{"extension": req.Extension, "now": req.Now, "tenant": tenant})
+		if err := toPeer(r.Context(), peer, http.MethodPost, "/_test/tenants", r.Header, body); err != nil {
+			fail(w, http.StatusBadGateway, "%v", err)
+			return
+		}
+	}
 	reply(w, map[string]string{"tenant": string(tenant)})
 }
 
@@ -446,6 +533,9 @@ func (api *API) featureLog(w http.ResponseWriter, r *http.Request) {
 // runs (as time offset in memory); the response is the business errors of
 // the timer commands.
 func (api *API) clock(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(PeerHeader) != "" {
+		r = r.WithContext(context.WithValue(r.Context(), peerKey{}, true))
+	}
 	t, e, ok := api.tenant(w, r)
 	if !ok {
 		return
@@ -494,7 +584,7 @@ func (api *API) clock(w http.ResponseWriter, r *http.Request) {
 		// clock is moved (below).
 		return api.cascadeOnce(r.Context(), t, e)
 	})
-	if err == nil && e != nil && api.Settle != nil {
+	if err == nil && e != nil && api.Settle != nil && !peerCall(r.Context()) {
 		e.mu.Lock()
 		err = api.cascade(r.Context(), t, e)
 		e.mu.Unlock()

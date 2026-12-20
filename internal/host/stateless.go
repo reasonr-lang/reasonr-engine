@@ -71,6 +71,7 @@ type Engine struct {
 	busIn       port.Subscriber
 	busTemplate string
 	contextMain map[string]string
+	peers       []string // the contexts of other processes this one forwards to
 	// GatewayAPI is the api role's address a gateway forwards its writes to
 	// (gateway.api); nil — none set.
 	GatewayAPI *url.URL
@@ -375,6 +376,14 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	}
 	e.served, e.events = cfg.Contexts, cfg.Events != ""
 	e.remote, e.contextMain = cfg.ContextsBus, cfg.ContextMain
+	for cx, at := range cfg.ContextPeers {
+		u, _ := url.Parse(at) // checked by the configuration
+		if e.Edge.Peers == nil {
+			e.Edge.Peers = map[string]*url.URL{}
+		}
+		e.Edge.Peers[cx] = u
+		e.peers = append(e.peers, cx)
+	}
 	for i := range e.mainStores {
 		e.mainStores[i].Coordinator = e.coordinatorOf(e.mainStores[i].Store)
 	}
@@ -496,6 +505,16 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		test.Effects, _ = main.(kind.EffectSource)
 		if cm, ok := e.Store.(*contextMain); ok {
 			test.Effects = cm // every store's outbox (plan 0050)
+		}
+		for _, at := range cfg.ContextPeers {
+			if !slices.Contains(test.Peers, at) {
+				test.Peers = append(test.Peers, at)
+			}
+		}
+		slices.Sort(test.Peers)
+		if _, ok := e.Store.(*contextMain); ok || cfg.Contexts != nil {
+			// Reactions in other units of work: across stores, or of the
+			// contexts of other processes on one store (plan 0050).
 			test.Settle = e.settle
 		}
 		test.Store = e.Store
@@ -671,6 +690,13 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	actAs := &auth.Impersonation{Catalog: programs, Roles: cfg.Impersonation, Any: opts.Test}
 	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: chain, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
 		Tracer: e.Tracer, Switches: e.Switches}
+	for cx, at := range cfg.ContextPeers {
+		u, _ := url.Parse(at) // checked by the configuration
+		if e.Edge.Peers == nil {
+			e.Edge.Peers = map[string]*url.URL{}
+		}
+		e.Edge.Peers[cx] = u
+	}
 	return e, nil
 }
 
@@ -1341,6 +1367,17 @@ func (e *Engine) settle(ctx context.Context) (moved bool, err error) {
 	// The ACL reactions, and what their units write in another store's
 	// stream: its events and analytics rows.
 	names := []string{(&dispatch.ACL{Contexts: e.served}).Name()}
+	// And the other processes' on a store they share: each serves the
+	// contexts that name its address.
+	byAt := map[string][]string{}
+	for _, cx := range e.peers {
+		at := e.Edge.Peers[cx].String()
+		byAt[at] = append(byAt[at], cx)
+	}
+	for _, cs := range byAt {
+		slices.Sort(cs)
+		names = append(names, (&dispatch.ACL{Contexts: cs}).Name())
+	}
 	if e.events {
 		names = append(names, dispatch.EventsConsumer)
 	}

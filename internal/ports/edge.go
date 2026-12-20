@@ -36,6 +36,9 @@ type EdgeDeps struct {
 	// the requests that write go to: the gateway serves the reads, the live
 	// queries and the WebSockets; nil — this process serves everything.
 	Forward *url.URL
+	// Peers are the processes of the bounded contexts this one does not
+	// serve (contexts.<C>.at, compiler plan 0050): their calls go there.
+	Peers map[string]*url.URL
 }
 
 // Credentials are what the caller proves itself with.

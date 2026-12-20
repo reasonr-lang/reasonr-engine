@@ -210,6 +210,9 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, c *call) {
 	ti, mi := method(sc, r.PathValue("type"), r.PathValue("method"), reasonr.MethodCommand)
 	if mi != nil {
 		c.method = ti.Name + "." + mi.Name
+		if s.forwarded(w, r, ti.Name) {
+			return
+		}
 	}
 	if mi == nil || ti.ID == reasonr.IDNone {
 		http.NotFound(w, r)
@@ -465,6 +468,9 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	ti, mi := method(sc, r.PathValue("type"), r.PathValue("method"), reasonr.MethodQuery)
+	if mi != nil && s.forwarded(w, r, ti.Name) {
+		return
+	}
 	if mi != nil {
 		c.method = ti.Name + "." + mi.Name
 	}

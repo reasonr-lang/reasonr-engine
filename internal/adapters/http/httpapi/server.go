@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -103,6 +104,8 @@ type Server struct {
 	auth ports.Authenticator
 	log  *slog.Logger
 	opts Options
+	// peers are the proxies to other bounded contexts' processes, by context.
+	peers map[string]*httputil.ReverseProxy
 
 	requests port.Counter
 	latency  port.Histogram
@@ -236,6 +239,35 @@ func (s *Server) Handler() http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// forwarded forwards a call of a type whose bounded context another
+// process serves (contexts.<C>.at, compiler plan 0050) to it; false — this
+// process serves it.
+func (s *Server) forwarded(w http.ResponseWriter, r *http.Request, typ string) bool {
+	cx, _, ok := strings.Cut(typ, ".")
+	if !ok || len(s.deps.Peers) == 0 {
+		return false
+	}
+	u := s.deps.Peers[cx]
+	if u == nil {
+		return false
+	}
+	s.mu.Lock()
+	if s.peers == nil {
+		s.peers = map[string]*httputil.ReverseProxy{}
+	}
+	p := s.peers[cx]
+	if p == nil {
+		p = httputil.NewSingleHostReverseProxy(u)
+		p.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+			http.Error(w, "the process of bounded context "+cx+" is unavailable: "+err.Error(), http.StatusServiceUnavailable)
+		}
+		s.peers[cx] = p
+	}
+	s.mu.Unlock()
+	p.ServeHTTP(w, r)
+	return true
 }
 
 // forwardWrites is a gateway's handler (compiler plan 0049, T4): the

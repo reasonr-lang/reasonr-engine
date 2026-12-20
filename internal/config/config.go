@@ -100,6 +100,10 @@ type Config struct {
 	// (contexts.<C>.bus: true): they run in other processes, with stores
 	// this one does not reach.
 	ContextsBus []string
+	// ContextPeers are the addresses of the processes that serve bounded
+	// contexts this one does not (contexts.<C>.at): its API forwards their
+	// calls there (compiler plan 0050, C3).
+	ContextPeers map[string]string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
 	// Demo holds the tenants with demo: true (RFC §27.5): demo data, the
@@ -254,7 +258,7 @@ func Decode(data []byte) (*Config, error) {
 			if v.Kind != Map && v.Kind != Null {
 				return nil, errAt(v.Line, "contexts.%s: expected {main, serve}", name)
 			}
-			if err := v.Only("main", "serve", "bus"); err != nil {
+			if err := v.Only("main", "serve", "bus", "at"); err != nil {
 				return nil, err
 			}
 			if store, err := v.String("main", ""); err != nil {
@@ -268,6 +272,19 @@ func Decode(data []byte) (*Config, error) {
 			}
 			if !serve {
 				c.ContextsOff = append(c.ContextsOff, name)
+			}
+			at, err := v.String("at", "")
+			if err != nil {
+				return nil, err
+			}
+			if at != "" {
+				if u, err := url.Parse(at); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || serve {
+					return nil, errAt(v.Line, "contexts.%s.at %q: the address of the process that serves it, http://billing:8080, with serve: false", name, at)
+				}
+				if c.ContextPeers == nil {
+					c.ContextPeers = map[string]string{}
+				}
+				c.ContextPeers[name] = at
 			}
 			bus, err := v.Bool("bus", false)
 			if err != nil {
