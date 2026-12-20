@@ -263,18 +263,17 @@ func Decode(data []byte) (*Config, error) {
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
 		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress", "framework"}
-	if c.Engine != "stateless" {
-		if slices.Contains(keys, c.Engine) {
-			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
-		}
-		keys = append(keys, c.Engine)
-		c.Settings = root.Get(c.Engine)
-		if c.Settings == nil {
-			c.Settings = &Node{Kind: Map}
-		}
-		if c.Settings.Kind != Map {
-			return nil, errAt(c.Settings.Line, "%s: expected a map of settings", c.Engine)
-		}
+	// The kind's own section, named after it (stateless: {timer_workers: 32}).
+	if slices.Contains(keys, c.Engine) {
+		return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
+	}
+	keys = append(keys, c.Engine)
+	c.Settings = root.Get(c.Engine)
+	if c.Settings == nil {
+		c.Settings = &Node{Kind: Map}
+	}
+	if c.Settings.Kind != Map {
+		return nil, errAt(c.Settings.Line, "%s: expected a map of settings", c.Engine)
 	}
 	if err := root.Only(keys...); err != nil {
 		return nil, err
