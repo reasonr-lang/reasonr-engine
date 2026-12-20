@@ -108,6 +108,9 @@ type Config struct {
 	// contexts this one does not (contexts.<C>.at): its API forwards their
 	// calls there (compiler plan 0050, C3).
 	ContextPeers map[string]string
+	// ContextPeerCA is a peer's certificate authority (contexts.<C>.ca, a
+	// PEM file) when its address is https; "" — the system's.
+	ContextPeerCA map[string]string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
 	// TenantExecution is how a tenant's model runs (tenants.<t>.execution,
@@ -285,13 +288,13 @@ func Decode(data []byte) (*Config, error) {
 	if n := root.Get("contexts"); n != nil && n.Kind == Map {
 		// contexts: {Billing: {main: billing}, Dispatch: {serve: false}} —
 		// every bounded context is served but those of serve: false.
-		c.ContextMain = map[string]string{}
+		c.ContextMain, c.ContextPeerCA = map[string]string{}, map[string]string{}
 		for i, name := range n.Keys {
 			v := n.Values[i]
 			if v.Kind != Map && v.Kind != Null {
 				return nil, errAt(v.Line, "contexts.%s: expected {main, serve}", name)
 			}
-			if err := v.Only("main", "serve", "bus", "at"); err != nil {
+			if err := v.Only("main", "serve", "bus", "at", "ca"); err != nil {
 				return nil, err
 			}
 			if store, err := v.String("main", ""); err != nil {
@@ -318,6 +321,14 @@ func Decode(data []byte) (*Config, error) {
 					c.ContextPeers = map[string]string{}
 				}
 				c.ContextPeers[name] = at
+			}
+			// ca: the certificate authority of an https peer's certificate
+			// (PEM); without it the system's.
+			if c.ContextPeerCA[name], err = v.String("ca", ""); err != nil {
+				return nil, err
+			}
+			if c.ContextPeerCA[name] != "" && !strings.HasPrefix(at, "https://") {
+				return nil, errAt(v.Line, "contexts.%s.ca: the authority of an https peer (at: https://…)", name)
 			}
 			bus, err := v.Bool("bus", false)
 			if err != nil {

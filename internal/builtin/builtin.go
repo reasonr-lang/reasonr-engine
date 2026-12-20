@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -222,12 +223,34 @@ func (p *logPublisher) Publish(_ context.Context, msgs []port.Message) error {
 }
 
 func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
-	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant", "drain"); err != nil {
+	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant", "drain", "tls"); err != nil {
 		return nil, err
 	}
 	addr, err := n.String("listen", ":8080")
 	if err != nil {
 		return nil, err
+	}
+	// tls: { cert, key }: the ingress serves HTTPS with this certificate —
+	// the calls other processes forward here (contexts.<C>.at: https://…)
+	// cross the network encrypted (compiler plan 0050).
+	var tlsConfig *tls.Config
+	if t := n.Get("tls"); t != nil {
+		if err := t.Only("cert", "key"); err != nil {
+			return nil, err
+		}
+		cert, err := t.String("cert", "")
+		if err != nil {
+			return nil, err
+		}
+		key, err := t.String("key", "")
+		if err != nil {
+			return nil, err
+		}
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return nil, fmt.Errorf("ingress tls: %w", err)
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
 	opts := httpapi.Options{Addr: addr, Metrics: d.MetricsHandler, AllPublic: d.Test, Issuers: d.Issuers, Files: d.Files, FileLinks: d.FileLinks,
 		Live: httpapi.Live{Changes: d.Changes}, Ready: d.Ready, Egress: d.Egress}
@@ -349,7 +372,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 			}
 		}
 	}
-	return &httpapi.Listener{Options: opts}, nil
+	return &httpapi.Listener{Options: opts, TLS: tlsConfig}, nil
 }
 
 // uiOptions reads ingress[].ui: the runtime build directory and OIDC

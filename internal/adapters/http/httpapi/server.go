@@ -9,6 +9,7 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -271,6 +272,11 @@ func (s *Server) forwarded(w http.ResponseWriter, r *http.Request, typ string) b
 		p.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 			http.Error(w, "the process of bounded context "+cx+" is unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		}
+		if s.deps.PeerTLS != nil {
+			t := http.DefaultTransport.(*http.Transport).Clone()
+			t.TLSClientConfig = s.deps.PeerTLS
+			p.Transport = t
+		}
 		s.peers[cx] = p
 	}
 	s.mu.Unlock()
@@ -465,6 +471,8 @@ type Listener struct {
 	Options Options
 	// Listen is an already open socket; nil — net.Listen("tcp", Options.Addr).
 	Listen net.Listener
+	// TLS serves HTTPS (ingress tls); nil — HTTP.
+	TLS *tls.Config
 }
 
 // Serve serves the API of the executor x until ctx is cancelled.
@@ -476,6 +484,9 @@ func (l *Listener) Serve(ctx context.Context, x kind.Executor, deps ports.EdgeDe
 		if ln, err = net.Listen("tcp", l.Options.Addr); err != nil {
 			return err
 		}
+	}
+	if l.TLS != nil {
+		ln = tls.NewListener(ln, l.TLS)
 	}
 	// The requests' context outlives ctx while the server drains: a
 	// request that came in during the drain still runs to its end.
