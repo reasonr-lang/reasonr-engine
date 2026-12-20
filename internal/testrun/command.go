@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/kind"
@@ -75,6 +76,9 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	base := fl.String("base", "origin/main", "the base version in git for --affected")
 	seed := fl.Uint64("seed", 0, "the faker seed in tests and demos; 0 — from the test name")
 	impactPath := fl.String("impact", "", "only the tests from a reasonr impact --format json report (instead of --affected)")
+	bench := fl.Bool("bench", false, "microbenchmarks: the when step of each test again and again in memory, ns/op and allocs/op")
+	benchTime := fl.Duration("bench-time", time.Second, "--bench: how long each test's step runs")
+	benchBase := fl.String("baseline", "", "--bench: a previous --format json report: a step 20 % slower fails")
 	if env.Web != nil {
 		env.Web.Flags(fl)
 	}
@@ -92,6 +96,9 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	if *format != "text" && *format != "json" {
 		fmt.Fprintf(stderr, "reasonr: unknown format %q\n", *format)
 		return 2
+	}
+	if *bench {
+		return benchCommand(ctx, fl.Args(), *ext, *runRe, *benchTime, *benchBase, *format, stdout, stderr)
 	}
 	drivers, code := parseDrivers(*driverList, env, stderr)
 	if code != 0 {
@@ -476,4 +483,54 @@ func Select(mod *reasonr.Module, ext string) []string {
 		return []string{""}
 	}
 	return []string{ext}
+}
+
+// benchCommand is reasonrd test --bench (RunBench).
+func benchCommand(ctx context.Context, args []string, ext, runRe string, d time.Duration, baseline, format string, stdout, stderr io.Writer) int {
+	var re *regexp.Regexp
+	if runRe != "" {
+		var err error
+		if re, err = regexp.Compile(runRe); err != nil {
+			fmt.Fprintf(stderr, "reasonr: --run: %v\n", err)
+			return 2
+		}
+	}
+	var base map[string]Bench
+	if baseline != "" {
+		var err error
+		if base, err = ReadBench(baseline); err != nil {
+			fmt.Fprintf(stderr, "reasonr: --baseline: %v\n", err)
+			return 2
+		}
+	}
+	if len(args) == 0 {
+		args = []string{"."}
+	}
+	code := 0
+	for _, dir := range args {
+		mod, err := reasonr.Load(dir)
+		if err != nil {
+			fmt.Fprintf(stderr, "reasonr: %v\n", err)
+			return 2
+		}
+		m, err := mod.Build(reasonr.Options{Extension: ext, Test: true})
+		if err != nil {
+			fmt.Fprintf(stderr, "reasonr: %v\n", err)
+			return 2
+		}
+		list, err := RunBench(ctx, m, re, d, base)
+		if err != nil {
+			fmt.Fprintf(stderr, "reasonr: --bench: %v\n", err)
+			code = 1
+		}
+		if err := WriteBench(stdout, list, format); err != nil {
+			return 2
+		}
+		for _, b := range list {
+			if b.Slower {
+				code = 1
+			}
+		}
+	}
+	return code
 }

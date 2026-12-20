@@ -17,7 +17,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"runtime"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -36,6 +38,16 @@ type Options struct {
 	// start and counts as a fault (the generator or the server cannot keep up).
 	MaxInFlight int
 	Baseline    *Report // the baseline for checks with baseline; nil — such checks are skipped
+	// Local: the test mode server runs in this process, so the CPU and the
+	// memory it takes are measured.
+	Local bool
+	// Window is a soak's window, Spike a spike's multiple of the rate;
+	// Configs a scalability's configurations, Dir the model's directory
+	// they serve.
+	Window  time.Duration
+	Spike   float64
+	Configs []string
+	Dir     string
 }
 
 // Stats are call statistics: latencies, the path rate, the number of
@@ -51,6 +63,13 @@ type Stats struct {
 	Errors   int               `json:"errors"`
 	Rejected int               `json:"rejected"`
 	Methods  map[string]*Stats `json:"methods,omitempty"`
+	// CPU is the cores the process used on average, Memory its heap in
+	// MB at the end, when the test mode server runs in this process
+	// (compiler plan 0052, P4); 0 — not measured.
+	CPU    float64 `json:"cpu,omitempty"`
+	Memory float64 `json:"memory,omitempty"`
+	// Recovery is a spike's: how long after it the latency came back.
+	Recovery Duration `json:"recovery,omitempty"`
 }
 
 // Duration is a duration in JSON as a string: "12.5ms".
@@ -84,8 +103,14 @@ type Report struct {
 	Paths    int      `json:"paths"` // paths completed
 	Stats    Stats    `json:"stats"`
 	Checks   []Check  `json:"checks"`
-	// Steps are the capacity steps: the rate and whether the checks passed.
+	// Steps are the capacity, stress and scalability steps, the spike's
+	// phases and the soak's windows: the rate and whether the checks passed.
 	Steps []Step `json:"steps,omitempty"`
+	// BrokeFirst is what a stress test saw break first: a check, the
+	// faults, the throughput or the latency (compiler plan 0052, P4).
+	BrokeFirst string `json:"brokeFirst,omitempty"`
+	// Recovery is how long after a spike the latency came back.
+	Recovery Duration `json:"recovery,omitempty"`
 }
 
 // Step is a capacity search step.
@@ -93,6 +118,10 @@ type Step struct {
 	Rate  float64 `json:"rate"`
 	OK    bool    `json:"ok"`
 	Stats Stats   `json:"stats"`
+	// Name is the spike's phase, the soak's window or the scalability's
+	// configuration; Why a stress step's breaking.
+	Name string `json:"name,omitempty"`
+	Why  string `json:"why,omitempty"`
 }
 
 // Passed reports whether every check that was not skipped passed.
@@ -192,7 +221,7 @@ func (r *Runner) Load(ctx context.Context, rate float64, ramp, duration time.Dur
 	var paths, inflight atomic.Int64
 	var dropped atomic.Int64
 	var wg sync.WaitGroup
-	start := time.Now()
+	start, cpu0 := time.Now(), cpuTime()
 	total := ramp + duration
 	next := time.Duration(0)
 	for i := uint64(0); ; i++ {
@@ -227,6 +256,7 @@ func (r *Runner) Load(ctx context.Context, rate float64, ramp, duration time.Dur
 		}(r.opts.Seed + seedFrom + i)
 	}
 	wg.Wait()
+	cpu := cpuTime() - cpu0
 	// The path rate over the load time; the ramp-up counts as half on average.
 	effective := time.Since(start) - ramp/2
 	st := rec.stats()
@@ -234,7 +264,24 @@ func (r *Runner) Load(ctx context.Context, rate float64, ramp, duration time.Dur
 	if effective > 0 {
 		st.Rate = math.Round(float64(paths.Load())/effective.Seconds()*10) / 10
 	}
+	if r.opts.Local {
+		if wall := time.Since(start).Seconds(); wall > 0 {
+			st.CPU = math.Round(cpu.Seconds()/wall*100) / 100
+		}
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		st.Memory = math.Round(float64(ms.HeapInuse+ms.StackInuse) / (1 << 20))
+	}
 	return st, int(paths.Load())
+}
+
+// cpuTime is the process's CPU time, user and system.
+func cpuTime() time.Duration {
+	var ru syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &ru) != nil {
+		return 0
+	}
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
 
 // faulted reports whether a path broke off with a fault (not a step's business error).
@@ -343,6 +390,12 @@ func statValue(key string, cur, base *Stats) (reasonr.Value, error) {
 		return reasonr.Int(int64(st.Errors)), nil
 	case "rejected":
 		return reasonr.Int(int64(st.Rejected)), nil
+	case "cpu":
+		return reasonr.Float(st.CPU), nil
+	case "memory":
+		return reasonr.Float(st.Memory), nil
+	case "recovery":
+		return reasonr.Duration(time.Duration(st.Recovery)), nil
 	}
 	return reasonr.None, fmt.Errorf("perf: no field stats.%s", parts[2])
 }

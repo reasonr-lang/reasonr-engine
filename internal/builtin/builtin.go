@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
@@ -92,13 +93,23 @@ func init() {
 			Client: &http.Client{Timeout: timeout, Transport: tr}}, nil
 	})
 	registry.RegisterIntegration("fake", func(n *config.Node, d registry.Deps) (ports.Transport, error) {
-		if err := n.Only("type"); err != nil {
+		if err := n.Only("type", "delay"); err != nil {
 			return nil, err
 		}
 		if d.Fakes == nil { // C0010
 			return nil, fmt.Errorf("the fake transport is only for reasonrd --test")
 		}
-		return d.Fakes, nil
+		// delay: 50ms..200ms — the fake answers after a pause in the range,
+		// as the real system would (compiler plan 0052, P4).
+		raw, err := n.String("delay", "")
+		if err != nil || raw == "" {
+			return d.Fakes, err
+		}
+		lo, hi, err := delayRange(raw)
+		if err != nil {
+			return nil, fmt.Errorf("delay %q: %w", raw, err)
+		}
+		return &delayed{Transport: d.Fakes, lo: lo, hi: hi}, nil
 	})
 	registry.RegisterPublisher("log", func(n *config.Node, d registry.Deps) (port.Publisher, error) {
 		if err := n.Only("type", "notifications"); err != nil {
@@ -719,4 +730,42 @@ func assistant(n *config.Node, d registry.Deps) (*httpapi.Assistant, error) {
 		}
 	}
 	return as, nil
+}
+
+// delayed is a transport that sends after a pause in [lo, hi].
+type delayed struct {
+	ports.Transport
+	lo, hi time.Duration
+}
+
+func (t *delayed) Send(ctx context.Context, lr *kind.LeasedRequest) error {
+	d := t.lo
+	if t.hi > t.lo {
+		d += time.Duration(mrand.Int64N(int64(t.hi - t.lo)))
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+	}
+	return t.Transport.Send(ctx, lr)
+}
+
+// delayRange reads a delay: 50ms, or 50ms..200ms.
+func delayRange(s string) (time.Duration, time.Duration, error) {
+	a, b, ok := strings.Cut(s, "..")
+	lo, err := time.ParseDuration(strings.TrimSpace(a))
+	if err != nil {
+		return 0, 0, err
+	}
+	hi := lo
+	if ok {
+		if hi, err = time.ParseDuration(strings.TrimSpace(b)); err != nil {
+			return 0, 0, err
+		}
+	}
+	if lo < 0 || hi < lo {
+		return 0, 0, fmt.Errorf("a range from the shorter to the longer")
+	}
+	return lo, hi, nil
 }
