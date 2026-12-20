@@ -115,6 +115,9 @@ func WorkerCommand(args []string, stdout, stderr io.Writer, env Env) int {
 	if containsString(drivers, "web") {
 		defer env.Web.Close()
 	}
+	if containsString(drivers, "desktop") {
+		defer env.Desktop.Close()
+	}
 	if containsString(drivers, "mobile") {
 		defer env.Mobile.Close()
 	}

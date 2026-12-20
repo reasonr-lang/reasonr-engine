@@ -35,6 +35,9 @@ type Env struct {
 	// on an emulator or a simulator, through Appium; the mobile module's,
 	// linked by the binary) or nil.
 	Mobile kind.TestDriver
+	// Desktop is the desktop driver (compiler plan 0053, U5): the web
+	// driver through the desktop app's shell, linked with the web driver.
+	Desktop kind.TestDriver
 	// Serve starts a test mode server of the module module with the
 	// configuration config ("" — everything in memory) and the web runtime
 	// build ui ("" — the bundled one) for the api and web drivers without
@@ -44,7 +47,7 @@ type Env struct {
 }
 
 // Drivers are the --driver drivers.
-var Drivers = []string{"memory", "api", "mcp", "web", "manual", "mobile"}
+var Drivers = []string{"memory", "api", "mcp", "web", "manual", "mobile", "desktop"}
 
 // Command is reasonrd test [--driver memory,api,web] [--url address |
 // --config engine.yaml] [--extension name] [--run regexp] [--format
@@ -65,7 +68,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	verbose := fl.Bool("v", false, "print every test and its steps: errors, notifications, external requests")
 	determinism := fl.Bool("check-determinism", false, "run each command twice and compare the units of work (the memory driver)")
 	coverage := fl.String("coverage", "", "comma-separated coverage reports: ui — the app places no step went through (--driver web or mobile), transitions — the state machine transitions no test went through (--driver memory), model — the public commands and queries no test calls, the events no test raises, the errors no test expects (--driver memory), branches — the arms of the model's ifs, matches, loops, && and || no test took (--driver memory)")
-	driverList := fl.String("driver", "memory", "comma-separated drivers: memory, api, mcp, web, manual, mobile; a test runs on them in order")
+	driverList := fl.String("driver", "memory", "comma-separated drivers: memory, api, mcp, web, manual, mobile, desktop; a test runs on them in order")
 	serverURL := fl.String("url", "", "the test mode server address for api and web; without it the server starts in process")
 	cfgPath := fl.String("config", "", "the configuration of the server in process (engine.yaml); by default everything is in memory")
 	uiBuild := fl.String("ui", "", "the web runtime build the server in process serves: a directory or a dev server address (an app's own primitives, --driver manual and web); by default the bundled one")
@@ -135,6 +138,9 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if slices.Contains(drivers, "manual") {
 		defer env.Manual.Close()
+	}
+	if slices.Contains(drivers, "desktop") {
+		defer env.Desktop.Close()
 	}
 	if slices.Contains(drivers, "mobile") {
 		defer env.Mobile.Close()
@@ -250,6 +256,8 @@ func parseCoverage(list string, drivers []string) (Coverage, error) {
 			c.UI, need = true, "web"
 			if slices.Contains(drivers, "mobile") {
 				need = "mobile"
+			} else if slices.Contains(drivers, "desktop") && !slices.Contains(drivers, "web") {
+				need = "desktop"
 			}
 		case "transitions":
 			c.Transitions = true
@@ -284,6 +292,9 @@ func parseDrivers(list string, env Env, stderr io.Writer) ([]string, int) {
 			return nil, 2
 		case d == "manual" && env.Manual == nil:
 			fmt.Fprintln(stderr, "reasonr: this binary has no manual driver")
+			return nil, 2
+		case d == "desktop" && env.Desktop == nil:
+			fmt.Fprintln(stderr, "reasonr: --driver desktop needs a binary that links the web driver (github.com/tycheg/reasonr-web/driver), as reasonrd does")
 			return nil, 2
 		case d == "web" && env.Web == nil:
 			fmt.Fprintln(stderr, "reasonr: --driver web needs a binary that links the web driver (github.com/tycheg/reasonr-web/driver), as reasonrd does")
@@ -447,11 +458,14 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 				return nil, nil, true
 			}
 			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs, Pick: runs.Pick})
-		case "web", "mobile":
+		case "web", "mobile", "desktop":
 			api := func(ctx context.Context) (kind.TestAPI, error) { return NewHTTPDriver(ctx, url, model, m.Schema()) }
 			ui := env.Web
-			if name == "mobile" {
+			switch name {
+			case "mobile":
 				ui = env.Mobile
+			case "desktop":
+				ui = env.Desktop
 			}
 			runs, err := ui.Model(ctx, m, model, url, api)
 			if err != nil {

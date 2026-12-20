@@ -22,7 +22,7 @@ func testCommand(args []string, stdout, stderr io.Writer) int {
 // testEnv is the environment of the test commands: the server in this
 // process and the UI drivers the binary links (web, mobile).
 func testEnv() testrun.Env {
-	return testrun.Env{Serve: serveTest, Web: registry.Driver("web"), Manual: manual.New(), Mobile: registry.Driver("mobile")}
+	return testrun.Env{Serve: serveTest, Web: registry.Driver("web"), Manual: manual.New(), Mobile: registry.Driver("mobile"), Desktop: registry.Driver("desktop")}
 }
 
 // serveTest is testrun.Env.Serve: reasonrd serve --test of the module in
