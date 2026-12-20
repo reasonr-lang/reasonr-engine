@@ -134,6 +134,10 @@ type Config struct {
 	// SLO are the environment's default objectives (compiler plan 0048,
 	// §6): a command's and a query's p99, the availability; a call's @slo wins.
 	SLO obs.Objectives
+	// Egress is the policy of what goes to external models (compiler plan
+	// 0054): the assistant's prompts, the agents' tool results; nil — not
+	// configured (mask, but in test mode).
+	Egress *Egress
 	// FanoutRate is the rows a second each tenant's fan-outs run at
 	// (fanout.rate, compiler plan 0049); 0 — as fast as the timers fire.
 	FanoutRate float64
@@ -249,7 +253,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -633,6 +637,30 @@ func Decode(data []byte) (*Config, error) {
 			return nil, errAt(n.Line, "gateway.api %q: the api role's address, http://engine-api:8080", c.Gateway)
 		}
 	}
+	if n := root.Get("egress"); n != nil {
+		if err := n.Only("mode", "kinds", "threshold", "recognizer"); err != nil {
+			return nil, err
+		}
+		eg := &Egress{}
+		if eg.Mode, err = n.String("mode", "mask"); err != nil {
+			return nil, err
+		}
+		if eg.Mode != "mask" && eg.Mode != "block" && eg.Mode != "allow" {
+			return nil, errAt(n.Line, "egress.mode %q: mask, block or allow", eg.Mode)
+		}
+		if eg.Kinds, err = n.Strings("kinds"); err != nil {
+			return nil, err
+		}
+		th, err := n.String("threshold", "0.5")
+		if err != nil {
+			return nil, err
+		}
+		if eg.Threshold, err = strconv.ParseFloat(th, 64); err != nil || eg.Threshold < 0 || eg.Threshold > 1 {
+			return nil, errAt(n.Line, "egress.threshold %q: a score from 0 to 1", th)
+		}
+		eg.Recognizer = n.Get("recognizer")
+		c.Egress = eg
+	}
 	if n := root.Get("fanout"); n != nil {
 		if err := n.Only("rate"); err != nil {
 			return nil, err
@@ -901,4 +929,14 @@ func ThemeChoice(n *Node, where string) (map[string]string, error) {
 		return out, nil
 	}
 	return nil, errAt(n.Line, "%s: a theme's name, or a map app → theme with default", where)
+}
+
+// Egress is the policy of what goes to external models (compiler plan
+// 0054): mask (the default), block or allow; the recognized kinds; the
+// findings' threshold; the recognizer of free text ({type: presidio, url}).
+type Egress struct {
+	Mode       string
+	Kinds      []string
+	Threshold  float64
+	Recognizer *Node
 }

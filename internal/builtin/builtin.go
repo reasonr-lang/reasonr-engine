@@ -28,6 +28,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
+	"github.com/tycheg/reasonr-engine/internal/adapters/presidio"
 	"github.com/tycheg/reasonr-engine/internal/adapters/push"
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	_ "github.com/tycheg/reasonr-engine/internal/codecs" // the built-in json
@@ -68,6 +69,35 @@ func init() {
 		return pii.NewMemoryKMS(), nil
 	})
 	registry.RegisterKMS("local", localKMS)
+	// Presidio's analyzer finds personal data in free text (compiler plan
+	// 0054): a service in the perimeter.
+	registry.RegisterRecognizer("presidio", func(n *config.Node, d registry.Deps) (port.PIIRecognizer, error) {
+		if err := n.Only("type", "url", "url_env", "languages", "timeout"); err != nil {
+			return nil, err
+		}
+		u, err := n.String("url", "")
+		if err != nil {
+			return nil, err
+		}
+		if env, err := n.String("url_env", ""); err != nil {
+			return nil, err
+		} else if env != "" {
+			u = os.Getenv(env)
+		}
+		if u == "" {
+			return nil, fmt.Errorf("presidio: url, the analyzer's address (http://presidio:3000)")
+		}
+		r := &presidio.Recognizer{URL: u}
+		if r.Languages, err = n.Strings("languages"); err != nil {
+			return nil, err
+		}
+		timeout, err := n.Duration("timeout", 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		r.Client = &http.Client{Timeout: timeout}
+		return r, nil
+	})
 	registry.RegisterListener("http", httpListener)
 	registry.RegisterAuth("jwt", jwtAuth)
 	registry.RegisterAuth("oidc", oidcAuth)
@@ -199,7 +229,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 		return nil, err
 	}
 	opts := httpapi.Options{Addr: addr, Metrics: d.MetricsHandler, AllPublic: d.Test, Issuers: d.Issuers, Files: d.Files, FileLinks: d.FileLinks,
-		Live: httpapi.Live{Changes: d.Changes}, Ready: d.Ready}
+		Live: httpapi.Live{Changes: d.Changes}, Ready: d.Ready, Egress: d.Egress}
 	// drain: how long a stopping process stays out of the balancer while
 	// it still serves (compiler plan 0046); 5 s, none in test mode.
 	drain := 5 * time.Second

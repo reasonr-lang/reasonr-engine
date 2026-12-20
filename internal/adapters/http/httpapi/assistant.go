@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,9 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+
+	"github.com/tycheg/reasonr-engine/internal/egress"
+	"github.com/tycheg/reasonr-engine/port"
 )
 
 // Assistant is the apps' assistant at POST /assistant (compiler plan 0045,
@@ -154,7 +158,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, c *call) {
 			out = as.withoutModel(question, links)
 		} else {
 			var err error
-			out, err = as.withModel(s, r, sc, caller, auth, req.Messages, links)
+			out, err = as.withModel(s, r, c.tenant, sc, caller, auth, req.Messages, links)
 			if err != nil {
 				s.log.Error("assistant", "err", err)
 				out = chatReply{Reply: "The assistant cannot answer now: " + err.Error()}
@@ -279,7 +283,12 @@ type modelResponse struct {
 
 // withModel asks the language model with the caller's tools: a query it
 // calls runs at once, a command it calls is proposed to the user.
-func (as *Assistant) withModel(s *Server, r *http.Request, sc *reasonr.Schema, caller reasonr.Caller, auth string, history []chatMessage, links []chatLink) (chatReply, error) {
+func (as *Assistant) withModel(s *Server, r *http.Request, tenant port.Tenant, sc *reasonr.Schema, caller reasonr.Caller, auth string, history []chatMessage, links []chatLink) (chatReply, error) {
+	// What reaches the language model passes the egress guard (compiler
+	// plan 0054): the sensitive values and the free text masked, given
+	// back in its answer and in the calls it asks for.
+	guard := s.egress("assistant", r, tenant)
+	defer guard.Close()
 	var tl []map[string]any
 	for _, t := range tools(sc, caller) {
 		tl = append(tl, map[string]any{"name": toolName(t["name"].(string)), "description": t["description"], "input_schema": t["inputSchema"]})
@@ -299,7 +308,11 @@ func (as *Assistant) withModel(s *Server, r *http.Request, sc *reasonr.Schema, c
 		if m.Text == "" || (m.Role != "user" && m.Role != "assistant") {
 			continue
 		}
-		msgs = append(msgs, modelMessage{Role: m.Role, Content: []modelBlock{{Type: "text", Text: m.Text}}})
+		text, err := guard.Text(r.Context(), m.Text, nil)
+		if err != nil {
+			return refused(err)
+		}
+		msgs = append(msgs, modelMessage{Role: m.Role, Content: []modelBlock{{Type: "text", Text: text}}})
 	}
 	var said []string
 	for round := 0; round < 6; round++ {
@@ -319,14 +332,14 @@ func (as *Assistant) withModel(s *Server, r *http.Request, sc *reasonr.Schema, c
 			}
 		}
 		if len(calls) == 0 || resp.StopReason != "tool_use" {
-			return chatReply{Reply: strings.Join(said, "\n\n")}, nil
+			return chatReply{Reply: guard.Rehydrate(strings.Join(said, "\n\n"))}, nil
 		}
 		msgs = append(msgs, modelMessage{Role: "assistant", Content: resp.Content})
 		var results []modelBlock
 		for _, call := range calls {
 			name := fromToolName(call.Name)
 			var args map[string]json.RawMessage
-			_ = json.Unmarshal(call.Input, &args)
+			_ = json.Unmarshal(guard.RehydrateJSON(call.Input), &args)
 			i := strings.LastIndex(name, ".")
 			var mi *reasonr.MethodInfo
 			if i > 0 {
@@ -334,21 +347,35 @@ func (as *Assistant) withModel(s *Server, r *http.Request, sc *reasonr.Schema, c
 			}
 			if mi != nil && mi.Kind == reasonr.MethodCommand {
 				p := as.propose(auth, name, title(mi), args)
-				return chatReply{Reply: strings.Join(said, "\n\n"), Proposal: p}, nil
+				return chatReply{Reply: guard.Rehydrate(strings.Join(said, "\n\n")), Proposal: p}, nil
 			}
 			out, _, rerr := s.callTool(r, name, args, "")
 			text := ""
 			if rerr != nil {
 				text = "error: " + rerr.Message
 			} else {
-				b, _ := json.Marshal(out)
+				masked, err := s.maskTool(r.Context(), guard, sc, mi, out)
+				if err != nil {
+					return refused(err)
+				}
+				b, _ := json.Marshal(masked)
 				text = string(b)
 			}
 			results = append(results, modelBlock{Type: "tool_result", ToolUseID: call.ID, Content: text})
 		}
 		msgs = append(msgs, modelMessage{Role: "user", Content: results})
 	}
-	return chatReply{Reply: strings.Join(said, "\n\n")}, nil
+	return chatReply{Reply: guard.Rehydrate(strings.Join(said, "\n\n"))}, nil
+}
+
+// refused is the answer to a call the egress policy refuses: nothing went
+// to the language model.
+func refused(err error) (chatReply, error) {
+	var b *egress.Blocked
+	if errors.As(err, &b) {
+		return chatReply{Reply: "The policy forbids sending " + b.Kind + " to the assistant's language model: nothing was sent."}, nil
+	}
+	return chatReply{}, err
 }
 
 // title is how a command reads for the user to confirm: its doc's first

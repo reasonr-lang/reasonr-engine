@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"strings"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+
+	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -103,7 +106,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		rpcReply(w, req.ID, map[string]any{"tools": list}, nil)
 	case "tools/call":
-		s.mcpCall(w, r, req, c, caller)
+		s.mcpCall(w, r, req, c, caller, sc)
 	default:
 		rpcReply(w, req.ID, nil, &rpcError{Code: -32601, Message: "no method " + req.Method})
 	}
@@ -158,7 +161,7 @@ func mayCall(sc *reasonr.Schema, mi *reasonr.MethodInfo, c reasonr.Caller) bool 
 }
 
 // mcpCall is tools/call: a call of this server's /api from the request's caller.
-func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest, c *call, caller reasonr.Caller) {
+func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest, c *call, caller reasonr.Caller, sc *reasonr.Schema) {
 	var p struct {
 		Name      string                     `json:"name"`
 		Arguments map[string]json.RawMessage `json:"arguments"`
@@ -171,6 +174,13 @@ func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest,
 	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" { // an agent repeats a call — the same response
 		key = "mcp:" + sid + ":" + string(req.ID)
 	}
+	// The agent's model is external (compiler plan 0054): the values it
+	// passes back as placeholders are given back, the answer is masked.
+	guard := s.mcpEgress(r, c.tenant)
+	defer guard.Close()
+	for k, v := range p.Arguments {
+		p.Arguments[k] = guard.RehydrateJSON(v)
+	}
 	out, code, err := map[string]any(nil), http.StatusOK, (*rpcError)(nil)
 	if o, ok, oerr := s.operatorCall(r, c, caller, p.Name, p.Arguments); ok {
 		out, err = o, oerr
@@ -179,6 +189,24 @@ func (s *Server) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest,
 		}
 	} else {
 		out, code, err = s.callTool(r, p.Name, p.Arguments, key)
+		if err == nil {
+			var mi *reasonr.MethodInfo
+			if i := strings.LastIndex(p.Name, "."); i > 0 {
+				mi = s.method(r, p.Name[:i], p.Name[i+1:])
+			}
+			if sc != nil {
+				masked, merr := s.maskTool(r.Context(), guard, sc, mi, out)
+				var blocked *egress.Blocked
+				switch {
+				case errors.As(merr, &blocked):
+					out, code = map[string]any{"error": blocked.Error()}, http.StatusForbidden
+				case merr != nil:
+					err = &rpcError{Code: -32603, Message: merr.Error()}
+				default:
+					out = masked
+				}
+			}
+		}
 	}
 	if err != nil {
 		rpcReply(w, req.ID, nil, err)

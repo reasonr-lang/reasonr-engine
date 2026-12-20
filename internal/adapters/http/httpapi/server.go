@@ -24,6 +24,7 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
@@ -58,6 +59,10 @@ type Options struct {
 	// Assistant is the apps' assistant at POST /assistant (compiler plan
 	// 0045, T4); nil — none.
 	Assistant *Assistant
+	// Egress guards what the assistant sends its language model and what
+	// the tools give an agent over MCP (compiler plan 0054); nil — let
+	// through.
+	Egress *egress.Guard
 	// Files keeps uploaded files (compiler plan 0028): POST /api/files and
 	// GET /api/files/{id}; nil — no file routes.
 	Files kind.FileStore

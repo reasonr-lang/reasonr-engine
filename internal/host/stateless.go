@@ -28,6 +28,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	"github.com/tycheg/reasonr-engine/internal/config"
 	"github.com/tycheg/reasonr-engine/internal/dispatch"
+	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/features"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/hub"
@@ -282,6 +283,11 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		deps.KMS = pii.NewMemoryKMS()
 	}
 	e.KMS = deps.KMS
+	if g, err := BuildEgress(cfg.Egress, deps, opts.Test); err != nil {
+		return nil, err
+	} else {
+		deps.Egress = g
+	}
 	if signer, err := BuildSigner(cfg.IntegrationsAuth, opts.Test); err != nil {
 		return nil, err
 	} else if signer != nil {
@@ -1517,4 +1523,32 @@ func logSplitReactions(log *slog.Logger, programs *kernel.Programs, stores map[s
 			}
 		}
 	}
+}
+
+// BuildEgress is the guard of what goes to external models (compiler plan
+// 0054): the policy of egress, its recognizer; without egress, mask — but
+// in test mode, where the tests read what the agents read.
+func BuildEgress(eg *config.Egress, deps registry.Deps, test bool) (*egress.Guard, error) {
+	if eg == nil {
+		if test {
+			return nil, nil
+		}
+		eg = &config.Egress{Mode: egress.Mask, Threshold: 0.5}
+	}
+	g := &egress.Guard{Mode: eg.Mode, Kinds: eg.Kinds, Threshold: eg.Threshold, Log: deps.Logger}
+	if deps.Metrics != nil {
+		c := deps.Metrics.Counter("reasonr_egress_masked_total", "values masked on their way to external models, by way and kind (compiler plan 0054)", "via", "kind")
+		g.Count = func(via, kind string, n int) { c.Add(float64(n), via, kind) }
+	}
+	if n := eg.Recognizer; n != nil {
+		typ := config.Type(n)
+		f, err := registry.Recognizer(typ)
+		if err != nil {
+			return nil, fmt.Errorf("egress.recognizer: %w", err)
+		}
+		if g.Recognizer, err = f(n, deps); err != nil {
+			return nil, fmt.Errorf("egress.recognizer: %w", err)
+		}
+	}
+	return g, nil
 }
