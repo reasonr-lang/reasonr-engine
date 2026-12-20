@@ -6,8 +6,8 @@ import (
 	"sort"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -41,6 +41,69 @@ func (s *Store) Load(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 		return reasonr.Record{}, 0, false, err
 	}
 	return rows[0].State.Record(), r.Version, true, nil
+}
+
+// LoadMany loads records by identifier (kind.BatchReader, compiler plan
+// 0056): with port.LoadRows on and a store that is a port.RowBatchReader, a
+// round trip per type and thousand rows; otherwise one by one.
+func (s *Store) LoadMany(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, keys []kind.EntityState) ([]kind.EntityState, error) {
+	br, ok := s.db.(port.RowBatchReader)
+	if !ok || !port.LoadRows.Enabled() {
+		return kind.LoadEach(ctx, s, tenant, a, keys)
+	}
+	m, err := s.model(tenant)
+	if err != nil {
+		return nil, err
+	}
+	// The keys by type, in the order the types first come.
+	var types []reasonr.TypeRef
+	byType := map[reasonr.TypeRef][]int{}
+	for i, k := range keys {
+		if _, ok := byType[k.Type]; !ok {
+			types = append(types, k.Type)
+		}
+		byType[k.Type] = append(byType[k.Type], i)
+	}
+	found := make([]*kind.EntityState, len(keys))
+	for _, t := range types {
+		tb, err := m.table(t)
+		if err != nil {
+			return nil, err
+		}
+		idx := byType[t]
+		ids := make([]port.Scalar, len(idx))
+		for j, i := range idx {
+			if ids[j], err = m.idScalar(tb, a, keys[i].ID); err != nil {
+				return nil, err
+			}
+		}
+		rows, err := br.LoadRows(ctx, tenant, &tb.port, ids)
+		if err != nil {
+			return nil, err
+		}
+		dec, err := m.decodeRows(ctx, s.ring.Sealer(tenant), tb, a, rows)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.sumShards(ctx, s.db, tenant, m, tb, a, dec); err != nil {
+			return nil, err
+		}
+		// The rows come in the order asked, a missing one left out.
+		r := 0
+		for j, i := range idx {
+			if r < len(rows) && port.ScalarKey(rows[r].ID) == port.ScalarKey(ids[j]) {
+				found[i] = &kind.EntityState{Type: t, ID: keys[i].ID, State: dec[r].State.Record(), Version: rows[r].Version}
+				r++
+			}
+		}
+	}
+	out := make([]kind.EntityState, 0, len(keys))
+	for _, f := range found {
+		if f != nil {
+			out = append(out, *f)
+		}
+	}
+	return out, nil
 }
 
 // NextSequence allocates n sequence numbers (port.UnitStore).
@@ -88,7 +151,7 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 	where := q.Where
 	var blind []storekit.BlindCond
 	if tb.port.Personal {
-		plain, b, err := m.crypto.SplitConds(ctx, seal, a, q.Type, q.Where)
+		plain, b, err := m.crypto.SplitConds(ctx, seal, a, q.Type, q.Index, q.Where)
 		if err != nil {
 			return reasonr.Rows{}, err
 		}
@@ -121,7 +184,7 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 		// Conditions on personal fields go over the decrypted values.
 		matched := all[:0]
 		for _, r := range all {
-			if storekit.MatchesText(a, r.State, r.ID, a, q.Where, storekit.TextIndex(tb.ti, q.Index, q.Where)) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
+			if storekit.MatchesText(tb.ti, a, r.State, r.ID, a, q.Where, storekit.TextIndex(tb.ti, q.Index, q.Where)) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
 				matched = append(matched, r)
 			}
 		}
@@ -213,6 +276,19 @@ func (m *model) query(tb *table, a *reasonr.Arena, q *reasonr.FindSpec, where []
 		pq.Conds = append(pq.Conds, pc)
 	}
 	for _, bc := range blind {
+		if bc.Index != "" {
+			// Words over personal fields: the term's token among the record's.
+			i, ok := tb.byPath["words index "+bc.Index]
+			if !ok || !matches {
+				return nil, false, nil
+			}
+			pc := port.Cond{Column: tb.keys[i].Name, Op: port.OpMatches}
+			for _, v := range bc.Values {
+				pc.Values = append(pc.Values, v)
+			}
+			pq.Conds = append(pq.Conds, pc)
+			continue
+		}
 		i, ok := tb.byPath[pathKey(bc.Field)]
 		if !ok || tb.keys[i].Kind != port.ColBlind {
 			return nil, false, nil

@@ -16,7 +16,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/conformance"
 	"github.com/tycheg/reasonr-engine/internal/dispatch"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

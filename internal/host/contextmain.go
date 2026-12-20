@@ -13,8 +13,8 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/rows"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -237,16 +237,51 @@ func (m *contextMain) all() []kind.UnitStore {
 	return append([]kind.UnitStore{m.def}, m.order...)
 }
 
-// nameOf is the name of one of the stores.
-func (m *contextMain) nameOf(s kind.UnitStore) string {
-	if i := m.index[s]; i > 0 {
-		return m.names[i-1]
-	}
-	return m.defName
-}
-
 func (m *contextMain) Load(ctx context.Context, t port.Tenant, a *reasonr.Arena, typ reasonr.TypeRef, id reasonr.Value) (reasonr.Record, uint64, bool, error) {
 	return m.of(t, typ).Load(ctx, t, a, typ, id)
+}
+
+// LoadMany loads records through each bounded context's store
+// (kind.BatchReader): a batch per store, the answer in the keys' order.
+func (m *contextMain) LoadMany(ctx context.Context, t port.Tenant, a *reasonr.Arena, keys []kind.EntityState) ([]kind.EntityState, error) {
+	var stores []kind.UnitStore
+	byStore := map[kind.UnitStore][]int{}
+	for i, k := range keys {
+		s := m.of(t, k.Type)
+		if _, ok := byStore[s]; !ok {
+			stores = append(stores, s)
+		}
+		byStore[s] = append(byStore[s], i)
+	}
+	if len(stores) == 1 {
+		return kind.LoadMany(ctx, stores[0], t, a, keys)
+	}
+	found := make([]*kind.EntityState, len(keys))
+	for _, s := range stores {
+		idx := byStore[s]
+		part := make([]kind.EntityState, len(idx))
+		for j, i := range idx {
+			part[j] = keys[i]
+		}
+		got, err := kind.LoadMany(ctx, s, t, a, part)
+		if err != nil {
+			return nil, err
+		}
+		r := 0
+		for j, i := range idx {
+			if r < len(got) && got[r].Type == part[j].Type && reasonr.Equal(a, got[r].ID, a, part[j].ID) {
+				found[i] = &got[r]
+				r++
+			}
+		}
+	}
+	out := make([]kind.EntityState, 0, len(keys))
+	for _, f := range found {
+		if f != nil {
+			out = append(out, *f)
+		}
+	}
+	return out, nil
 }
 
 func (m *contextMain) Find(ctx context.Context, t port.Tenant, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error) {

@@ -12,8 +12,8 @@ import (
 
 	"github.com/tycheg/reasonr-engine/internal/adapters/files"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

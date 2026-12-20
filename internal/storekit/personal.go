@@ -2,9 +2,12 @@ package storekit
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 
@@ -23,8 +26,13 @@ type Sealed struct {
 	Data     []byte
 	// Member is the name the value is encrypted under (part of the AAD):
 	// for one read from the store — the stored one, for a field renamed with
-	// was — the former one; "" — the current name of Field.
+	// was — the former one; "" — the current name of Field. A personal
+	// field inside Field's value (a leaf, leaves.go) has its dotted name:
+	// "profile.email".
 	Member string
+	// Path is a leaf's place inside Field's value when it is sealed; one
+	// read from the store finds it by Member.
+	Path []int
 }
 
 // member returns the value name for the AAD.
@@ -38,6 +46,9 @@ func (sv *Sealed) member(fields []reasonr.FieldInfo) string {
 // Renamed reports whether the value is encrypted under the former field
 // name (was): a migration reseals it under the current one.
 func (sv *Sealed) Renamed(fields []reasonr.FieldInfo) bool {
+	if top, _, leaf := strings.Cut(sv.Member, "."); leaf {
+		return top != fields[sv.Field].Name
+	}
 	return sv.Member != "" && sv.Member != fields[sv.Field].Name
 }
 
@@ -47,11 +58,14 @@ type Crypto struct {
 	schema *reasonr.Schema
 	json   *codecs.Values
 	rec    *reasonr.RecordCodec
+
+	leavesMu sync.Mutex
+	leaves   map[reasonr.TypeRef][]leaf // the personal fields inside a value type's values
 }
 
 // NewCrypto returns the encryption for a schema.
 func NewCrypto(s *reasonr.Schema) *Crypto {
-	return &Crypto{schema: s, json: codecs.JSONOf(s, codecs.Options{}), rec: reasonr.NewRecordCodec(s)}
+	return &Crypto{schema: s, json: codecs.JSONOf(s, codecs.Options{}), rec: reasonr.NewRecordCodec(s), leaves: map[reasonr.TypeRef][]leaf{}}
 }
 
 // ErrNoSubject: a personal value has no subject (the subject field is
@@ -125,7 +139,10 @@ func (c *Crypto) SubjectsOf(a *reasonr.Arena, fields []reasonr.FieldInfo, state,
 	return func(i int) ([]port.SubjectRef, error) {
 		p := fields[i].Personal
 		if p == nil {
-			return nil, nil
+			if !c.HasLeaves(&fields[i]) {
+				return nil, nil
+			}
+			p = &reasonr.Personal{} // the value's personal fields are the record's own
 		}
 		t, v, ok := Subject(a, state, id, p)
 		if !ok {
@@ -169,9 +186,10 @@ func (c *Crypto) Seal(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 	subjects func(i int) ([]port.SubjectRef, error)) (reasonr.Value, []Sealed, error) {
 	var sealed []Sealed
 	var strip []int
-	vals := a.Elems(rec)
-	for i := range vals {
-		if i >= len(fields) || vals[i].Kind == reasonr.KindNone {
+	stripped := map[int]reasonr.Value{} // a field's value with its leaves none
+	n := len(a.Elems(rec))
+	for i := range n {
+		if i >= len(fields) || a.Elems(rec)[i].Kind == reasonr.KindNone {
 			continue
 		}
 		refs, err := subjects(i)
@@ -179,6 +197,17 @@ func (c *Crypto) Seal(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 			return reasonr.None, nil, fmt.Errorf("storekit: %s.%s: %w", owner, fields[i].Name, err)
 		}
 		if len(refs) == 0 {
+			continue
+		}
+		if c.HasLeaves(&fields[i]) {
+			v, ss, err := c.sealLeaves(ctx, s, a, owner, &fields[i], i, a.Elems(rec)[i], refs)
+			if err != nil {
+				return reasonr.None, nil, err
+			}
+			if len(ss) > 0 || v != a.Elems(rec)[i] {
+				sealed = append(sealed, ss...)
+				stripped[i] = v
+			}
 			continue
 		}
 		data, err := c.SealValue(ctx, s, a, fields[i].Type, a.Elems(rec)[i], refs, owner, fields[i].Name)
@@ -192,10 +221,42 @@ func (c *Crypto) Seal(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 		sealed = append(sealed, Sealed{Field: i, Subjects: refs, Data: data})
 		strip = append(strip, i)
 	}
-	if len(strip) == 0 {
+	if len(strip) == 0 && len(stripped) == 0 {
 		return rec, nil, nil
 	}
-	return Strip(a, rec, strip), sealed, nil
+	out := Strip(a, rec, strip)
+	for i, v := range stripped {
+		a.Elems(out)[i] = v
+	}
+	return out, sealed, nil
+}
+
+// sealLeaves encrypts the personal fields inside the value v of field f
+// (number i) with the keys refs: it returns v with them none, and their
+// ciphertexts. One whose key the resealer cannot use becomes none in the
+// record too, as a field does.
+func (c *Crypto) sealLeaves(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owner string, f *reasonr.FieldInfo, i int,
+	v reasonr.Value, refs []port.SubjectRef) (reasonr.Value, []Sealed, error) {
+	var sealed []Sealed
+	out := v
+	for _, l := range c.leavesOf(f.Type) {
+		x := leafAt(a, v, l.path)
+		if x.Kind == reasonr.KindNone {
+			continue
+		}
+		member := f.Name + "." + l.name
+		data, err := c.SealValue(ctx, s, a, l.typ, x, refs, owner, member)
+		if errors.Is(err, pii.ErrKeyGone) {
+			setLeaf(a, v, l.path, reasonr.None)
+			continue
+		}
+		if err != nil {
+			return reasonr.None, nil, err
+		}
+		sealed = append(sealed, Sealed{Field: i, Subjects: refs, Data: data, Member: member, Path: l.path})
+		out = withLeaf(a, out, l.path, reasonr.None)
+	}
+	return out, sealed, nil
 }
 
 // Strip returns a copy of the record rec where the values fields are none.
@@ -220,7 +281,21 @@ func (c *Crypto) Open(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, owne
 		if sv.Field >= len(fields) {
 			return fmt.Errorf("storekit: a ciphertext of field %d of %s with %d fields", sv.Field, owner, len(fields))
 		}
-		v, err := c.OpenValue(ctx, s, a, fields[sv.Field].Type, sv.Subjects, owner, sv.member(fields), sv.Data)
+		member := sv.member(fields)
+		if strings.Contains(member, ".") {
+			// A personal field inside the field's value.
+			l, ok := c.leafNamed(&fields[sv.Field], member)
+			if !ok {
+				continue // the value has no such field any more
+			}
+			v, err := c.OpenValue(ctx, s, a, l.typ, sv.Subjects, owner, member, sv.Data)
+			if err != nil {
+				return err
+			}
+			setLeaf(a, a.Elems(rec)[sv.Field], l.path, v)
+			continue
+		}
+		v, err := c.OpenValue(ctx, s, a, fields[sv.Field].Type, sv.Subjects, owner, member, sv.Data)
 		if err != nil {
 			return err
 		}
@@ -401,20 +476,91 @@ func (c *Crypto) Blind(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t r
 }
 
 // BlindCond is a search condition on a personal field: the path and the
-// blind values it is compared with (== — one, in — each).
+// blind values it is compared with (== — one, in — each). Index, for a
+// search by words over an @text index of personal fields, names the index:
+// its values are text tokens (TextToken), any of the record's to match.
 type BlindCond struct {
 	Field  reasonr.FieldPath
 	Values []string
+	Index  string
+}
+
+// BlindText reports whether an @text index is over personal fields: its
+// keys are kept encrypted, so a search by it matches a key's whole text,
+// by a blind token (compiler plan 0049; the compiler allows no index of
+// personal and other fields together).
+func BlindText(ti *reasonr.TypeInfo, in *reasonr.IndexInfo) bool {
+	if ti == nil || in == nil || !in.Text || len(in.Keys) == 0 {
+		return false
+	}
+	for _, k := range in.Keys {
+		if len(k.Field) == 0 || k.Field[0] == reasonr.IDField || int(k.Field[0]) >= len(ti.Fields) || ti.Fields[k.Field[0]].Personal == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// NormText is a text as a search by words compares it whole: its words,
+// lowercase and without accents, one space between them.
+func NormText(s string) string { return strings.Join(Words(s), " ") }
+
+// TextToken is the blind token of a whole text in the @text index of type
+// t: the keyed hash of its normal form (NormText), hex, behind an x — one
+// word of the index's words column.
+func (c *Crypto) TextToken(ctx context.Context, s *pii.Sealer, t reasonr.TypeRef, index, text string) (string, error) {
+	b, err := s.Blind(ctx, "text "+c.schema.Type(t).Name+"."+index, []byte(NormText(text)))
+	if err != nil {
+		return "", err
+	}
+	return "x" + hex.EncodeToString(b[:]), nil
+}
+
+// TextTokens are the blind tokens of a record's keys in an @text index of
+// personal fields: one per key with a text, the index's words.
+func (c *Crypto) TextTokens(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t reasonr.TypeRef, in *reasonr.IndexInfo, state, id reasonr.Value) ([]string, error) {
+	var out []string
+	for _, k := range in.Keys {
+		v := At(a, state, id, k.Field)
+		if v.Kind != reasonr.KindString || NormText(a.Text(v)) == "" {
+			continue
+		}
+		tok, err := c.TextToken(ctx, s, t, in.Name, a.Text(v))
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, tok) {
+			out = append(out, tok)
+		}
+	}
+	return out, nil
 }
 
 // SplitConds splits the search conditions of type t into ordinary ones and
 // conditions on personal fields with blind values (only == and in, E0905).
-func (c *Crypto) SplitConds(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t reasonr.TypeRef, where []reasonr.Cond) ([]reasonr.Cond, []BlindCond, error) {
+func (c *Crypto) SplitConds(ctx context.Context, s *pii.Sealer, a *reasonr.Arena, t reasonr.TypeRef, index reasonr.IndexRef, where []reasonr.Cond) ([]reasonr.Cond, []BlindCond, error) {
 	var plain []reasonr.Cond
 	var blind []BlindCond
 	for _, cd := range where {
 		if !c.Personal(t, cd.Field) {
 			plain = append(plain, cd)
+			continue
+		}
+		if cd.Op == reasonr.OpMatches {
+			// Words over personal fields: the term's whole text, blind.
+			ti := c.schema.Type(t)
+			in := TextIndex(ti, index, where)
+			if !BlindText(ti, in) {
+				return nil, nil, fmt.Errorf("storekit: a search by words over the personal field %s has no @text index", c.BlindName(t, cd.Field))
+			}
+			if cd.Value.Kind != reasonr.KindString || NormText(a.Text(cd.Value)) == "" {
+				continue // a none or empty term does not restrict
+			}
+			tok, err := c.TextToken(ctx, s, t, in.Name, a.Text(cd.Value))
+			if err != nil {
+				return nil, nil, err
+			}
+			blind = append(blind, BlindCond{Field: in.Keys[0].Field, Values: []string{tok}, Index: in.Name})
 			continue
 		}
 		bc := BlindCond{Field: cd.Field}
@@ -445,7 +591,8 @@ func (c *Crypto) SplitConds(ctx context.Context, s *pii.Sealer, a *reasonr.Arena
 // NeedsReseal reports whether the storage of a record diverges from the
 // model (RFC §20): state has a value of a personal field (the field became
 // personal or was written before encryption), or the ciphertexts sealed
-// have a field that is not personal, renamed (was) or removed.
+// have a field that is not personal, renamed (was) or removed. A value's
+// personal field ("address.street") is sealed in a field that is not.
 func NeedsReseal(a *reasonr.Arena, fields []reasonr.FieldInfo, state reasonr.Value, sealed []byte) (bool, error) {
 	for i, v := range a.Elems(state) {
 		if i < len(fields) && fields[i].Personal != nil && v.Kind != reasonr.KindNone {
@@ -458,10 +605,11 @@ func NeedsReseal(a *reasonr.Arena, fields []reasonr.FieldInfo, state reasonr.Val
 	}
 next:
 	for _, n := range names {
+		top, _, leaf := strings.Cut(n, ".")
 		for i := range fields {
-			if fields[i].Name == n {
-				if fields[i].Personal == nil {
-					return true, nil
+			if fields[i].Name == top {
+				if fields[i].Personal == nil && !leaf || fields[i].Personal != nil && leaf {
+					return true, nil // a field no longer personal, or a value's field of one that is now whole
 				}
 				continue next
 			}

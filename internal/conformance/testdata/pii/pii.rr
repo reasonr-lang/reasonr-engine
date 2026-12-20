@@ -66,6 +66,12 @@ actor Person
 
   event forgotten()
 
+  @mcp(hidden)
+  command(self) Note(contact Contact)
+    noted(contact: contact)
+
+  event noted(contact Contact)
+
   event reminders(strict Timer.Id, soft Timer.Id)
 
   event reminded(@sensitive text string?)
@@ -87,3 +93,8 @@ projection PersonCard
 
 external Sms
   request send(@sensitive to string)
+
+## A contact: its phone is personal wherever the value goes
+value Contact
+  @sensitive phone string?
+  city string

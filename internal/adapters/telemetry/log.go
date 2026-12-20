@@ -7,7 +7,7 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/tycheg/reasonr-engine/kind/obs"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 )
 
 // Logger returns a logger in the format format (text, json) with the level

@@ -8,7 +8,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/kind/obs"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

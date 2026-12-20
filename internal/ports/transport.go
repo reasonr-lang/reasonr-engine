@@ -3,7 +3,7 @@ package ports
 import (
 	"context"
 
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

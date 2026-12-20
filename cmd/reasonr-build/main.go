@@ -13,18 +13,24 @@
 //	  - example.com/acme/reasonr-oracle v1.2.0
 //	replace:                                  # modules from local directories, relative to the manifest
 //	  example.com/acme/reasonr-oracle: ./oracle
+//	flags: [brnone]                           # the framework's build-time flags: build tags reasonr_<name>
 //
 // It generates main.go and go.mod in a temporary module, resolves the
 // versions with the go command and builds the binary. Every module of the
 // build must require one version of the contract (port): the builder
 // prints which module requires which otherwise.
 //
-//	reasonr-build [-f components.yaml] [-o binary] [--replace module=dir ...] [--keep]
+//	reasonr-build [-f components.yaml] [-o binary] [--replace module=dir ...] [--compiled dir] [--keep]
 //	reasonr-build [-f components.yaml] --main path [--check]
 //	reasonr-build [-f plugin.yaml] --host path/to/reasonrd [-o plugin.so] [--replace module=dir ...] [--keep]
 //
 // --replace adds a replacement to those of the manifest (a build from
 // sources: the modules of a checkout instead of their versions).
+//
+// --compiled links the programs reasonr build --go wrote into dir: their Go
+// files join the interpreter's package of the build (compiler plan 0055), so
+// the binary runs those programs compiled when a tenant asks for it
+// (tenants.<t>.execution) and runs the model files written with them.
 //
 // With --main it writes only the generated main.go to path (a module that
 // keeps its own go.mod, as a distribution does); --check fails if the file
@@ -38,12 +44,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -63,6 +71,22 @@ type Manifest struct {
 	Plugins        []Requirement
 	// Replace maps a module (module or module@version) to a directory.
 	Replace map[string]string
+	// Flags are the framework's build-time flags (compiler plan 0056, F2):
+	// the build tags reasonr_<name>, for code that must not compile in
+	// before every engine reads what it writes.
+	Flags []string
+	// Compiled is the directory of the programs compiled to Go (reasonr
+	// build --go) the binary links; "" — none.
+	Compiled string
+}
+
+// Tags is the -tags value of the manifest's flags; "" — none.
+func (m *Manifest) Tags() string {
+	tags := make([]string, len(m.Flags))
+	for i, f := range m.Flags {
+		tags[i] = "reasonr_" + f
+	}
+	return strings.Join(tags, ",")
 }
 
 // Requirement is a module or package with its version.
@@ -77,6 +101,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	check := fs.Bool("check", false, "with --main: fail if the file differs")
 	keep := fs.Bool("keep", false, "keep the build directory (it is printed)")
 	host := fs.String("host", "", "build a binary plugin (.so) for this engine binary")
+	compiled := fs.String("compiled", "", "link the programs compiled to Go in this directory (reasonr build --go)")
 	var replace []string
 	fs.Func("replace", "module=dir: replace a module with a directory (repeated)", func(v string) error {
 		if mod, dir, ok := strings.Cut(v, "="); !ok || mod == "" || dir == "" {
@@ -96,6 +121,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, r := range replace {
 		mod, dir, _ := strings.Cut(r, "=")
 		if m.Replace[mod], err = filepath.Abs(dir); err != nil {
+			fmt.Fprintf(stderr, "reasonr-build: %v\n", err)
+			return 2
+		}
+	}
+	if *compiled != "" {
+		if *host != "" {
+			fmt.Fprintln(stderr, "reasonr-build: --compiled: a compiled program joins the engine binary, not a plugin")
+			return 2
+		}
+		if m.Compiled, err = filepath.Abs(*compiled); err != nil {
 			fmt.Fprintf(stderr, "reasonr-build: %v\n", err)
 			return 2
 		}
@@ -154,7 +189,7 @@ func Load(path string) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
-	if err := root.Only("module", "binary", "engine", "port", "plugins", "replace"); err != nil {
+	if err := root.Only("module", "binary", "engine", "port", "plugins", "replace", "flags"); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
 	m := &Manifest{Replace: map[string]string{}}
@@ -182,6 +217,14 @@ func Load(path string) (*Manifest, error) {
 	plugins, err := root.Strings("plugins")
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	if m.Flags, err = root.Strings("flags"); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	for _, f := range m.Flags {
+		if !flagName.MatchString(f) {
+			return nil, fmt.Errorf("%s: flags: %q: a build flag is a lower case word (reasonr_<name> is its build tag)", path, f)
+		}
 	}
 	for _, p := range plugins {
 		r, err := requirement(p)
@@ -331,9 +374,55 @@ func (m *Manifest) Build(out string, keep bool, log io.Writer) error {
 	if err := oneVersion(graph, m.Port.Path); err != nil {
 		return err
 	}
-	_, err = gocmd("build", "-trimpath", "-o", out, ".")
+	args := []string{"build", "-trimpath"}
+	if tags := m.Tags(); tags != "" {
+		args = append(args, "-tags", tags)
+	}
+	if m.Compiled != "" {
+		overlay, err := m.overlay(dir, gocmd)
+		if err != nil {
+			return err
+		}
+		args = append(args, "-overlay", overlay)
+	}
+	_, err = gocmd(append(args, "-o", out, ".")...)
 	return err
 }
+
+// interpreterPackage is the package the compiled programs' files join.
+const interpreterPackage = "internal/runtime/vm"
+
+// overlay writes the build's overlay (go build -overlay): the compiled
+// programs' files as if they were in the interpreter's package of the
+// compiler module the build resolved — its directory may be the read-only
+// module cache.
+func (m *Manifest) overlay(dir string, gocmd func(...string) ([]byte, error)) (string, error) {
+	files, err := filepath.Glob(filepath.Join(m.Compiled, "*.go"))
+	if err != nil {
+		return "", err
+	}
+	if len(files) == 0 {
+		return "", fmt.Errorf("--compiled %s: no Go files (reasonr build --go)", m.Compiled)
+	}
+	mod, err := gocmd("list", "-m", "-f", "{{.Dir}}", "github.com/tycheg/reasonr-compiler")
+	if err != nil {
+		return "", err
+	}
+	pkg := filepath.Join(strings.TrimSpace(string(mod)), filepath.FromSlash(interpreterPackage))
+	replace := map[string]string{}
+	for _, f := range files {
+		replace[filepath.Join(pkg, filepath.Base(f))] = f
+	}
+	b, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "overlay.json")
+	return path, os.WriteFile(path, b, 0o644)
+}
+
+// flagName is a build flag's name: brnone, loadrows2.
+var flagName = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 
 // oneVersion checks that the modules of the graph (go mod graph) require
 // one version of the module mod.

@@ -46,10 +46,10 @@ func sameTimers(got []port.LeasedTimerRecord, want ...byte) bool {
 	return true
 }
 
-// RunTimers checks the timers of a unit of work and port.TimerStore:
+// runTimers checks the timers of a unit of work and port.TimerStore:
 // leases in the order of the moment, retries, dead timers, the fired timer
 // of a unit, the scenario clock.
-func RunTimers(t *testing.T, open Open) {
+func runTimers(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	rs, ts := s.(port.RowStore), s.(port.TimerStore)
 	u := unit(Orders)
@@ -117,9 +117,9 @@ func RunTimers(t *testing.T, open Open) {
 	}
 }
 
-// RunOutbox checks port.Outbox: units in the order of positions, from a
+// runOutbox checks port.Outbox: units in the order of positions, from a
 // position, a limit, waiting for the next unit.
-func RunOutbox(t *testing.T, open Open) {
+func runOutbox(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	rs, ob := s.(port.RowStore), s.(port.Outbox)
 	var pos []port.Position
@@ -190,9 +190,9 @@ func trimOutbox(t *testing.T, s any, ob port.Outbox, ot port.OutboxTrimmer, pos 
 	}
 }
 
-// RunRequests checks the external requests of a unit of work and
+// runRequests checks the external requests of a unit of work and
 // port.Requests: leases, retries, the deadline timer, done requests.
-func RunRequests(t *testing.T, open Open) {
+func runRequests(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	rs, q := s.(port.RowStore), s.(port.Requests)
 	deadline := uuid(0xf0, 9)
@@ -263,9 +263,9 @@ func event(tenant port.Tenant, pos port.Position, seq int, name string) port.Eve
 		Name: name, Args: state(name, seq), At: Start.Add(time.Duration(pos) * time.Second)}
 }
 
-// RunEvents checks port.EventLog and port.EventFeed (if the store has
+// runEvents checks port.EventLog and port.EventFeed (if the store has
 // it): events by position, within a unit by entity and event.
-func RunEvents(t *testing.T, open Open) {
+func runEvents(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	log := s.(port.EventLog)
 	all := []port.EventRecord{event(T1, 1, 0, "placed"), event(T1, 1, 1, "paid"), event(T2, 2, 0, "placed"), event(T1, 3, 0, "shipped")}
@@ -306,7 +306,7 @@ func RunEvents(t *testing.T, open Open) {
 }
 
 // runHistory checks port.EventHistory (if the store has it) over the events
-// of RunEvents: one entity's events newest first, by tenant, with a cursor.
+// of runEvents: one entity's events newest first, by tenant, with a cursor.
 func runHistory(t *testing.T, s any) {
 	h, ok := s.(port.EventHistory)
 	if !ok {
@@ -401,20 +401,20 @@ func runArchive(t *testing.T, s any, h port.EventHistory) {
 	}
 }
 
-// RunTransfer checks port.Transfer: the timers and counters of a tenant
+// runTransfer checks port.Transfer: the timers and counters of a tenant
 // are exported, the counters imported without lowering them, the timers
 // cleared.
-func RunTransfer(t *testing.T, open Open) {
+func runTransfer(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	rs, tr := s.(port.RowStore), s.(port.Transfer)
 	u := unit(Orders)
 	u.Timers = []port.TimerRecord{timer(1, time.Minute, time.Hour)}
 	commit(t, rs, T1, u)
-	if _, err := rs.NextSequence(ctx(t), T1, Counters.Type, 5); err != nil {
+	if _, err := rs.NextSequence(ctx(t), T1, counterTable.Type, 5); err != nil {
 		t.Fatal(err)
 	}
 	ex, err := tr.ExportTimers(ctx(t), T1)
-	if err != nil || len(ex.Timers) != 1 || ex.Sequences[Counters.Type] != 5 {
+	if err != nil || len(ex.Timers) != 1 || ex.Sequences[counterTable.Type] != 5 {
 		t.Fatalf("ExportTimers: %+v %v", ex, err)
 	}
 	want := timer(1, time.Minute, time.Hour)
@@ -422,9 +422,9 @@ func RunTransfer(t *testing.T, open Open) {
 		!sameJSON(got.Args, want.Args) {
 		t.Fatalf("an exported timer: %+v", got)
 	}
-	must(t, tr.ImportSequences(ctx(t), T2, map[string]int64{Counters.Type: 7}))
-	must(t, tr.ImportSequences(ctx(t), T2, map[string]int64{Counters.Type: 3}))
-	if n, err := rs.NextSequence(ctx(t), T2, Counters.Type, 1); err != nil || n != 8 {
+	must(t, tr.ImportSequences(ctx(t), T2, map[string]int64{counterTable.Type: 7}))
+	must(t, tr.ImportSequences(ctx(t), T2, map[string]int64{counterTable.Type: 3}))
+	if n, err := rs.NextSequence(ctx(t), T2, counterTable.Type, 1); err != nil || n != 8 {
 		t.Fatalf("the next number after an import: %d %v", n, err)
 	}
 	must(t, tr.ClearTimers(ctx(t), T1))
@@ -433,9 +433,9 @@ func RunTransfer(t *testing.T, open Open) {
 	}
 }
 
-// RunRowSink checks port.RowSink: a row is written only with a greater
+// runRowSink checks port.RowSink: a row is written only with a greater
 // version, its key columns searchable.
-func RunRowSink(t *testing.T, open Open) {
+func runRowSink(t *testing.T, open Open) {
 	s := laidOut(t, open)
 	rs, sink := s.(port.RowStore), s.(port.RowSink)
 	put := func(version uint64, st []byte) {

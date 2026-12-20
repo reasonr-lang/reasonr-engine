@@ -26,6 +26,9 @@ type keyCol struct {
 	// more are the other fields of a words column over several (an @text
 	// index of several keys, compiler plan 0049): its words are theirs too.
 	more []reasonr.FieldPath
+	// textIndex names the @text index of personal fields the words column
+	// is: its words are the keys' blind tokens (storekit.TextToken).
+	textIndex string
 }
 
 // table is the layout of an entity or projection type.
@@ -168,7 +171,10 @@ func layout(s *reasonr.Schema, ti *reasonr.TypeInfo) (*table, error) {
 		ix := port.Index{Name: Snake(in.Name), Unique: in.Unique, Source: in.Name, Marks: in.Marks}
 		if in.Text {
 			col, err := t.wordsColumn(s, in.Keys[0].Field)
-			if len(in.Keys) > 1 {
+			switch {
+			case storekit.BlindText(ti, &in):
+				col, err = t.blindWords(s, in)
+			case len(in.Keys) > 1:
 				col, err = t.wordsOver(s, in)
 			}
 			if err != nil {
@@ -265,6 +271,38 @@ func (t *table) wordsOver(s *reasonr.Schema, in reasonr.IndexInfo) (string, erro
 	typ, _, _ := fieldPath(s, t.ti, first)
 	t.keys = append(t.keys, keyCol{path: first, more: more, typ: typ, Column: port.Column{Name: "w_" + Snake(in.Name), Kind: port.ColWords}})
 	t.byPath[key] = len(t.keys) - 1
+	return t.keys[len(t.keys)-1].Name, nil
+}
+
+// blindWords adds the words column of an @text index of personal fields:
+// the blind tokens of its keys' whole texts (compiler plan 0049), which a
+// search by the index matches.
+func (t *table) blindWords(s *reasonr.Schema, in reasonr.IndexInfo) (string, error) {
+	key := "words index " + in.Name
+	if i, ok := t.byPath[key]; ok {
+		return t.keys[i].Name, nil
+	}
+	var more []reasonr.FieldPath
+	for i, k := range in.Keys {
+		typ, _, err := fieldPath(s, t.ti, k.Field)
+		if err != nil {
+			return "", err
+		}
+		if typ.Kind != reasonr.KindString {
+			return "", fmt.Errorf("a text index is over string fields")
+		}
+		if i > 0 {
+			more = append(more, k.Field)
+		}
+	}
+	first := in.Keys[0].Field
+	typ, _, _ := fieldPath(s, t.ti, first)
+	t.keys = append(t.keys, keyCol{path: first, more: more, typ: typ, textIndex: in.Name,
+		Column: port.Column{Name: "w_" + Snake(in.Name), Kind: port.ColWords}})
+	t.byPath[key] = len(t.keys) - 1
+	if len(in.Keys) == 1 {
+		t.byPath[wordsKey(first)] = len(t.keys) - 1
+	}
 	return t.keys[len(t.keys)-1].Name, nil
 }
 
@@ -415,4 +453,14 @@ func (t *table) col(path reasonr.FieldPath) (name string, kind port.ColumnKind, 
 	}
 	k := &t.keys[i]
 	return k.Name, k.Kind, k.typ, true
+}
+
+// textIndex is the type's @text index by name.
+func (t *table) textIndex(name string) *reasonr.IndexInfo {
+	for i := range t.ti.Indexes {
+		if t.ti.Indexes[i].Name == name {
+			return &t.ti.Indexes[i]
+		}
+	}
+	return nil
 }

@@ -1,4 +1,4 @@
-package kind
+package kindcore
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -70,6 +69,8 @@ type Limits struct {
 	// AnalyticsPage and AnalyticsStream bound an aggregate search's time
 	// (compiler plan 0047); 0 — 10 s and 10 min.
 	AnalyticsPage, AnalyticsStream time.Duration
+	// CallTimeout bounds one attempt of a call on the stores; 0 — 15 s.
+	CallTimeout time.Duration
 }
 
 // Projection returns the store of the projection name (the model's full
@@ -170,7 +171,12 @@ type Host interface {
 	// Test is the engine's test mode (reasonrd --test).
 	Test() bool
 	Log() *slog.Logger
-	Metrics() port.Metrics
+	// Counter, Gauge and Histogram are a metric of the engine's catalog by
+	// its name: the engine's own, or one a kind declared (RegisterMetrics);
+	// an unknown name panics. Without metrics configured they count nothing.
+	Counter(name string) port.Counter
+	Gauge(name string) port.Gauge
+	Histogram(name string) port.Histogram
 	// Models are the compiled models by name (base or an extension);
 	// Programs are the models of the data tenants.
 	Models() map[string]reasonr.Interpreter
@@ -281,11 +287,10 @@ type KernelConfig struct {
 	// OnRequests is called after a unit with external requests.
 	OnRequests func()
 	// Notify gets the notifications of each committed unit (the bus).
-	Notify  func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
-	Logger  *slog.Logger
-	Metrics port.Metrics
-	// Tracer makes the calls' spans (compiler plan 0048, §4); nil — none.
-	Tracer   *obs.Tracer
+	Notify func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
+	// Logger is the kernel's log; the engine gives it its metrics and its
+	// tracer itself (Host.NewKernel).
+	Logger   *slog.Logger
 	Features FeatureSource
 	// External answers external queries (compiler plan 0026); nil — they
 	// fail with unavailable(system).

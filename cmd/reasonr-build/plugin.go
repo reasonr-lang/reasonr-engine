@@ -143,6 +143,19 @@ func (m *Manifest) BuildPlugin(out, hostPath string, keep bool, log io.Writer) e
 	}
 	env := append(os.Environ(), "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=1", "GOTOOLCHAIN="+goRelease(host))
 	flags := []string{"build", "-buildmode=plugin"}
+	if len(m.Flags) > 0 {
+		// A plugin is built with the binary's tags: its own flags must be
+		// the binary's.
+		hostTags := ""
+		for _, s := range host.Settings {
+			if s.Key == "-tags" {
+				hostTags = s.Value
+			}
+		}
+		if hostTags != m.Tags() {
+			return fmt.Errorf("flags %v: the binary was built with -tags %q; a plugin takes the binary's build flags", m.Flags, hostTags)
+		}
+	}
 	for _, s := range host.Settings {
 		switch {
 		case s.Key == "-trimpath" && s.Value == "true":

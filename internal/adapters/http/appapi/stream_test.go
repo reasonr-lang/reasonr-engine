@@ -16,8 +16,8 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/kind"
 )
 
 // reportModel is a report screen (compiler plan 0047): charts over a page

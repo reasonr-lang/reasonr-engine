@@ -11,8 +11,8 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/kind"
 )
 
 // TestDiffers: only the arguments the test gives count, in any order; a

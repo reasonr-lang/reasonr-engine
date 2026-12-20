@@ -46,13 +46,14 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/config"
 	"github.com/tycheg/reasonr-engine/internal/host"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/plugins"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
 	"github.com/tycheg/reasonr-engine/internal/servertest"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
+	"github.com/tycheg/reasonr-engine/port/flags"
 )
 
 // Main is the binary's entry point: the subcommand from args, stopping on
@@ -64,6 +65,10 @@ func Main(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reasonrd: %v\n", err)
 		return 1
+	}
+	if err := applyEnvFlags(os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "reasonrd: %v\n", err)
+		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -156,12 +161,14 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return telemetryCommand(ctx, args, stdout, stderr)
 	case "push":
 		return pushCommand(args, stdout, stderr)
+	case "flags":
+		return flagsCommand(args, stdout, stderr)
 	}
 	if run := registry.Commands()[cmd]; run != nil {
 		return run(ctx, args, stdout, stderr)
 	}
 	names := append([]string{"serve", "dev", "migrate", "test", "check", "openapi", "topics",
-		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move", "context move", "replay", "entity correct", "query", "call", "debug", "usage report", "push keys"}, commandNames()...)
+		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move", "context move", "replay", "entity correct", "query", "call", "debug", "usage report", "push keys", "flags"}, commandNames()...)
 	fmt.Fprintf(stderr, "reasonrd: unknown command %q (%s)\n", cmd, strings.Join(names, ", "))
 	return 2
 }
@@ -182,6 +189,9 @@ type common struct {
 	cfgPath  *string
 	modelDir *string
 	listen   *string // the http ingress address instead of the configuration's; nil — no flag
+	// metricsListen is telemetry.metrics.listen instead of the
+	// configuration's: several processes on one host each have their own.
+	metricsListen *string
 	// adjust changes the configuration after reading it (reasonrd dev); nil — none.
 	adjust   func(*config.Config) error
 	cfg      *config.Config
@@ -204,7 +214,10 @@ type common struct {
 	// of more rows (reasonrd migrate --plan --refuse-rows); nil or < 0 —
 	// none refused.
 	refuseRows *int64
-	stdout     io.Writer
+	// stopped: migrate --stopped — no process of the previous release runs,
+	// so the two-step changes (E1109) are made at once.
+	stopped bool
+	stdout  io.Writer
 }
 
 func newCommon(name string, stderr io.Writer) *common {
@@ -255,6 +268,12 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 			return 2
 		}
 	}
+	if c.metricsListen != nil && *c.metricsListen != "" {
+		if err := c.cfg.MetricsListen(*c.metricsListen); err != nil {
+			fmt.Fprintf(stderr, "reasonrd: --metrics-listen: %v\n", err)
+			return 2
+		}
+	}
 	var err error
 	level := c.cfg.Logs.Level
 	if level == "" && test {
@@ -278,6 +297,10 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 	}
 	c.log = c.log.With("process", telemetry.Process())
 	if c.module, c.programs, c.models, err = loadModels(*c.modelDir, c.cfg.Tenants, test, realSystems(c.cfg), stderr); err != nil {
+		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
+		return 1
+	}
+	if err := setExecutions(c.models, c.cfg.TenantExecution, c.log); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 1
 	}
@@ -357,7 +380,7 @@ func (c *common) planSchemas(ctx context.Context, stderr io.Writer) int {
 				return 1
 			}
 			if prev != nil {
-				if errs := mi.model.Compatible(prev); errs != nil {
+				if errs := c.compatible(mi.model, prev); errs != nil {
 					out.Write(errs.Text)
 					fmt.Fprintf(out, "  incompatible with the stored data: a manual migration is needed (RFC §32)\n")
 					continue
@@ -480,6 +503,15 @@ func (c *common) ensureSchemas(ctx context.Context, stderr io.Writer) int {
 	return 0
 }
 
+// compatible checks the model against the stored schema: with --stopped,
+// without the changes only a rollout makes unsafe.
+func (c *common) compatible(m *reasonr.Model, prev *reasonr.Schema) *reasonr.Errors {
+	if c.stopped {
+		return m.CompatibleStopped(prev)
+	}
+	return m.Compatible(prev)
+}
+
 func (c *common) ensureStore(ctx context.Context, ss ports.SchemaStore, stderr io.Writer) int {
 	for _, mi := range c.models {
 		prev, err := ss.LastSchema(ctx, mi.name)
@@ -488,7 +520,7 @@ func (c *common) ensureStore(ctx context.Context, ss ports.SchemaStore, stderr i
 			return 1
 		}
 		if prev != nil {
-			if errs := mi.model.Compatible(prev); errs != nil {
+			if errs := c.compatible(mi.model, prev); errs != nil {
 				stderr.Write(errs.Text)
 				fmt.Fprintf(stderr, "reasonrd: model %s is incompatible with the stored data: a manual migration is needed (RFC §32)\n", mi.name)
 				return 1
@@ -507,6 +539,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(*hos
 	roles := c.fs.String("roles", "", "process roles: api, dispatch and the engine kind's (stateless: timers, dispatch); by default — all")
 	test := c.fs.Bool("test", false, "test mode: Test authentication (never in production)")
 	c.listen = c.fs.String("listen", "", "the http ingress address instead of the configuration's, for example 127.0.0.1:8081")
+	c.metricsListen = c.fs.String("metrics-listen", "", "the metrics listener's address instead of telemetry.metrics.listen, for example :9101 (several processes on one host)")
 	ui := c.fs.String("ui", "", "an own web runtime build: a directory (ui.dir) or a dev server address (ui.proxy)")
 	c.adjust = func(cfg *config.Config) error { return uiConfig(cfg, *ui) }
 	if code := c.prepare(ctx, args, stderr, *test || hasFlag(args, "test")); code != 0 {
@@ -554,6 +587,7 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c.refuseRows = c.fs.Int64("refuse-rows", -1, "with --plan: exit 1 when a statement makes writes wait, until the migration commits, on a table of more rows than this (the pipeline's limit, compiler plan 0046)")
 	c.stdout = stdout
 	tenant := c.fs.String("tenant", "", "a data tenant; by default — all with this migration")
+	c.fs.BoolVar(&c.stopped, "stopped", false, "every process of the previous release is stopped (an update with downtime, no rollout): a renamed field, a field that became or stopped being @sensitive, is changed at once (E1109)")
 	finish := c.fs.Bool("finish", false, "after a rollout: fill again the key columns the migration added on tables with rows, which the previous release did not write while it ran (compiler plan 0046)")
 	// An engine that runs elsewhere (another process): migrate works through
 	// it as a tool process, a manual migration goes through the kind; when the
@@ -763,6 +797,38 @@ func loadModels(dir string, tenants map[string]string, test bool, real []string,
 	return mod, programs, models, nil
 }
 
+// setExecutions sets how each model's program runs (tenants.<t>.execution,
+// compiler plan 0055). The tenants of a model ask for one; a program whose
+// compiled code this binary does not link runs on the interpreter.
+func setExecutions(models []*modelInfo, by map[string]string, log *slog.Logger) error {
+	for _, mi := range models {
+		want, from := "", ""
+		for _, t := range mi.tenants {
+			e := by[string(t)]
+			if e == "" {
+				continue
+			}
+			if want != "" && e != want {
+				return fmt.Errorf("tenants %s and %s run model %s and ask for different executions (%s, %s)", from, t, mi.name, want, e)
+			}
+			want, from = e, string(t)
+		}
+		if want == "" {
+			continue
+		}
+		e, err := reasonr.ParseExecution(want)
+		if err != nil {
+			return err
+		}
+		if err := mi.model.SetExecution(e); err != nil {
+			log.Warn("the model runs on the interpreter", "model", mi.name, "execution", want, "error", err.Error())
+			continue
+		}
+		log.Info("the model runs "+want, "model", mi.name)
+	}
+	return nil
+}
+
 // loadConfig reads engine.yaml and checks that its engine kind is linked
 // into this binary.
 // configHash is the first bytes of the configuration file's SHA-256, so
@@ -786,6 +852,15 @@ func loadConfig(path string) (*config.Config, error) {
 	}
 	if _, err := registry.Kind(cfg.Engine); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(cfg.Flags) > 0 {
+		// The configuration's flags, then REASONR_FLAGS over them.
+		for _, name := range flags.Apply(cfg.Flags) {
+			fmt.Fprintf(os.Stderr, "reasonrd: %s: framework.flags: no flag %s in this binary (removed, or a typo)\n", path, name)
+		}
+		if err := applyEnvFlags(os.Stderr); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }

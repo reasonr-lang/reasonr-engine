@@ -3,22 +3,18 @@ package kindtest
 import (
 	"context"
 	"strings"
-	"testing"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	"github.com/tycheg/reasonr-engine/internal/bus"
 	"github.com/tycheg/reasonr-engine/internal/conformance"
-	"github.com/tycheg/reasonr-engine/internal/dispatch"
 	"github.com/tycheg/reasonr-engine/internal/host"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/rows"
 	"github.com/tycheg/reasonr-engine/internal/testmodels"
 	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -48,10 +44,8 @@ var (
 	RunRequests        = conformance.RunRequests
 	RunPersonal        = conformance.RunPersonal
 	RunProjectionStore = conformance.RunProjectionStore
-	RunCoordinator     = conformance.RunCoordinator
 	RunEntitySink      = conformance.RunEntitySink
 	RunHub             = conformance.RunHub
-	RunPublisher       = conformance.RunPublisher
 	RunStateTransfer   = conformance.RunStateTransfer
 	// Machine and PersonalMachine are the models of the suites.
 	Machine         = conformance.Machine
@@ -94,26 +88,8 @@ func Rows(s port.RowStore, c kind.Catalog, kms port.KMS) RowStore {
 	return rows.New(s, c, rows.Options{KMS: kms})
 }
 
-// MemoryKMS is a KMS with a master key in memory; RandomKey is a random
-// data key.
+// MemoryKMS is a KMS with a master key in memory.
 func MemoryKMS() port.KMS { return pii.NewMemoryKMS() }
-func RandomKey() []byte   { return pii.RandomKey() }
-
-// RunKMS checks a KMS adapter: a tenant key wrapped with it encrypts
-// personal data, and a new keyring (another process) unwraps it again.
-func RunKMS(t *testing.T, k port.KMS) {
-	ctx := context.Background()
-	keys := pii.NewMemoryKeys()
-	subj := port.SubjectRef{Type: "Person", ID: `"p1"`}
-	sealed, err := pii.NewKeyring(k, keys, pii.Options{}).Sealer("t1").Seal(ctx, nil, subj, "Person", "phone", []byte(`"+79990000001"`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, ok, err := pii.NewKeyring(k, keys, pii.Options{}).Sealer("t1").Open(ctx, nil, subj, "Person", "phone", sealed)
-	if err != nil || !ok || string(plain) != `"+79990000001"` {
-		t.Fatalf("decryption by another process: %q %v %v", plain, ok, err)
-	}
-}
 
 // NewPrograms is an empty catalog of tenant models; NewKernel a kernel
 // over a store; NewClock a clock that starts at start.
@@ -124,10 +100,8 @@ func NewClock(start time.Time) port.Clock                { return memory.NewCloc
 // DefaultNow is the default start time of the in-memory engine's clock.
 var DefaultNow = memory.DefaultNow
 
-// MemoryStore is an in-memory store of the catalog c; NewCoordinator an
-// in-memory coordinator of the effect stream.
+// MemoryStore is an in-memory store of the catalog c.
 func MemoryStore(c kind.Catalog) kind.MemoryStore { return memory.NewStore(c) }
-func NewCoordinator() port.Coordinator            { return memory.NewCoordinator() }
 
 // Backend is a store the model tests run on (RunModelTests).
 type Backend = memory.Backend
@@ -143,25 +117,4 @@ func RunModelTests(ctx context.Context, m *reasonr.Model, backend func(kind.Cata
 	var b strings.Builder
 	_ = testrun.WriteText(&b, rep, true)
 	return len(rep.Tests), rep.Failed(), b.String(), nil
-}
-
-// Topic expands a bus topic template ({tenant}, {kind}, {type}).
-var Topic = bus.Topic
-
-// The cursors of the bus: the events consumer the bus waits for, and the bus.
-const (
-	EventsCursor = dispatch.EventsConsumer
-	BusCursor    = dispatch.BusCursor
-)
-
-// PublishEvents publishes the due events of feed to pub (made ready, as
-// the engine does) with the cursors of coord: the number published.
-func PublishEvents(ctx context.Context, feed port.EventFeed, pub port.Publisher, coord port.Coordinator) (int, error) {
-	return (&dispatch.Bus{Feed: feed, Publisher: Ready(pub), Coord: coord}).PublishDue(ctx)
-}
-
-// ReadyRequest fills what an integration transport gets ready in a request,
-// as the engine does before Send.
-func ReadyRequest(c kind.Catalog, t port.IntegrationTransport, r *kind.LeasedRequest) error {
-	return dispatch.ReadyRequest(c, ports.Plugin{IntegrationTransport: t}, r)
 }

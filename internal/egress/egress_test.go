@@ -12,7 +12,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/tycheg/reasonr-engine/internal/ports"
 )
 
 const model = `role dispatcher
@@ -45,16 +45,16 @@ value RiderCard
 // cards is a recognizer that finds a card number and a person.
 type cards struct{ down bool }
 
-func (c cards) Analyze(_ context.Context, text, _ string, kinds []string) ([]port.PIIFinding, error) {
+func (c cards) Analyze(_ context.Context, text, _ string, kinds []string) ([]ports.PIIFinding, error) {
 	if c.down {
 		return nil, errors.New("down")
 	}
-	var out []port.PIIFinding
+	var out []ports.PIIFinding
 	if i := strings.Index(text, "4111 1111 1111 1111"); i >= 0 {
-		out = append(out, port.PIIFinding{Kind: "card", Start: i, End: i + 19, Score: 0.9})
+		out = append(out, ports.PIIFinding{Kind: "card", Start: i, End: i + 19, Score: 0.9})
 	}
 	if i := strings.Index(text, "Emma"); i >= 0 {
-		out = append(out, port.PIIFinding{Kind: "person", Start: i, End: i + 4, Score: 0.4})
+		out = append(out, ports.PIIFinding{Kind: "person", Start: i, End: i + 4, Score: 0.4})
 	}
 	return out, nil
 }

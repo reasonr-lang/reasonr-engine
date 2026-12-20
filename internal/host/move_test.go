@@ -13,7 +13,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/config"
 	"github.com/tycheg/reasonr-engine/internal/conformance"
 	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

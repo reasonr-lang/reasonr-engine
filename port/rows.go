@@ -3,6 +3,8 @@ package port
 import (
 	"context"
 	"time"
+
+	"github.com/tycheg/reasonr-engine/port/flags"
 )
 
 // The store ports of adapters (plan 0021, decision 5): a store writes,
@@ -274,6 +276,47 @@ type RowReader interface {
 	Load(ctx context.Context, tenant Tenant, t *Table, id Scalar) (Row, bool, error)
 	Find(ctx context.Context, tenant Tenant, q *Query) ([]Row, error)
 }
+
+// RowBatchReader loads rows by identifier in one round trip (compiler plan
+// 0056): the rows found, in the order of ids, a missing one left out. The
+// engine calls it, instead of Load row by row, where it reads many rows it
+// knows the identifiers of (a tenant's or a bounded context's move) — when
+// LoadRows is on.
+type RowBatchReader interface {
+	LoadRows(ctx context.Context, tenant Tenant, t *Table, ids []Scalar) ([]Row, error)
+}
+
+// InOrder puts the rows a store found in the order of ids, each once, for
+// RowBatchReader: a store's answer comes in its own order.
+func InOrder(found []Row, ids []Scalar) []Row {
+	by := make(map[any]int, len(found))
+	for i, r := range found {
+		by[ScalarKey(r.ID)] = i
+	}
+	out := make([]Row, 0, len(found))
+	for _, id := range ids {
+		k := ScalarKey(id)
+		if i, ok := by[k]; ok {
+			out = append(out, found[i])
+			delete(by, k)
+		}
+	}
+	return out
+}
+
+// ScalarKey is a scalar as a map key: bytes as a string.
+func ScalarKey(s Scalar) any {
+	if b, ok := s.([]byte); ok {
+		return string(b)
+	}
+	return s
+}
+
+// LoadRows switches the engine to RowBatchReader where a store has it.
+var LoadRows = flags.Declare(&flags.Flag{
+	Name: "port.loadRows", Owner: "reasonr-engine", Since: "0.7.11",
+	Doc: "Load a batch of rows in one round trip (port.RowBatchReader) where the engine reads many rows by identifier",
+})
 
 // RowStore is the main transactional row store.
 type RowStore interface {

@@ -13,9 +13,9 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 	"github.com/tycheg/reasonr-engine/internal/dispatch"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/rows"
 	"github.com/tycheg/reasonr-engine/internal/transfer"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -414,16 +414,9 @@ func (m *mover) catchUp(ctx context.Context, after, upto port.Position) (int, er
 				if first != nil {
 					continue
 				}
-				var batch []kind.EntityState
-				for _, id := range p.ids {
-					st, version, exists, err := m.src.Load(ctx, m.tenant, p.a, id.Type, id.ID)
-					if err != nil {
-						first = err
-						break
-					}
-					if exists {
-						batch = append(batch, kind.EntityState{Type: id.Type, ID: id.ID, State: st, Version: version})
-					}
+				batch, err := kind.LoadMany(ctx, m.src, m.tenant, p.a, p.ids)
+				if err != nil {
+					first = err
 				}
 				if first == nil && len(batch) > 0 {
 					first = sink.PutEntities(ctx, m.tenant, p.a, batch)

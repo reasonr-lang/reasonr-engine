@@ -11,10 +11,10 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -147,6 +147,9 @@ type blindKey struct {
 	path    reasonr.FieldPath
 	subject port.SubjectRef
 	value   string
+	// index, for a text token of an @text index of personal fields
+	// (storekit.TextToken), names the index; "" — a blind index value.
+	index string
 }
 
 // uniqKey is a unique index key value: the canonical encoding of the key
@@ -201,6 +204,7 @@ func (s *Store) space(t port.Tenant) (*space, error) {
 func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 	out := make([]kind.CommittedUnit, len(units))
 	sealed := make([][]byte, len(units))
+	byEvent := map[eventPlace][]byte{}
 	for i, u := range units {
 		s.mu.Lock()
 		sp, err := s.space(u.Tenant)
@@ -228,11 +232,18 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 				for _, sv := range ss {
 					sealed[i] = append(sealed[i], sv.Data...)
 				}
+				if len(ss) > 0 {
+					b, err := storekit.EncodeSealed(mi.Params, ss)
+					if err != nil {
+						return err
+					}
+					byEvent[eventPlace{u.Tenant, u.Position, ei, ev.Seq}] = b
+				}
 			}
 		}
 		out[i] = u
 	}
-	s.events.append(out, sealed)
+	s.events.append(out, sealed, byEvent)
 	return nil
 }
 
@@ -266,12 +277,14 @@ func (s *Store) ReadEvents(_ context.Context, after, upto port.Position, limit i
 			continue
 		}
 		enc := bus.NewEncoder(sp.schema)
-		for _, ee := range u.Entities {
+		for ei, ee := range u.Entities {
 			for i := range ee.Events {
 				m, err := enc.Event(u.Tenant, u.Position, u.At, u.Arena, ee.Type, ee.ID, &ee.Events[i])
 				if err != nil {
 					return nil, err
 				}
+				m.Entity = ei
+				m.Sealed = s.events.sealedOf(eventPlace{u.Tenant, u.Position, ei, ee.Events[i].Seq})
 				out = append(out, m)
 				if limit > 0 && len(out) == limit {
 					return out, nil
@@ -414,7 +427,7 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 		return reasonr.Rows{}, err
 	}
 	seal := s.ring.Sealer(tenant)
-	where, blind, err := sp.crypto.SplitConds(ctx, seal, a, q.Type, q.Where)
+	where, blind, err := sp.crypto.SplitConds(ctx, seal, a, q.Type, q.Index, q.Where)
 	if err != nil {
 		return reasonr.Rows{}, err
 	}
@@ -428,7 +441,7 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 		}
 	}
 	for _, r := range candidates {
-		if storekit.MatchesText(r.a, r.state, r.id, a, where, text) && blindMatch(r.blind, blind) {
+		if storekit.MatchesText(sp.schema.Type(q.Type), r.a, r.state, r.id, a, where, text) && blindMatch(r.blind, blind) {
 			found = append(found, r)
 		}
 	}

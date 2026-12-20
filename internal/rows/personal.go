@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/pii"
@@ -45,6 +46,16 @@ func (m *model) encodeRow(ctx context.Context, seal *pii.Sealer, t *table, a *re
 	row.Keys = make([]port.Scalar, len(t.keys))
 	for i := range t.keys {
 		k := &t.keys[i]
+		if k.textIndex != "" {
+			toks, err := m.crypto.TextTokens(ctx, seal, a, t.ti.Ref, t.textIndex(k.textIndex), state, id)
+			if err != nil {
+				return row, err
+			}
+			if len(toks) > 0 {
+				row.Keys[i] = strings.Join(toks, " ")
+			}
+			continue
+		}
 		v := storekit.At(a, state, id, k.path)
 		if len(k.more) > 0 {
 			v = a.String(storekit.TextOf(a, state, id, append([]reasonr.FieldPath{k.path}, k.more...)))
@@ -147,6 +158,15 @@ func (s *Store) forgetRewriter(refs []port.SubjectRef) port.Rewriter {
 			k := &t.keys[i]
 			if k.Kind == port.ColBlind && i < len(out.Keys) && !slices.ContainsFunc(keep, func(sv storekit.Sealed) bool { return sv.Field == int(k.path[0]) }) {
 				out.Keys[i] = nil
+			}
+			if k.textIndex != "" && i < len(out.Keys) {
+				// A text token of a forgotten value goes; the record is no
+				// longer found by the index's texts.
+				for _, p := range append([]reasonr.FieldPath{k.path}, k.more...) {
+					if !slices.ContainsFunc(keep, func(sv storekit.Sealed) bool { return sv.Field == int(p[0]) }) {
+						out.Keys[i] = nil
+					}
+				}
 			}
 		}
 		return out, true, nil

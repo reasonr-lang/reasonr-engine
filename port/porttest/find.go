@@ -7,11 +7,11 @@ import (
 	"github.com/tycheg/reasonr-engine/port"
 )
 
-// RunFind checks port.RowReader.Find: the conditions of every kind on key
+// runFind checks port.RowReader.Find: the conditions of every kind on key
 // columns of every kind and on the id, the order with none first, pages
 // after a row, the limit and the tenant. The store's Capabilities decide
 // which conditions, descending keys and pages are checked.
-func RunFind(t *testing.T, open Open) {
+func runFind(t *testing.T, open Open) {
 	s := laidOut(t, open).(port.RowStore)
 	none := order(4, "", 0)
 	none.Keys[0], none.Keys[1] = nil, nil

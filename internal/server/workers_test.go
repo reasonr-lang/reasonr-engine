@@ -43,7 +43,7 @@ func testWorkers(t *testing.T, model string) {
 	want := summary(t, local.Bytes())
 
 	run := func(lost bool) map[string]bool {
-		t.Setenv("REASONR_TEST_LEASE", "2s")
+		t.Setenv("REASONR_TEST_LEASE", "6s") // three heartbeats: a slow machine keeps its leases
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)

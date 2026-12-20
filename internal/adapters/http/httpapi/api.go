@@ -12,8 +12,9 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	"github.com/tycheg/reasonr-engine/internal/engerr"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -315,7 +316,7 @@ func (s *Server) failCommand(w http.ResponseWriter, r *http.Request, c *call, er
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"notReady"}]}`))
 	case errors.Is(err, port.ErrUnknownTenant):
 		unauthorized(w, err.Error())
-	case errors.Is(err, port.ErrTooHeavy):
+	case errors.Is(err, engerr.ErrTooHeavy):
 		// A report past its time (compiler plan 0047): narrow it, or read it as a stream.
 		writeJSON(w, http.StatusUnprocessableEntity, []byte(`{"status":"rejected","errors":[{"name":"tooHeavy"}]}`))
 	case errors.Is(err, port.ErrMisdirected):

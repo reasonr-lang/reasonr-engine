@@ -2,12 +2,13 @@ package ports
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"net/url"
 
 	"github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -39,6 +40,9 @@ type EdgeDeps struct {
 	// Peers are the processes of the bounded contexts this one does not
 	// serve (contexts.<C>.at, compiler plan 0050): their calls go there.
 	Peers map[string]*url.URL
+	// PeerTLS verifies the certificates of the https peers (contexts.<C>.ca);
+	// nil — the system's authorities.
+	PeerTLS *tls.Config
 }
 
 // Credentials are what the caller proves itself with.

@@ -63,9 +63,6 @@ var (
 	// commit whose answer was lost is not made twice). An adapter wraps it
 	// or recognises its driver's errors by RegisterUnavailable.
 	ErrUnavailable = errors.New("the store is unavailable for now")
-	// ErrTooHeavy: an aggregate search ran past its limit (compiler plan
-	// 0047): the caller narrows the report or reads it as a stream.
-	ErrTooHeavy = errors.New("tooHeavy: the report runs past its limit")
 )
 
 var unavailable []func(error) bool

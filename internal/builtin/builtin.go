@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -26,6 +27,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
+	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
 	"github.com/tycheg/reasonr-engine/internal/adapters/presidio"
@@ -33,11 +35,11 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	_ "github.com/tycheg/reasonr-engine/internal/codecs" // the built-in json
 	"github.com/tycheg/reasonr-engine/internal/config"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -71,7 +73,7 @@ func init() {
 	registry.RegisterKMS("local", localKMS)
 	// Presidio's analyzer finds personal data in free text (compiler plan
 	// 0054): a service in the perimeter.
-	registry.RegisterRecognizer("presidio", func(n *config.Node, d registry.Deps) (port.PIIRecognizer, error) {
+	registry.RegisterRecognizer("presidio", func(n *config.Node, d registry.Deps) (ports.PIIRecognizer, error) {
 		if err := n.Only("type", "url", "url_env", "languages", "timeout"); err != nil {
 			return nil, err
 		}
@@ -221,12 +223,34 @@ func (p *logPublisher) Publish(_ context.Context, msgs []port.Message) error {
 }
 
 func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
-	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant", "drain"); err != nil {
+	if err := n.Only("type", "listen", "codec", "codecs", "log", "ui", "mcp", "live", "assistant", "drain", "tls"); err != nil {
 		return nil, err
 	}
 	addr, err := n.String("listen", ":8080")
 	if err != nil {
 		return nil, err
+	}
+	// tls: { cert, key }: the ingress serves HTTPS with this certificate —
+	// the calls other processes forward here (contexts.<C>.at: https://…)
+	// cross the network encrypted (compiler plan 0050).
+	var tlsConfig *tls.Config
+	if t := n.Get("tls"); t != nil {
+		if err := t.Only("cert", "key"); err != nil {
+			return nil, err
+		}
+		cert, err := t.String("cert", "")
+		if err != nil {
+			return nil, err
+		}
+		key, err := t.String("key", "")
+		if err != nil {
+			return nil, err
+		}
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return nil, fmt.Errorf("ingress tls: %w", err)
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
 	opts := httpapi.Options{Addr: addr, Metrics: d.MetricsHandler, AllPublic: d.Test, Issuers: d.Issuers, Files: d.Files, FileLinks: d.FileLinks,
 		Live: httpapi.Live{Changes: d.Changes}, Ready: d.Ready, Egress: d.Egress}
@@ -348,13 +372,14 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 			}
 		}
 	}
-	return &httpapi.Listener{Options: opts}, nil
+	return &httpapi.Listener{Options: opts, TLS: tlsConfig}, nil
 }
 
 // uiOptions reads ingress[].ui: the runtime build directory and OIDC
 // sign-in (RFC §22).
 func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
-	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch}
+	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch,
+		Live: livehub.Options{Changes: d.Changes}}
 	opts.Reader, _ = d.State.(kind.Reader) // the sign-in portal lists actors
 	if n == nil {
 		return opts, nil

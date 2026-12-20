@@ -53,6 +53,8 @@ type Keyring struct {
 
 	mu      sync.Mutex
 	tenants map[port.Tenant]*tenantKeys
+
+	transports transports // the keys of personal values crossing to other processes (transport.go)
 }
 
 // tenantKeys is a decrypted tenant key and the keys derived from it.
@@ -125,6 +127,9 @@ type Sealer struct {
 	reseal bool
 	// mine are the keys this sealer created: not shared until Publish.
 	mine []createdKey
+	// env are the keys of an envelope (Keyring.Unsealer): the only keys
+	// such a sealer opens with.
+	env map[port.SubjectRef]subjectKey
 }
 
 // createdKey is a subject key a sealer created.
@@ -236,6 +241,9 @@ func (s *Sealer) tenantKeys(ctx context.Context) (*tenantKeys, error) {
 // a write is most often a new subject (an existing one's key is already in
 // the cache: the command read its data).
 func (s *Sealer) current(ctx context.Context, ref port.SubjectRef) (k subjectKey, created bool, err error) {
+	if s.env != nil {
+		return subjectKey{}, false, fmt.Errorf("pii: an envelope's sealer only opens")
+	}
 	if s.reseal {
 		k, err := s.resealKey(ctx, ref)
 		return k, false, err
@@ -319,6 +327,10 @@ func (s *Sealer) noteOpened(ref port.SubjectRef, v uint32) {
 // atVersion returns the subject key of version v; ok == false — there is no
 // key of this version (destroyed, never created or replaced by a newer one).
 func (s *Sealer) atVersion(ctx context.Context, ref port.SubjectRef, v uint32) (subjectKey, bool, error) {
+	if s.env != nil {
+		k, ok := s.env[ref]
+		return k, ok && k.version == v, nil
+	}
 	for _, c := range s.mine {
 		if c.ref == ref && c.key.version == v {
 			return c.key, true, nil
@@ -347,6 +359,9 @@ func (s *Sealer) atVersion(ctx context.Context, ref port.SubjectRef, v uint32) (
 // Prefetch loads subject keys into the cache with one store query: before
 // decrypting a search page or a unit of work.
 func (s *Sealer) Prefetch(ctx context.Context, refs []port.SubjectRef) error {
+	if s.env != nil {
+		return nil // the envelope's keys are all it has
+	}
 	now := s.k.opts.Now()
 	var miss []port.SubjectRef
 	for _, ref := range refs {

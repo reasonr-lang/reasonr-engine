@@ -8,10 +8,10 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -82,6 +82,12 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 					return 0, err
 				}
 				rec.Writes = append(rec.Writes, sw)
+				if ch.OnlyAdded {
+					// Nothing else of the record changed: its row is only
+					// made if it is not there, without a version check, so
+					// units adding to one counter at once do not conflict.
+					w.Ensure = true
+				}
 			}
 			rec.Writes = append(rec.Writes, w)
 			versions[i] = ch.Version + 1

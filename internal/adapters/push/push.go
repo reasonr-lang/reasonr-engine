@@ -30,8 +30,8 @@ import (
 	"time"
 
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -221,7 +221,7 @@ func (t *Transport) expo(ctx context.Context, token string, msg Message) error {
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("Expo's push service: HTTP %d %s", resp.StatusCode, bytes.TrimSpace(raw))
+		return fmt.Errorf("push: Expo's service: HTTP %d %s", resp.StatusCode, bytes.TrimSpace(raw))
 	}
 	_ = json.Unmarshal(raw, &out)
 	switch {
@@ -230,7 +230,7 @@ func (t *Transport) expo(ctx context.Context, token string, msg Message) error {
 	case out.Data.Details.Error == "DeviceNotRegistered" || out.Data.Details.Error == "InvalidCredentials" || out.Data.Details.Error == "MessageTooBig":
 		return fmt.Errorf("%w: Expo: %s: %s", port.ErrPermanent, out.Data.Details.Error, out.Data.Message)
 	}
-	return fmt.Errorf("Expo: %s %s", out.Data.Details.Error, out.Data.Message)
+	return fmt.Errorf("push: Expo: %s %s", out.Data.Details.Error, out.Data.Message)
 }
 
 // Encrypt is RFC 8291's aes128gcm content coding of a payload for a

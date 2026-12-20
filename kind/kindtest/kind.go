@@ -4,8 +4,9 @@ import (
 	"context"
 	"time"
 
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/kindreg"
 	"github.com/tycheg/reasonr-engine/internal/registry"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -118,6 +119,6 @@ func (e *engine) timers(ctx context.Context) error {
 // the real one (reasonr-stateless).
 func UseKind() {
 	if _, err := registry.Kind("stateless"); err != nil {
-		kind.RegisterKind("stateless", testKind{})
+		kindreg.RegisterKind("stateless", testKind{})
 	}
 }

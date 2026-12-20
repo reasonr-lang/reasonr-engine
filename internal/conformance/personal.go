@@ -8,7 +8,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -27,7 +27,7 @@ func RunPersonal(t *testing.T, f Factory) {
 		{"Timers", testPersonalTimers}, {"Replay", testPersonalReplay}, {"Requests", testPersonalRequests},
 		{"ForgetLog", testPersonalForgetLog}, {"Journal", testPersonalJournal},
 		{"Bus", testPersonalBus}, {"Broadcast", testPersonalBroadcast}, {"Reseal", testPersonalReseal},
-		{"Separate", testPersonalSeparate}, {"Rotate", testPersonalRotate},
+		{"Separate", testPersonalSeparate}, {"Rotate", testPersonalRotate}, {"Leaves", testPersonalLeaves},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.run(t, f) })
 	}
@@ -40,6 +40,7 @@ const (
 	nameA  = "Anne-marker"
 	nameB  = "Bob-marker"
 	cityA  = "City-plain" // not personal: appears as is
+	phoneC = "+79990000003"
 )
 
 var support = reasonr.Caller{Kind: reasonr.CallerUser, Roles: []string{"support"}}
@@ -408,5 +409,46 @@ func testPersonalStaleKey(t *testing.T, sf Factory) {
 	rename(twin, p1, nameB)
 	if st, _, _ := f.load(p1, "Person"); f.text(st, "Person", "name") != nameB {
 		t.Errorf("a name written with a stale key: %s", f.a.Format(st))
+	}
+}
+
+// testPersonalLeaves: a value whose field is personal, passed in a
+// parameter that is not, has that field sealed in the outbox, the events
+// and the call journal under the entity's key, and the rest plain; after
+// forget the field reads none and the rest stays.
+func testPersonalLeaves(t *testing.T, sf Factory) {
+	f := newPersonal(t, sf)
+	t.Cleanup(func() { f.noneLogged(phoneC) })
+	p1 := f.id("Person")
+	f.register(p1, phoneA, nameA)
+	contact := f.a.Record(f.typ("Contact"), f.a.String(phoneC), f.a.String(cityA)).Value()
+	if errs := f.exec(actor(p1), p1, "Note", contact); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	noted := func() string {
+		t.Helper()
+		person := f.s.Type(f.typ("Person"))
+		var out []string
+		for _, u := range f.units(0) {
+			for _, ee := range u.Entities {
+				for _, ev := range ee.Events {
+					if ee.Type == person.Ref && person.Methods[ev.Name].Name == "noted" {
+						c := u.Arena.Elems(ev.Args.Value())[0]
+						out = append(out, textOf(u.Arena, u.Arena.Elems(c)[0])+" "+textOf(u.Arena, u.Arena.Elems(c)[1]))
+					}
+				}
+			}
+		}
+		return strings.Join(out, ", ")
+	}
+	if got := noted(); got != phoneC+" "+cityA {
+		t.Fatalf("the outbox's noted: %s", got)
+	}
+	f.noPlaintext(phoneC)
+	if errs := f.exec(support, p1, "Forget"); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if got := noted(); got != "none "+cityA {
+		t.Errorf("the outbox's noted after forget: %s", got)
 	}
 }

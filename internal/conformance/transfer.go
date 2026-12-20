@@ -6,8 +6,8 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/transfer"
-	"github.com/tycheg/reasonr-engine/kind"
 )
 
 // RunStateTransfer checks port.StateTransfer (moving state between

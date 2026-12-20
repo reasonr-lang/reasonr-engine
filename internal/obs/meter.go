@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/tycheg/reasonr-engine/internal/engerr"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -162,7 +163,7 @@ func ErrorCode(err error) string {
 		return "canceled"
 	case errors.Is(err, port.ErrPermanent):
 		return "internal.permanent"
-	case errors.Is(err, port.ErrTooHeavy):
+	case errors.Is(err, engerr.ErrTooHeavy):
 		return "tooHeavy"
 	case errors.Is(err, port.ErrUnknownTenant):
 		return "unknownTenant"
@@ -260,3 +261,12 @@ func WithTenants(m port.Metrics) port.Metrics { return tenantLabels{m} }
 type tenantLabels struct{ port.Metrics }
 
 func (tenantLabels) TenantLabels() bool { return true }
+
+// Discard counts nothing: the metrics of a process without telemetry.metrics.
+var Discard discard
+
+type discard struct{}
+
+func (discard) Add(float64, ...string)     {}
+func (discard) Set(float64, ...string)     {}
+func (discard) Observe(float64, ...string) {}

@@ -25,9 +25,10 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/engerr"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -569,7 +570,7 @@ func (e *env) Aggregate(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpe
 // tooHeavy is an aggregate search's error: past its limit, ErrTooHeavy.
 func tooHeavy(ctx context.Context, err error) error {
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %v", port.ErrTooHeavy, err)
+		return fmt.Errorf("%w: %v", engerr.ErrTooHeavy, err)
 	}
 	return err
 }

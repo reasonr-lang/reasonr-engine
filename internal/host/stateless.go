@@ -8,6 +8,8 @@ package host
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,6 +35,8 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/hub"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
@@ -40,8 +44,6 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/testapi"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -76,6 +78,8 @@ type Engine struct {
 	// from the bus (contexts.<C>.bus); busIn reads it, by busTemplate
 	// (plan 0050, C2). contextMain is contexts.<C>.main.
 	remote      []string
+	keyring     *pii.Keyring // opens the personal values other processes' events carry (aclbus.go)
+	cryptos     sync.Map     // *reasonr.Schema → *storekit.Crypto, for them
 	busIn       port.Subscriber
 	busTemplate string
 	contextMain map[string]string
@@ -83,6 +87,8 @@ type Engine struct {
 	// GatewayAPI is the api role's address a gateway forwards its writes to
 	// (gateway.api); nil — none set.
 	GatewayAPI *url.URL
+	// CallTimeout bounds one attempt of a call on the stores (limits.call_timeout).
+	CallTimeout time.Duration
 	// projections are the stores of the projections kept apart from the
 	// main store, by name: the census of files reads them.
 	projections map[string]kind.ProjectionStore
@@ -152,6 +158,12 @@ type Engine struct {
 	Topics []Topic
 	// Stores are the stores by name from engine.yaml.
 	Stores map[string]any
+	// pings are the main stores' adapters that tell whether they can be
+	// reached (port.Pinger), by store name: /readyz asks them.
+	pings   map[string]port.Pinger
+	readyMu sync.Mutex
+	readyAt time.Time
+	readyOK error
 	// KMS is the personal data master key (crypto.kms); nil — not set.
 	KMS port.KMS
 	// Features is the feature flag rollout (the features store, RFC §23.4).
@@ -320,6 +332,12 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 			_ = e.Close()
 			return nil, fmt.Errorf("stores.%s: %w", name, err)
 		}
+		if p, ok := raw.(port.Pinger); ok && isMainName(cfg, name) {
+			if e.pings == nil {
+				e.pings = map[string]port.Pinger{}
+			}
+			e.pings[name] = p
+		}
 		// A row store of another repository is seen as model values (plan 0021).
 		stores[name] = rows.Wrap(raw, programs, rows.Options{KMS: deps.KMS, Keys: pii.Options{Subjects: cfg.Crypto.Subjects, SubjectTTL: cfg.Crypto.TTL}})
 		e.closer(stores[name])
@@ -405,7 +423,9 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		cfg.Contexts = servedContexts(programs, cfg.ContextMain, cfg.ContextsOff)
 	}
 	e.served, e.events = cfg.Contexts, cfg.Events != ""
-	e.usageOff, e.usageWindow = cfg.UsageOff, cfg.UsageWindow
+	// Test mode records no usage unless telemetry.usage asks for it: the
+	// bits cost a model's tests time and say nothing of production.
+	e.usageOff, e.usageWindow = cfg.UsageOff || opts.Test && !cfg.UsageSet, cfg.UsageWindow
 	if j, ok := stores[cfg.Events].(callJournal); ok && cfg.Events != "" && !cfg.CallsOff {
 		e.calls, e.callsRetention = j, cfg.CallsRetention
 	}
@@ -450,6 +470,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 		keyring = ring
 	}
+	e.keyring = keyring
 	e.Timers, _ = e.Store.(kind.TimerSource)
 	deps.State = main
 	switch {
@@ -507,6 +528,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		_ = e.Close()
 		return nil, err
 	}
+	e.CallTimeout = cfg.Limits.CallTimeout
 	hf, err := registry.Hub(config.Type(cfg.Hub))
 	if err != nil {
 		return nil, fmt.Errorf("notifications.hub: %w", err)
@@ -730,6 +752,13 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 			e.Edge.Peers = map[string]*url.URL{}
 		}
 		e.Edge.Peers[cx] = u
+		if u.Scheme == "http" && !loopback(u.Hostname()) {
+			log.Warn("the calls of a bounded context go to its process over plain HTTP: what they carry, sensitive values too, crosses the network unencrypted; give its process's ingress tls and the address https://, or a mesh's mTLS",
+				"context", cx, "at", at)
+		}
+	}
+	if e.Edge.PeerTLS, err = peerTLS(cfg.ContextPeerCA); err != nil {
+		return nil, err
 	}
 	return e, nil
 }
@@ -896,7 +925,7 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 	if !ok {
 		return fmt.Errorf("bus: event store %q cannot give events to the bus (port.EventFeed)", cfg.Events)
 	}
-	e.Bus = &dispatch.Bus{Feed: feed, Publisher: pub, Coord: e.coordinator(), Log: e.Log, Metrics: deps.Metrics}
+	e.Bus = &dispatch.Bus{Feed: feed, Publisher: pub, Coord: e.coordinator(), Log: e.Log, Metrics: deps.Metrics, Keys: ringOf(events)}
 	e.busWake = e.Bus.Wake
 	cm, contexts := e.Store.(*contextMain)
 	if e.router != nil || contexts {
@@ -907,13 +936,57 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 			if !ok {
 				return fmt.Errorf("bus: the main store %q cannot give events to the bus (port.EventFeed)", ms.Name)
 			}
-			b := &dispatch.Bus{Feed: feed, Publisher: pub, Coord: ms.Coordinator, Log: e.Log, Metrics: deps.Metrics}
+			b := &dispatch.Bus{Feed: feed, Publisher: pub, Coord: ms.Coordinator, Log: e.Log, Metrics: deps.Metrics, Keys: ringOf(ms.Store)}
 			if contexts {
 				b.Store = cm.index[ms.Store] // a context's own store: its positions name it
 			}
 			e.buses = append(e.buses, b)
 			e.busWakes[ms.Store] = b.Wake
 		}
+	}
+	return nil
+}
+
+// loopback reports whether a host is this machine's.
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// peerTLS is the verification of the https peers' certificates by their
+// authorities (contexts.<C>.ca); nil — none named, the system's.
+func peerTLS(cas map[string]string) (*tls.Config, error) {
+	var pool *x509.CertPool
+	for cx, file := range cas {
+		if file == "" {
+			continue
+		}
+		pem, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("contexts.%s.ca: %w", cx, err)
+		}
+		if pool == nil {
+			if pool, err = x509.SystemCertPool(); err != nil {
+				pool = x509.NewCertPool()
+			}
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("contexts.%s.ca: %s holds no PEM certificate", cx, file)
+		}
+	}
+	if pool == nil {
+		return nil, nil
+	}
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
+}
+
+// ringOf returns the keys a store encrypts with; nil — it keeps none.
+func ringOf(store any) *pii.Keyring {
+	if sh, ok := rows.As[pii.Shared](store); ok {
+		return sh.Keyring()
 	}
 	return nil
 }
@@ -952,7 +1025,7 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 			return fmt.Errorf("the api role: the engine kind %q gives no executor", e.kindName)
 		}
 		if x != nil {
-			x = unavailableRetry{x}
+			x = unavailableRetry{Executor: x, Timeout: e.CallTimeout}
 		}
 		for _, l := range e.Listeners {
 			start("api", func(ctx context.Context) error { return l.Serve(ctx, x, e.Edge) })
@@ -971,7 +1044,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		edge := e.Edge
 		edge.Forward = e.GatewayAPI
 		for _, l := range e.Listeners {
-			start("gateway", func(ctx context.Context) error { return l.Serve(ctx, unavailableRetry{x}, edge) })
+			start("gateway", func(ctx context.Context) error {
+				return l.Serve(ctx, unavailableRetry{Executor: x, Timeout: e.CallTimeout}, edge)
+			})
 		}
 	} else if e.HealthAddr != "" {
 		start("health", e.serveHealth)
@@ -1267,12 +1342,54 @@ func (e *Engine) serveMetrics(ctx context.Context) error {
 	return nil
 }
 
-// ready is the kind's readiness (kind.Readiness): ready when it has none.
+// ready is the process's readiness: the kind's (kind.Readiness), and every
+// main store reached (port.Pinger) — a main store down makes every call
+// fail, so a balancer should send them elsewhere. The answer is kept a
+// second: probes come often, and each asks the stores.
 func (e *Engine) ready(ctx context.Context) error {
 	if r, ok := e.kind.(kind.Readiness); ok {
-		return r.Ready(ctx)
+		if err := r.Ready(ctx); err != nil {
+			return err
+		}
 	}
-	return nil
+	if len(e.pings) == 0 {
+		return nil
+	}
+	e.readyMu.Lock()
+	defer e.readyMu.Unlock()
+	if time.Since(e.readyAt) < time.Second {
+		return e.readyOK
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	e.readyOK = nil
+	names := make([]string, 0, len(e.pings))
+	for name := range e.pings {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if err := e.pings[name].Ping(pctx); err != nil {
+			e.readyOK = fmt.Errorf("the main store %s cannot be reached: %w", name, err)
+			break
+		}
+	}
+	e.readyAt = time.Now()
+	return e.readyOK
+}
+
+// isMainName: the store keeps calls' state — the main store, a tenant's or
+// a bounded context's own.
+func isMainName(cfg *config.Config, name string) bool {
+	if name == cfg.State || slices.Contains(mainStoreNames(cfg), name) {
+		return true
+	}
+	for _, v := range cfg.ContextMain {
+		if v == name {
+			return true
+		}
+	}
+	return false
 }
 
 // serveHealth serves, in a process without the api role, its health at the

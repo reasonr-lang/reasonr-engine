@@ -50,21 +50,21 @@ var (
 			{Name: "customer", Columns: []string{"k_customer", "k_total"}, Desc: []bool{false, true}},
 			{Name: "code", Columns: []string{"k_code"}, Desc: []bool{false}, Unique: true},
 		}}
-	// People are entities with personal values: a text id and a blind key.
-	People = &port.Table{Type: "Shop.Person", ID: port.ColText, Personal: true, Ordered: true,
+	// peopleTable are entities with personal values: a text id and a blind key.
+	peopleTable = &port.Table{Type: "Shop.Person", ID: port.ColText, Personal: true, Ordered: true,
 		Keys:    []port.Column{{Name: "k_phone", Kind: port.ColBlind, Field: "phone"}},
 		Indexes: []port.Index{{Name: "phone", Columns: []string{"k_phone"}, Desc: []bool{false}, Unique: true}}}
-	// Counters have a sequence id.
-	Counters = &port.Table{Type: "Shop.Counter", ID: port.ColInt, Ordered: true}
-	// Totals is a projection.
-	Totals = &port.Table{Type: "Shop.Totals", ID: port.ColText, Projection: true, Ordered: true,
+	// counterTable have a sequence id.
+	counterTable = &port.Table{Type: "Shop.Counter", ID: port.ColInt, Ordered: true}
+	// totalsTable is a projection.
+	totalsTable = &port.Table{Type: "Shop.Totals", ID: port.ColText, Projection: true, Ordered: true,
 		Keys:    []port.Column{{Name: "k_sum", Kind: port.ColInt}},
 		Indexes: []port.Index{{Name: "sum", Columns: []string{"k_sum"}, Desc: []bool{false}}}}
 )
 
 // Layout is the layout of the suites' model.
 func Layout() *port.Layout {
-	return &port.Layout{Model: "base", Tables: []port.Table{*Orders, *People, *Counters, *Totals},
+	return &port.Layout{Model: "base", Tables: []port.Table{*Orders, *peopleTable, *counterTable, *totalsTable},
 		Schema: []byte(`{"model":"shop","version":1}`)}
 }
 
@@ -80,6 +80,10 @@ func table(l *port.Layout, typ string) *port.Table {
 
 // RunStore runs the suites of every byte-level store port s implements.
 func RunStore(t *testing.T, open Open) {
+	eachFlag(t, func(t *testing.T) { runStore(t, open) })
+}
+
+func runStore(t *testing.T, open Open) {
 	probe := open(t)
 	run := func(name string, ok bool, f func(t *testing.T, open Open)) {
 		if ok {
@@ -100,21 +104,23 @@ func RunStore(t *testing.T, open Open) {
 	_, forget := probe.(port.ForgetLog)
 	_, transfer := probe.(port.Transfer)
 	_, sink := probe.(port.RowSink)
-	run("Schemas", schemas, RunSchemas)
-	run("Rows", rows && schemas, RunRows)
-	run("Find", rows && schemas, RunFind)
-	run("Timers", rows && schemas && timers, RunTimers)
-	run("Outbox", rows && schemas && outbox, RunOutbox)
-	run("Requests", rows && schemas && requests, RunRequests)
-	run("Projections", async && schemas, RunProjections)
-	run("Events", events && schemas, RunEvents)
-	run("Keys", rows && schemas && keys, RunKeys)
-	run("Transfer", rows && schemas && transfer && timers, RunTransfer)
-	run("RowSink", rows && schemas && sink, RunRowSink)
-	run("Coordinator", coord, RunCoordinator)
-	run("Features", features, RunFeatures)
+	_, batch := probe.(port.RowBatchReader)
+	run("Schemas", schemas, runSchemas)
+	run("Rows", rows && schemas, runRows)
+	run("Find", rows && schemas, runFind)
+	run("LoadRows", rows && schemas && batch, runLoadRows)
+	run("Timers", rows && schemas && timers, runTimers)
+	run("Outbox", rows && schemas && outbox, runOutbox)
+	run("Requests", rows && schemas && requests, runRequests)
+	run("Projections", async && schemas, runProjections)
+	run("Events", events && schemas, runEvents)
+	run("Keys", rows && schemas && keys, runKeys)
+	run("Transfer", rows && schemas && transfer && timers, runTransfer)
+	run("RowSink", rows && schemas && sink, runRowSink)
+	run("Coordinator", coord, runCoordinator)
+	run("Features", features, runFeatures)
 	run("Telemetry", telemetry, RunTelemetry)
-	run("ForgetLog", forget, RunForgetLog)
+	run("ForgetLog", forget, runForgetLog)
 }
 
 // laidOut opens a store and lays the suites' model out in it for T1 and T2.

@@ -13,3 +13,27 @@ test "Words are matched by prefix, ignoring case and accents"
     Place.Search(term: "congress bri", inCity: none).as(admin).matches(count: 1, first: "Congress Bridge")
     Place.Search(term: none, inCity: "Dallas").as(admin).matches(count: 1, first: "Main Street")
     Place.Search(term: "nowhere", inCity: none).as(admin).matches(count: 0)
+
+let ann = new Person.Id
+let bob = new Person.Id
+
+test "Sensitive fields are matched by their whole text"
+  given
+    [ann].Join(personName: "Ann Müller", personPhone: "+15125550101").as(admin)
+    [bob].Join(personName: "Bob Ann", personPhone: "+15125550102").as(admin)
+  then
+    Person.Find(text: "ann muller").as(admin).matches(count: 1, first: "Ann Müller")
+    Person.Find(text: "  ANN   MÜLLER ").as(admin).matches(count: 1)
+    Person.Find(text: "+15125550102").as(admin).matches(count: 1, first: "Bob Ann")
+    Person.Find(text: "Ann").as(admin).matches(count: 0)
+    Person.Find(text: "+1512555").as(admin).matches(count: 0)
+    Person.Find(text: none).as(admin).matches(count: 2)
+
+test "A forgotten person is not found by their texts"
+  given
+    [ann].Join(personName: "Ann Müller", personPhone: "+15125550101").as(admin)
+  when
+    [ann].Leave().as(admin)
+  then
+    Person.Find(text: "ann muller").as(admin).matches(count: 0)
+    Person.Find(text: "+15125550101").as(admin).matches(count: 0)

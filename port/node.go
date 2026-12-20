@@ -33,15 +33,6 @@ type Node struct {
 	Line   int
 }
 
-// NewNodeMap returns a map of key, string value pairs.
-func NewNodeMap(kv ...string) *Node {
-	n := &Node{Kind: NodeMap}
-	for i := 0; i+1 < len(kv); i += 2 {
-		n.Set(kv[i], &Node{Kind: NodeScalar, Value: kv[i+1]})
-	}
-	return n
-}
-
 // Set sets the value of a map key.
 func (n *Node) Set(key string, v *Node) {
 	for i, k := range n.Keys {

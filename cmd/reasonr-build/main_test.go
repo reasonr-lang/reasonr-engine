@@ -127,11 +127,19 @@ func TestBuild(t *testing.T) {
 	m := manifest(t, "  - example.com/fakekind v0.1.0\n  - example.com/fakeadapter v0.1.0\n",
 		"  example.com/fakekind: "+fixture(t, "fakekind")+"\n"+
 			"  example.com/fakeadapter: "+fixture(t, "fakeadapter")+"\n")
+	// A build-time flag of the framework (compiler plan 0056, F2).
+	if f, err := os.OpenFile(m, os.O_APPEND|os.O_WRONLY, 0); err == nil {
+		_, _ = f.WriteString("flags: [brnone]\n")
+		f.Close()
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "acme-engine")
 	var out, errb bytes.Buffer
 	if code := run([]string{"-f", m, "-o", bin}, &out, &errb); code != 0 {
 		t.Fatalf("build: %d\n%s", code, errb.String())
+	}
+	if b, err := exec.Command(bin, "flags").CombinedOutput(); err != nil || !bytes.Contains(b, []byte("built with: brnone")) {
+		t.Fatalf("reasonrd flags of the build: %v\n%s", err, b)
 	}
 	cfg := filepath.Join(dir, "engine.yaml")
 	if err := os.WriteFile(cfg, []byte("stores:\n  main: { type: memory }\n  audit: { type: memory }\nstate: main\n"+
@@ -203,11 +211,48 @@ func TestManifestErrors(t *testing.T) {
 		"engine: github.com/tycheg/reasonr-engine\n",
 		"engine: github.com/tycheg/reasonr-engine v0.1.0\nport: p v1\nplugins: [x]\n",
 		"adapters: [x]\n",
+		"engine: github.com/tycheg/reasonr-engine v0.1.0\nport: p v1\nflags: [Bad-Name]\n",
 	} {
 		path := filepath.Join(dir, "m.yaml")
 		_ = os.WriteFile(path, []byte(src), 0o644)
 		if _, err := Load(path); err == nil {
 			t.Errorf("%q: no error", src)
 		}
+	}
+}
+
+// TestCompiledOverlay: --compiled puts the programs' Go files into the
+// interpreter's package of the compiler module the build resolved, by an
+// overlay (compiler plan 0055).
+func TestCompiledOverlay(t *testing.T) {
+	compiled, build := t.TempDir(), t.TempDir()
+	for _, f := range []string{"zz_c1_0000.go", "zz_c2_0000.go"} {
+		if err := os.WriteFile(filepath.Join(compiled, f), []byte("package vm\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manifest{Compiled: compiled}
+	gocmd := func(args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "list -m -f {{.Dir}} github.com/tycheg/reasonr-compiler" {
+			t.Fatalf("go %v", args)
+		}
+		return []byte("/cache/reasonr-compiler@v0.7.11\n"), nil
+	}
+	path, err := m.overlay(build, gocmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"zz_c1_0000.go", "zz_c2_0000.go"} {
+		want := `"/cache/reasonr-compiler@v0.7.11/internal/runtime/vm/` + f + `":"` + filepath.Join(compiled, f) + `"`
+		if !strings.Contains(string(b), want) {
+			t.Errorf("overlay %s has no %s", b, want)
+		}
+	}
+	if _, err := (&Manifest{Compiled: build}).overlay(build, gocmd); err == nil {
+		t.Error("a directory without Go files is accepted")
 	}
 }

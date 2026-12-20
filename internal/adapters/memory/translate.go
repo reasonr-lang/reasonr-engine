@@ -4,8 +4,8 @@ import (
 	"fmt"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -97,7 +97,7 @@ func translateSpace(old, ns *space, tr *reasonr.Translator) error {
 				if !ok {
 					continue
 				}
-				blind = append(blind, blindKey{path: p, subject: b.subject, value: b.value})
+				blind = append(blind, blindKey{path: p, subject: b.subject, value: b.value, index: b.index})
 			}
 			nr := &row{t: nt, key: key}
 			for _, e := range r.events {

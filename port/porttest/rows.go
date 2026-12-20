@@ -13,9 +13,9 @@ import (
 	"github.com/tycheg/reasonr-engine/port"
 )
 
-// RunSchemas checks port.Schemas: the schema written last, tables and
+// runSchemas checks port.Schemas: the schema written last, tables and
 // key columns added to a laid-out store, the rows rewritten.
-func RunSchemas(t *testing.T, open Open) {
+func runSchemas(t *testing.T, open Open) {
 	t.Run("LastSchema", func(t *testing.T) {
 		s := open(t).(port.Schemas)
 		if got, err := s.LastSchema(ctx(t), "base"); err != nil || got != nil {
@@ -90,9 +90,9 @@ func RunSchemas(t *testing.T, open Open) {
 	})
 }
 
-// RunRows checks the unit of work of port.RowStore: versions, uniqueness,
+// runRows checks the unit of work of port.RowStore: versions, uniqueness,
 // synchronous projections, deletions, sequences and responses by key.
-func RunRows(t *testing.T, open Open) {
+func runRows(t *testing.T, open Open) {
 	t.Run("Versions", func(t *testing.T) {
 		s := laidOut(t, open).(port.RowStore)
 		p1 := commit(t, s, T1, unit(Orders, order(1, "ann", 10), order(2, "bob", 20)))
@@ -186,17 +186,17 @@ func RunRows(t *testing.T, open Open) {
 	})
 	t.Run("Projections", func(t *testing.T) {
 		s := laidOut(t, open).(port.RowStore)
-		w := port.RowWrite{Table: Totals, Projection: true, Key: `"ann"`,
+		w := port.RowWrite{Table: totalsTable, Projection: true, Key: `"ann"`,
 			Row: port.Row{ID: "ann", State: state("sum", 1), Keys: []port.Scalar{int64(1)}}}
 		u := &port.UnitRecord{Writes: []port.RowWrite{w}, Outbox: []byte(`{}`), Now: Start}
 		commit(t, s, T1, u)
 		u.Writes[0].Row.State = state("sum", 2)
 		commit(t, s, T1, u) // no version check: the stored version + 1
-		if r := load(t, s, T1, Totals, "ann"); r.Version != 2 || !sameJSON(r.State, state("sum", 2)) {
+		if r := load(t, s, T1, totalsTable, "ann"); r.Version != 2 || !sameJSON(r.State, state("sum", 2)) {
 			t.Fatalf("a synchronous projection row: %+v", r)
 		}
-		commit(t, s, T1, &port.UnitRecord{Deletes: []port.RowDelete{{Table: Totals, ID: "ann", Key: `"ann"`}}, Outbox: []byte(`{}`), Now: Start})
-		if _, ok, err := s.Load(ctx(t), T1, Totals, "ann"); ok || err != nil {
+		commit(t, s, T1, &port.UnitRecord{Deletes: []port.RowDelete{{Table: totalsTable, ID: "ann", Key: `"ann"`}}, Outbox: []byte(`{}`), Now: Start})
+		if _, ok, err := s.Load(ctx(t), T1, totalsTable, "ann"); ok || err != nil {
 			t.Fatalf("a deleted row: %v %v", ok, err)
 		}
 	})
@@ -218,7 +218,7 @@ func RunRows(t *testing.T, open Open) {
 			n      int
 			first  int64
 		}{{T1, 3, 1}, {T1, 1, 4}, {T2, 2, 1}, {T1, 2, 5}} {
-			got, err := s.NextSequence(ctx(t), c.tenant, Counters.Type, c.n)
+			got, err := s.NextSequence(ctx(t), c.tenant, counterTable.Type, c.n)
 			if err != nil || got != c.first {
 				t.Fatalf("NextSequence(%s, %d) = %d, %v; want %d", c.tenant, c.n, got, err, c.first)
 			}

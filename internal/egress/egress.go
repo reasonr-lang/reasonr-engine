@@ -26,6 +26,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
+	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -50,7 +51,7 @@ type Guard struct {
 	Threshold float64
 	// Recognizer scans free text; nil — none: free text is never sent
 	// unscanned, so it is replaced whole (mask) or the call refused (block).
-	Recognizer port.PIIRecognizer
+	Recognizer ports.PIIRecognizer
 	// Log is the record: each session's masking, never the values.
 	Log *slog.Logger
 	// Count counts the masked values by way and kind (a metric); nil — none.

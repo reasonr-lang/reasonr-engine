@@ -38,10 +38,10 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 	"github.com/tycheg/reasonr-engine/internal/features"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -361,6 +361,25 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(req.Tenant, TenantPrefix) {
 		tenant = port.Tenant(req.Tenant)
 	}
+	// A new tenant's units are all after the outboxes' last ones now: its
+	// reads start there, not at the first unit the outbox still keeps (an
+	// hour of every tenant's under load, which each new tenant read again).
+	e := &ephemeral{a: reasonr.NewArena()}
+	type lastPosition interface {
+		LastPosition(context.Context) (port.Position, error)
+	}
+	for _, i := range api.streams() {
+		src := api.source(i)
+		lp, ok := src.(lastPosition)
+		if w, wraps := src.(interface{ Unwrap() any }); !ok && wraps {
+			lp, ok = w.Unwrap().(lastPosition) // a row store under the rows layer
+		}
+		if ok {
+			if last, err := lp.LastPosition(r.Context()); err == nil {
+				*e.at(i) = cursors{read: last, cascaded: last}
+			}
+		}
+	}
 	if err := api.engine().CreateTenant(r.Context(), tenant, model, req.Now); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
@@ -369,7 +388,7 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	if api.tenants == nil {
 		api.tenants = map[port.Tenant]*ephemeral{}
 	}
-	api.tenants[tenant] = &ephemeral{a: reasonr.NewArena()}
+	api.tenants[tenant] = e
 	api.mu.Unlock()
 	api.Hub.mu.Lock()
 	api.Hub.logs[tenant] = &journal{a: reasonr.NewArena()}
@@ -651,6 +670,18 @@ func (api *API) streams() []int {
 		return out
 	}
 	return []int{0}
+}
+
+// source is outbox i's effect source when the test API reads the outboxes
+// itself; nil — an engine of another kind reads them.
+func (api *API) source(i int) any {
+	if api.Engine != nil {
+		return nil
+	}
+	if ss, ok := api.Effects.(kind.StoreStreams); ok {
+		return ss.StoreStreams()[i]
+	}
+	return api.Effects
 }
 
 // read reads outbox i after the position from.

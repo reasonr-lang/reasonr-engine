@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/kind/obs"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 )
 
 // Config is the engine configuration. Component settings are nodes: the
@@ -108,8 +108,15 @@ type Config struct {
 	// contexts this one does not (contexts.<C>.at): its API forwards their
 	// calls there (compiler plan 0050, C3).
 	ContextPeers map[string]string
+	// ContextPeerCA is a peer's certificate authority (contexts.<C>.ca, a
+	// PEM file) when its address is https; "" — the system's.
+	ContextPeerCA map[string]string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
+	// TenantExecution is how a tenant's model runs (tenants.<t>.execution,
+	// compiler plan 0055): interpreted (the default), compiled — its
+	// compiled code linked into the binary, differential — both, compared.
+	TenantExecution map[string]string
 	// TenantThemes are the brands of the tenants' apps (compiler plan 0053,
 	// U3): by tenant, by app ("" for every app), a theme of ui.themes.
 	TenantThemes map[string]map[string]string
@@ -127,8 +134,10 @@ type Config struct {
 	CallsRetention time.Duration
 	// UsageOff turns the usage bits off (telemetry.usage: off, plan 0051,
 	// G6); UsageWindow is the window of the report (telemetry.usage.window,
-	// 30 days by default).
+	// 30 days by default). UsageSet: telemetry.usage is written — test mode
+	// records no usage unless it is.
 	UsageOff    bool
+	UsageSet    bool
 	UsageWindow time.Duration
 	Limits      Limits
 	// SLO are the environment's default objectives (compiler plan 0048,
@@ -138,6 +147,9 @@ type Config struct {
 	// 0054): the assistant's prompts, the agents' tool results; nil — not
 	// configured (mask, but in test mode).
 	Egress *Egress
+	// Flags are the framework's run-time flags (framework.flags, compiler
+	// plan 0056) by name; REASONR_FLAGS applies after them.
+	Flags map[string]bool
 	// FanoutRate is the rows a second each tenant's fan-outs run at
 	// (fanout.rate, compiler plan 0049); 0 — as fast as the timers fire.
 	FanoutRate float64
@@ -172,6 +184,10 @@ type Limits struct {
 	// may run, a page's and a stream's (compiler plan 0047): past it the
 	// query stops with tooHeavy. 0 — 10 s and 10 min.
 	AnalyticsPage, AnalyticsStream time.Duration
+	// CallTimeout is how long one attempt of a command or a query waits on
+	// the stores before it is unavailable for now (503, repeated by the
+	// apps): a store that hangs rather than refuses. 0 — 15 s.
+	CallTimeout time.Duration
 }
 
 // Retry is the retry strategy of external requests (integrations.retry);
@@ -222,6 +238,16 @@ func (c *Config) Listen(addr string) error {
 	return errors.New("the ingress has no type: http entry")
 }
 
+// MetricsListen sets telemetry.metrics.listen (reasonrd serve
+// --metrics-listen): the metrics of several processes on one host.
+func (c *Config) MetricsListen(addr string) error {
+	if c.Metrics == nil || Type(c.Metrics) != "prometheus" {
+		return errors.New("telemetry.metrics is not type: prometheus")
+	}
+	c.Metrics.Set("listen", scalar(addr))
+	return nil
+}
+
 func scalar(s string) *Node { return &Node{Kind: Scalar, Value: s} }
 
 func typeNode(t string) *Node {
@@ -253,19 +279,18 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress"}
-	if c.Engine != "stateless" {
-		if slices.Contains(keys, c.Engine) {
-			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
-		}
-		keys = append(keys, c.Engine)
-		c.Settings = root.Get(c.Engine)
-		if c.Settings == nil {
-			c.Settings = &Node{Kind: Map}
-		}
-		if c.Settings.Kind != Map {
-			return nil, errAt(c.Settings.Line, "%s: expected a map of settings", c.Engine)
-		}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress", "framework"}
+	// The kind's own section, named after it (stateless: {timer_workers: 32}).
+	if slices.Contains(keys, c.Engine) {
+		return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
+	}
+	keys = append(keys, c.Engine)
+	c.Settings = root.Get(c.Engine)
+	if c.Settings == nil {
+		c.Settings = &Node{Kind: Map}
+	}
+	if c.Settings.Kind != Map {
+		return nil, errAt(c.Settings.Line, "%s: expected a map of settings", c.Engine)
 	}
 	if err := root.Only(keys...); err != nil {
 		return nil, err
@@ -273,13 +298,13 @@ func Decode(data []byte) (*Config, error) {
 	if n := root.Get("contexts"); n != nil && n.Kind == Map {
 		// contexts: {Billing: {main: billing}, Dispatch: {serve: false}} —
 		// every bounded context is served but those of serve: false.
-		c.ContextMain = map[string]string{}
+		c.ContextMain, c.ContextPeerCA = map[string]string{}, map[string]string{}
 		for i, name := range n.Keys {
 			v := n.Values[i]
 			if v.Kind != Map && v.Kind != Null {
 				return nil, errAt(v.Line, "contexts.%s: expected {main, serve}", name)
 			}
-			if err := v.Only("main", "serve", "bus", "at"); err != nil {
+			if err := v.Only("main", "serve", "bus", "at", "ca"); err != nil {
 				return nil, err
 			}
 			if store, err := v.String("main", ""); err != nil {
@@ -306,6 +331,14 @@ func Decode(data []byte) (*Config, error) {
 					c.ContextPeers = map[string]string{}
 				}
 				c.ContextPeers[name] = at
+			}
+			// ca: the certificate authority of an https peer's certificate
+			// (PEM); without it the system's.
+			if c.ContextPeerCA[name], err = v.String("ca", ""); err != nil {
+				return nil, err
+			}
+			if c.ContextPeerCA[name] != "" && !strings.HasPrefix(at, "https://") {
+				return nil, errAt(v.Line, "contexts.%s.ca: the authority of an https peer (at: https://…)", name)
 			}
 			bus, err := v.Bool("bus", false)
 			if err != nil {
@@ -490,8 +523,19 @@ func Decode(data []byte) (*Config, error) {
 		c.Tenants = map[string]string{}
 		for i, name := range t.Keys {
 			v := t.Values[i]
-			if err := v.Only("extension", "demo", "analytics", "main", "theme"); err != nil {
+			if err := v.Only("extension", "demo", "analytics", "main", "theme", "execution"); err != nil {
 				return nil, err
+			}
+			if ex, err := v.String("execution", ""); err != nil {
+				return nil, err
+			} else if ex != "" {
+				if ex != "interpreted" && ex != "compiled" && ex != "differential" {
+					return nil, errAt(v.Line, "tenants.%s.execution: interpreted, compiled or differential, not %q", name, ex)
+				}
+				if c.TenantExecution == nil {
+					c.TenantExecution = map[string]string{}
+				}
+				c.TenantExecution[name] = ex
 			}
 			ext, err := v.String("extension", "")
 			if err != nil {
@@ -613,6 +657,7 @@ func Decode(data []byte) (*Config, error) {
 		if c.UsageOff, err = onOff("usage", "window", &c.UsageWindow); err != nil {
 			return nil, err
 		}
+		c.UsageSet = t.Get("usage") != nil
 		if l := t.Get("logs"); l != nil {
 			if err := l.Only("format", "level"); err != nil {
 				return nil, err
@@ -661,6 +706,24 @@ func Decode(data []byte) (*Config, error) {
 		eg.Recognizer = n.Get("recognizer")
 		c.Egress = eg
 	}
+	if n := root.Get("framework"); n != nil {
+		if err := n.Only("flags"); err != nil {
+			return nil, err
+		}
+		if f := n.Get("flags"); f != nil {
+			if f.Kind != Map {
+				return nil, errAt(f.Line, "framework.flags: expected a map of flags, {port.loadRows: true}")
+			}
+			c.Flags = map[string]bool{}
+			for _, name := range f.Keys {
+				on, err := f.Bool(name, false)
+				if err != nil {
+					return nil, err
+				}
+				c.Flags[name] = on
+			}
+		}
+	}
 	if n := root.Get("fanout"); n != nil {
 		if err := n.Only("rate"); err != nil {
 			return nil, err
@@ -694,7 +757,7 @@ func Decode(data []byte) (*Config, error) {
 		}
 	}
 	if l := root.Get("limits"); l != nil {
-		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream"); err != nil {
+		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream", "call_timeout"); err != nil {
 			return nil, err
 		}
 		if c.Limits.Retries, err = l.Int("retries", 0); err != nil {
@@ -710,6 +773,9 @@ func Decode(data []byte) (*Config, error) {
 			return nil, err
 		}
 		if c.Limits.AnalyticsStream, err = l.Duration("analytics_stream", 0); err != nil {
+			return nil, err
+		}
+		if c.Limits.CallTimeout, err = l.Duration("call_timeout", 0); err != nil {
 			return nil, err
 		}
 	}

@@ -6,7 +6,9 @@ package bus
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -15,7 +17,8 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -60,7 +63,13 @@ func Prepare(m *port.Message, template string) {
 		template = DefaultTopic
 	}
 	m.Topic = Topic(template, m.Kind, m.Tenant, m.Type)
-	m.Attributes = Attributes(m)
+	var sealed []Attribute // the publisher's personal values (WithSealed) stay
+	for _, x := range m.Attributes {
+		if x.Name == SealedAttribute {
+			sealed = append(sealed, x)
+		}
+	}
+	m.Attributes = append(Attributes(m), sealed...)
 }
 
 // FromEvent is the bus message of an event of the event store.
@@ -286,4 +295,49 @@ func WithoutPersonal(a *reasonr.Arena, params []reasonr.FieldInfo, args reasonr.
 		a.Push(v)
 	}
 	return a.End(reasonr.KindRecord, args.Value().Type, m).Record()
+}
+
+// SealedAttribute is the CloudEvents extension that carries an event's
+// personal values to the framework's other processes (compiler plan 0050):
+// their ciphertexts and the envelope of the keys that sealed them (pii), in
+// base64url JSON. The data's personal values stay null; a consumer without
+// the deployment's KMS reads nothing more.
+const SealedAttribute = "reasonrsealed"
+
+// Sealed is the content of SealedAttribute.
+type Sealed struct {
+	Values   json.RawMessage `json:"values"` // the ciphertexts, storekit's sealed JSON
+	Envelope *pii.Envelope   `json:"envelope"`
+}
+
+// WithSealed adds the personal values to message m.
+func WithSealed(m *port.Message, s Sealed) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	m.Attributes = append(m.Attributes, Attribute{Name: SealedAttribute, Value: base64.RawURLEncoding.EncodeToString(b)})
+	return nil
+}
+
+// SealedOf returns the personal values a message carries; ok == false —
+// none.
+func SealedOf(m *port.Message) (s Sealed, ok bool, err error) {
+	for _, a := range m.Attributes {
+		if a.Name != SealedAttribute {
+			continue
+		}
+		b, err := base64.RawURLEncoding.DecodeString(a.Value)
+		if err == nil {
+			err = json.Unmarshal(b, &s)
+		}
+		if err == nil && s.Envelope == nil {
+			err = errors.New("no envelope")
+		}
+		if err != nil {
+			return Sealed{}, false, fmt.Errorf("bus: %s: %w", SealedAttribute, err)
+		}
+		return s, true, nil
+	}
+	return Sealed{}, false, nil
 }

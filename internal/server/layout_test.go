@@ -9,14 +9,13 @@ import (
 	"testing"
 )
 
-// TestPublicPackages: the engine module has four public packages (plan
-// 0022): kind, kind/kindtest, kind/obs (the catalog of metrics every kind
-// counts through, compiler plan 0048) and server (the contract of plugins, port, is
+// TestPublicPackages: the engine module has three public packages (plan
+// 0022): kind, kind/kindtest and server (the contract of plugins, port, is
 // a module of its own); every other package with Go code is under
 // internal/ or is a command (cmd/), so that other modules see only the
 // contracts.
 func TestPublicPackages(t *testing.T) {
-	public := []string{"kind", "kind/kindtest", "kind/obs", "server"}
+	public := []string{"kind", "kind/kindtest", "server"}
 	root := filepath.Join("..", "..")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

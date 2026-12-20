@@ -11,10 +11,10 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -343,7 +343,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			method := methodName(s, call.Entity, call.Command)
 			k.meter.Add(obs.ConflictsTotal, tenant, 1, method)
 			k.log.Log(obs.WithCall(ctx, tenant, method), obs.LevelWarn, "command repeated on a version conflict",
-				"tenant", string(tenant), "method", method, "attempt", attempt+1)
+				"tenant", string(tenant), "method", method, "attempt", attempt+1, "error", err.Error())
 			out.Release()
 			continue
 		case errors.Is(err, port.ErrDuplicateKey):

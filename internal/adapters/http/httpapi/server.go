@@ -9,6 +9,7 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -22,14 +23,15 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
 	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -105,10 +107,11 @@ const TimeOffsetHeader = "Reasonr-Time-Offset"
 
 // Server is the HTTP API over an executor.
 type Server struct {
-	x    kind.Executor
-	auth ports.Authenticator
-	log  *slog.Logger
-	opts Options
+	inner http.Handler // the routes, for the screens a WebSocket watches
+	x     kind.Executor
+	auth  ports.Authenticator
+	log   *slog.Logger
+	opts  Options
 	// peers are the proxies to other bounded contexts' processes, by context.
 	peers map[string]*httputil.ReverseProxy
 
@@ -124,7 +127,7 @@ type Server struct {
 	codecs map[*reasonr.Schema]*codecs.Values
 	polls  *polls
 	deps   ports.EdgeDeps
-	lives  *lives // live queries; nil — none
+	lives  *livehub.Hub // live queries; nil — none
 	// draining: the server is stopping; /readyz answers 503 and every
 	// answer closes its connection.
 	draining atomic.Bool
@@ -142,9 +145,9 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 	}
 	s := &Server{x: x, auth: deps.Auth, log: deps.Logger, opts: opts, codecs: map[*reasonr.Schema]*codecs.Values{}, deps: deps}
 	if opts.Live.Changes != nil {
-		s.lives = newLives(opts.Live)
+		s.lives = livehub.New(opts.Live)
 		if deps.Metrics != nil {
-			s.lives.gauge = obs.GaugeOf(deps.Metrics, obs.LiveSubscribers)
+			s.lives.SetGauge(obs.GaugeOf(deps.Metrics, obs.LiveSubscribers))
 		}
 	}
 	if s.log == nil {
@@ -227,6 +230,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle(pattern, f(s.x, s.deps))
 	}
 	var h http.Handler = mux
+	s.inner = mux // the live screens a WebSocket watches (wswatch.go)
 	if sess := s.opts.Sessions; sess != nil {
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sess.Authorize(w, r)
@@ -267,6 +271,11 @@ func (s *Server) forwarded(w http.ResponseWriter, r *http.Request, typ string) b
 		p = httputil.NewSingleHostReverseProxy(u)
 		p.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 			http.Error(w, "the process of bounded context "+cx+" is unavailable: "+err.Error(), http.StatusServiceUnavailable)
+		}
+		if s.deps.PeerTLS != nil {
+			t := http.DefaultTransport.(*http.Transport).Clone()
+			t.TLSClientConfig = s.deps.PeerTLS
+			p.Transport = t
 		}
 		s.peers[cx] = p
 	}
@@ -427,6 +436,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, c *call, err error
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"failed","error":"unavailable"}`))
 		return
 	}
+	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		// The caller went away (a closed connection, a client's timeout):
+		// nobody reads the answer, and it is no fault of the engine.
+		s.log.InfoContext(r.Context(), "the caller went away", "method", r.Method, "path", r.URL.Path, "tenant", string(c.tenant))
+		return
+	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	c.incident = hex.EncodeToString(b[:])
@@ -456,6 +471,8 @@ type Listener struct {
 	Options Options
 	// Listen is an already open socket; nil — net.Listen("tcp", Options.Addr).
 	Listen net.Listener
+	// TLS serves HTTPS (ingress tls); nil — HTTP.
+	TLS *tls.Config
 }
 
 // Serve serves the API of the executor x until ctx is cancelled.
@@ -467,6 +484,9 @@ func (l *Listener) Serve(ctx context.Context, x kind.Executor, deps ports.EdgeDe
 		if ln, err = net.Listen("tcp", l.Options.Addr); err != nil {
 			return err
 		}
+	}
+	if l.TLS != nil {
+		ln = tls.NewListener(ln, l.TLS)
 	}
 	// The requests' context outlives ctx while the server drains: a
 	// request that came in during the drain still runs to its end.

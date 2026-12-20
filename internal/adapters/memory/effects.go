@@ -8,9 +8,9 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -155,24 +155,42 @@ type Events struct {
 	units  map[port.Tenant][]kind.CommittedUnit
 	seen   map[port.Position]bool
 	sealed [][]byte // the ciphertexts of personal arguments
+	// byEvent are an event's ciphertexts (storekit's sealed JSON) by its
+	// place: the bus carries them to the framework's other processes.
+	byEvent map[eventPlace][]byte
+}
+
+// eventPlace is an event's place in the journal.
+type eventPlace struct {
+	tenant port.Tenant
+	pos    port.Position
+	entity int
+	seq    uint32
+}
+
+// sealedOf returns the ciphertexts of an event; nil — none.
+func (j *Events) sealedOf(p eventPlace) []byte {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.byEvent[p]
 }
 
 var _ ports.EventStore = (*Events)(nil)
 
 // NewEvents returns an empty journal.
 func NewEvents() *Events {
-	return &Events{units: map[port.Tenant][]kind.CommittedUnit{}, seen: map[port.Position]bool{}}
+	return &Events{units: map[port.Tenant][]kind.CommittedUnit{}, seen: map[port.Position]bool{}, byEvent: map[eventPlace][]byte{}}
 }
 
 // Append appends the events of units of work (ports.EventStore).
 func (j *Events) Append(_ context.Context, units []kind.CommittedUnit) error {
-	j.append(units, nil)
+	j.append(units, nil, nil)
 	return nil
 }
 
 // append appends the events of units of work and the ciphertexts of their
-// personal arguments (sealed — by unit).
-func (j *Events) append(units []kind.CommittedUnit, sealed [][]byte) {
+// personal arguments (sealed — by unit; byEvent — by event).
+func (j *Events) append(units []kind.CommittedUnit, sealed [][]byte, byEvent map[eventPlace][]byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for ui, u := range units {
@@ -182,6 +200,11 @@ func (j *Events) append(units []kind.CommittedUnit, sealed [][]byte) {
 		j.seen[u.Position] = true
 		if sealed != nil && sealed[ui] != nil {
 			j.sealed = append(j.sealed, sealed[ui])
+		}
+		for p, b := range byEvent {
+			if p.tenant == u.Tenant && p.pos == u.Position {
+				j.byEvent[p] = b
+			}
 		}
 		a := reasonr.NewArena()
 		cu := kind.CommittedUnit{Tenant: u.Tenant, Position: u.Position, At: u.At, Arena: a, By: u.By}

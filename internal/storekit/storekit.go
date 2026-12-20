@@ -70,14 +70,31 @@ func SortKeys(s *reasonr.Schema, q *reasonr.FindSpec) ([]reasonr.SortKey, error)
 // identifier id (arena ra); the condition values are in the arena a.
 // Ordering comparisons with none are false, as in SQL.
 func Matches(ra *reasonr.Arena, state, id reasonr.Value, a *reasonr.Arena, where []reasonr.Cond) bool {
-	return MatchesText(ra, state, id, a, where, nil)
+	return MatchesText(nil, ra, state, id, a, where, nil)
 }
 
-// MatchesText is Matches with the text index of the search: a condition
-// matches on the first key of an @text index of several keys searches the
-// words of all of them (compiler plan 0049).
-func MatchesText(ra *reasonr.Arena, state, id reasonr.Value, a *reasonr.Arena, where []reasonr.Cond, text *reasonr.IndexInfo) bool {
+// MatchesText is Matches with the text index of the search of type ti: a
+// condition matches on the first key of an @text index of several keys
+// searches the words of all of them (compiler plan 0049); over personal
+// fields, the term matches a key's whole text (BlindText).
+func MatchesText(ti *reasonr.TypeInfo, ra *reasonr.Arena, state, id reasonr.Value, a *reasonr.Arena, where []reasonr.Cond, text *reasonr.IndexInfo) bool {
 	for _, c := range where {
+		if c.Op == reasonr.OpMatches && text != nil && slices.Equal(c.Field, text.Keys[0].Field) && BlindText(ti, text) {
+			if c.Value.Kind != reasonr.KindString || NormText(a.Text(c.Value)) == "" {
+				continue
+			}
+			whole := false
+			for _, k := range text.Keys {
+				if v := At(ra, state, id, k.Field); v.Kind == reasonr.KindString && NormText(ra.Text(v)) == NormText(a.Text(c.Value)) {
+					whole = true
+					break
+				}
+			}
+			if !whole {
+				return false
+			}
+			continue
+		}
 		if c.Op == reasonr.OpMatches && text != nil && len(text.Keys) > 1 && slices.Equal(c.Field, text.Keys[0].Field) {
 			paths := make([]reasonr.FieldPath, len(text.Keys))
 			for i, k := range text.Keys {

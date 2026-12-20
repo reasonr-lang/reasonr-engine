@@ -20,7 +20,7 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/kind"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 )
 
 // Env is what the core lacks: a UI driver and a test mode server.
@@ -51,8 +51,8 @@ var Drivers = []string{"memory", "api", "mcp", "web", "manual", "mobile", "deskt
 
 // Command is reasonrd test [--driver memory,api,web] [--url address |
 // --config engine.yaml] [--extension name] [--run regexp] [--format
-// text|json] [-v] [--check-determinism] [--parallel N]
-// [path[:line] ...].
+// text|json] [-v] [--check-determinism] [--execution compiled|differential]
+// [--parallel N] [path[:line] ...].
 func Command(args []string, stdout, stderr io.Writer, env Env) int {
 	return CommandContext(context.Background(), args, stdout, stderr, env)
 }
@@ -67,6 +67,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	format := fl.String("format", "text", "output format: text or json")
 	verbose := fl.Bool("v", false, "print every test and its steps: errors, notifications, external requests")
 	determinism := fl.Bool("check-determinism", false, "run each command twice and compare the units of work (the memory driver)")
+	execution := fl.String("execution", "interpreted", "how the models run (the memory driver): interpreted; compiled — their compiled code linked into this binary (reasonr build --go, reasonr-build --compiled); differential — every call on both, their results compared")
 	coverage := fl.String("coverage", "", "comma-separated coverage reports: ui — the app places no step went through (--driver web or mobile), transitions — the state machine transitions no test went through (--driver memory), model — the public commands and queries no test calls, the events no test raises, the errors no test expects (--driver memory), branches — the arms of the model's ifs, matches, loops, && and || no test took (--driver memory)")
 	driverList := fl.String("driver", "memory", "comma-separated drivers: memory, api, mcp, web, manual, mobile, desktop; a test runs on them in order")
 	serverURL := fl.String("url", "", "the test mode server address for api and web; without it the server starts in process")
@@ -137,6 +138,11 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		fmt.Fprintln(stderr, "reasonr: --check-determinism is only for the memory driver")
 		return 2
 	}
+	exec, err := reasonr.ParseExecution(*execution)
+	if err != nil {
+		fmt.Fprintf(stderr, "reasonr: --execution: %v\n", err)
+		return 2
+	}
 	cov, err := parseCoverage(*coverage, drivers)
 	if err != nil {
 		fmt.Fprintf(stderr, "reasonr: --coverage: %v\n", err)
@@ -154,7 +160,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	if slices.Contains(drivers, "mobile") {
 		defer env.Mobile.Close()
 	}
-	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov}
+	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov, Execution: exec}
 	if *runRe != "" {
 		re, err := regexp.Compile(*runRe)
 		if err != nil {
@@ -367,6 +373,10 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "reasonr: %s: %v\n", dir, err)
+			return nil, 2
+		}
+		if err := m.SetExecution(opts.Execution); err != nil {
+			fmt.Fprintf(stderr, "reasonr: --execution: model %s: %v\n", cmp.Or(t, Base), err)
 			return nil, 2
 		}
 		model := cmp.Or(t, Base)

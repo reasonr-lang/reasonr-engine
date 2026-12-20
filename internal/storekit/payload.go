@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -55,11 +57,15 @@ func sealedJSON(ss []Sealed, name func(i int) string) []jsonSealed {
 }
 
 // sealedFrom reads ciphertexts; index is the value number by name (-1 —
-// the value is no longer in the model: the ciphertext is skipped).
+// the value is no longer in the model: the ciphertext is skipped). A
+// dotted name is a personal field inside a value: its value's number.
 func sealedFrom(js []jsonSealed, index func(name string) int) []Sealed {
 	var out []Sealed
 	for _, x := range js {
 		i := index(x.Field)
+		if top, _, leaf := strings.Cut(x.Field, "."); i < 0 && leaf {
+			i = index(top) // a personal field inside the value of top (leaves.go)
+		}
 		if i < 0 {
 			continue
 		}
@@ -92,6 +98,33 @@ func fieldIndex(fields []reasonr.FieldInfo) func(string) int {
 		}
 		return -1
 	}
+}
+
+// SealedKeys returns the subject key versions ciphertexts data were sealed
+// with, without repeats: the keys their envelope carries to another
+// process (pii.Envelope).
+func SealedKeys(data []byte) ([]port.KeyVersion, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var js []jsonSealed
+	if err := json.Unmarshal(data, &js); err != nil {
+		return nil, fmt.Errorf("storekit: ciphertexts: %w", err)
+	}
+	var out []port.KeyVersion
+	for _, x := range js {
+		v, err := pii.SealedVersion(x.Data)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range x.Subjects {
+			kv := port.KeyVersion{Subject: port.SubjectRef{Type: r.Type, ID: string(r.ID)}, Version: v}
+			if !slices.Contains(out, kv) {
+				out = append(out, kv)
+			}
+		}
+	}
+	return out, nil
 }
 
 // SealedNames returns the value names of the ciphertexts data as is,
@@ -352,7 +385,7 @@ func encodeUnitCall(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, a 
 	if pc != nil {
 		own := pc.Crypto.SubjectsOf(a, mi.Params, reasonr.None, uc.ID)
 		subjects := func(i int) ([]port.SubjectRef, error) {
-			if mi.Params[i].Personal == nil {
+			if mi.Params[i].Personal == nil && !pc.Crypto.HasLeaves(&mi.Params[i]) {
 				return nil, nil
 			}
 			refs, err := own(i)

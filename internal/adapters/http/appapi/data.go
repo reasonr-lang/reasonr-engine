@@ -12,8 +12,9 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
+	"github.com/tycheg/reasonr-engine/internal/engerr"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -85,25 +86,40 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
-	l := &loader{s: s, q: q, ctx: r.Context(), data: map[int]typed{}, out: map[string]*State{}}
+	var after port.Position
 	if v := r.URL.Query().Get("after"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
 			invalid(w, "after", "type")
 			return
 		}
-		l.after = port.Position(n)
+		after = port.Position(n)
 	}
-	var ok bool
-	if l.params, ok = s.screenParams(w, r, q, sc); !ok {
+	params, ok := s.screenParams(w, r, q, sc)
+	if !ok {
 		return
 	}
+	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") && s.lives != nil && hasLiveNode(sc.Nodes) {
+		s.liveScreen(w, r, q, sc)
+		return
+	}
+	data, err := s.screenData(r.Context(), q, sc, params, after)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+// screenData is a screen's data (Data's JSON) with its parameters, read
+// after the position after.
+func (s *Server) screenData(ctx context.Context, q *req, sc *reasonr.UIScreen, params map[string]reasonr.Value, after port.Position) ([]byte, error) {
+	l := &loader{s: s, q: q, ctx: ctx, data: map[int]typed{}, out: map[string]*State{}, after: after, params: params}
 	l.nodes(sc.Nodes)
 	if l.err != nil {
-		s.fail(w, r, l.err)
-		return
+		return nil, l.err
 	}
-	params := map[string]json.RawMessage{}
+	out := map[string]json.RawMessage{}
 	for _, p := range sc.Params {
 		v, given := l.params[p.Name]
 		if !given || v == reasonr.None {
@@ -111,22 +127,15 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		t, err := typeOf(q.sc, p.Type)
 		if err != nil {
-			s.fail(w, r, err)
-			return
+			return nil, err
 		}
 		b, err := q.codec.Append(nil, q.a, t, v)
 		if err != nil {
-			s.fail(w, r, err)
-			return
+			return nil, err
 		}
-		params[p.Name] = b
+		out[p.Name] = b
 	}
-	data, err := json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes), Params: params})
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, data)
+	return json.Marshal(Data{Position: positionText(l.after), Nodes: l.out, Reads: liveReads(q.sc, sc.Nodes), Params: out})
 }
 
 func positionText(p port.Position) string {
@@ -294,8 +303,11 @@ func allowed(sc *reasonr.Schema, mi *reasonr.MethodInfo, c reasonr.Caller) bool 
 				return true
 			}
 			// An actor of another bounded context that acts as this actor
-			// by an ACL (actor Auth.User as Customer, RFC §23.2).
-			if ti := sc.Type(acc.Actor); ti != nil && ti.ActsAs(c.Actor) {
+			// by an ACL (actor Auth.User as Customer, RFC §23.2), or by a
+			// field of it (actor Customer = Auth.User by account, compiler
+			// plan 0050): the engine finds the customer, and a user with
+			// none gets the query's or command's own answer.
+			if ti := sc.Type(acc.Actor); ti != nil && (ti.ActsAs(c.Actor) || ti.By(c.Actor) != nil) {
 				return true
 			}
 		case reasonr.AccessRole:
@@ -695,7 +707,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"notReady"}]}`))
 		return
 	}
-	if errors.Is(err, port.ErrTooHeavy) {
+	if errors.Is(err, engerr.ErrTooHeavy) {
 		// A report past its time (compiler plan 0047): narrow it, or download it.
 		writeJSON(w, http.StatusUnprocessableEntity, []byte(`{"status":"rejected","errors":[{"name":"tooHeavy"}]}`))
 		return
@@ -704,6 +716,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.WarnContext(r.Context(), "appapi: the store is unavailable for now", "path", r.URL.Path, "error", err)
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, []byte(`{"status":"rejected","errors":[{"name":"unavailable"}]}`))
+		return
+	}
+	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		// The caller went away (a closed tab, a client's timeout): no fault.
+		s.log.InfoContext(r.Context(), "appapi: the caller went away", "path", r.URL.Path)
 		return
 	}
 	obs.Critical(r.Context(), s.log, "execution fault", "path", r.URL.Path, "error", err) // an incident: logged at the default level

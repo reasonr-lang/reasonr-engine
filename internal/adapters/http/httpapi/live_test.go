@@ -16,8 +16,8 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -63,6 +63,11 @@ func (c *counting) Query(ctx context.Context, r *kind.QueryRequest) (*reasonr.Qu
 	c.n.Add(1)
 	return c.Executor.Query(ctx, r)
 }
+
+// The live tests hold a thousand streams to one host: the default transport
+// keeps them idle, set before any test dials (a later write races with the
+// connections of the tests before).
+func init() { http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost = 1000 }
 
 // stream reads the result events of a live query.
 func stream(t *testing.T, ctx context.Context, url string) <-chan string {
@@ -255,7 +260,6 @@ func TestLiveRowDiffs(t *testing.T) {
 	post("/api/Job/"+j1+"/Open", `{"at":"north"}`)
 	post("/api/Job/"+j2+"/Open", `{"at":"south"}`)
 	const watchers = 1000
-	http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost = watchers
 	subs := make([]<-chan string, watchers)
 	for i := range subs {
 		subs[i] = stream(t, ctx, srv.URL+"/api/Job/Board?diffs=rows")

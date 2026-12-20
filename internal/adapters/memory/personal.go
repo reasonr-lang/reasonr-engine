@@ -43,6 +43,27 @@ func (sp *space) sealPending(ctx context.Context, seal *pii.Sealer, a *reasonr.A
 		}
 		p.blind = append(p.blind, blindKey{path: path, subject: refs[0], value: b})
 	}
+	for i := range ti.Indexes {
+		in := &ti.Indexes[i]
+		if !storekit.BlindText(ti, in) {
+			continue
+		}
+		for _, k := range in.Keys {
+			v := storekit.At(a, p.state, p.id, k.Field)
+			if v.Kind != reasonr.KindString || storekit.NormText(a.Text(v)) == "" {
+				continue
+			}
+			tok, err := sp.crypto.TextToken(ctx, seal, p.t, in.Name, a.Text(v))
+			if err != nil {
+				return err
+			}
+			refs, err := subjects(int(k.Field[0]))
+			if err != nil {
+				return err
+			}
+			p.blind = append(p.blind, blindKey{path: k.Field, subject: refs[0], value: tok, index: in.Name})
+		}
+	}
 	if p.data, err = sp.codec.AppendRecord(nil, a, stripped.Record()); err != nil {
 		return fmt.Errorf("memory: state of %s: %w", ti.Name, err)
 	}
@@ -106,7 +127,7 @@ func samePath(x, y reasonr.FieldPath) bool {
 // none (the value is none or forgotten).
 func blindOf(blind []blindKey, path reasonr.FieldPath) (string, bool) {
 	for _, b := range blind {
-		if samePath(b.path, path) {
+		if b.index == "" && samePath(b.path, path) {
 			return b.value, true
 		}
 	}
@@ -116,6 +137,13 @@ func blindOf(blind []blindKey, path reasonr.FieldPath) (string, bool) {
 // blindMatch checks the search conditions on personal fields.
 func blindMatch(blind []blindKey, conds []storekit.BlindCond) bool {
 	for _, c := range conds {
+		if c.Index != "" {
+			// Words over personal fields: any key's token of the index.
+			if !slices.ContainsFunc(blind, func(b blindKey) bool { return b.index == c.Index && slices.Contains(c.Values, b.value) }) {
+				return false
+			}
+			continue
+		}
 		v, ok := blindOf(blind, c.Field)
 		if len(c.Values) == 0 { // == none
 			if ok {
