@@ -118,6 +118,9 @@ func (e *Engine) deliverMessage(ctx context.Context, k kind.Kernel, m *port.Mess
 	if err != nil {
 		return fmt.Errorf("bus: the arguments of %s: %w", id, err)
 	}
+	if err := e.openSealed(ctx, s, ti, mi, m, a, args.Value()); err != nil {
+		return fmt.Errorf("bus: the personal values of %s: %w", id, err)
+	}
 	groups := map[string]string{} // target store → a context of it
 	var order []string
 	for _, r := range targets {
@@ -159,4 +162,27 @@ func (e *Engine) contextPlace() func(string) string {
 		return nil
 	}
 	return e.contexts.Place
+}
+
+// openSealed puts into args the personal values the event carries
+// (bus.SealedAttribute) with its envelope's keys, unwrapped by the KMS;
+// without them, or without this process's keys, they stay none.
+func (e *Engine) openSealed(ctx context.Context, s *reasonr.Schema, ti *reasonr.TypeInfo, mi *reasonr.MethodInfo, m *port.Message, a *reasonr.Arena, args reasonr.Value) error {
+	sl, ok, err := bus.SealedOf(m)
+	if err != nil || !ok || e.keyring == nil {
+		return err
+	}
+	u, err := e.keyring.Unsealer(ctx, m.Tenant, sl.Envelope)
+	if err != nil {
+		return err
+	}
+	ss, err := storekit.DecodeSealed(mi.Params, sl.Values)
+	if err != nil {
+		return err
+	}
+	c, _ := e.cryptos.Load(s)
+	if c == nil {
+		c, _ = e.cryptos.LoadOrStore(s, storekit.NewCrypto(s))
+	}
+	return c.(*storekit.Crypto).Open(ctx, u, a, ti.Name+"."+mi.Name, mi.Params, args, ss)
 }

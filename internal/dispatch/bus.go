@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -11,7 +12,9 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/internal/obs"
+	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
+	"github.com/tycheg/reasonr-engine/internal/storekit"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -37,6 +40,11 @@ type Bus struct {
 	// Store is the number of a bounded context's own store the events are
 	// of (compiler plan 0050); 0 — the default store.
 	Store int
+	// Keys are the keys of the store the events are of: an event's personal
+	// values go to the framework's other processes as their ciphertexts
+	// with the envelope of these keys (bus.SealedAttribute); nil — they do
+	// not go.
+	Keys *pii.Keyring
 	// Holder is the instance name in the lease; "" — the host, the process
 	// and a random suffix.
 	Holder   string
@@ -187,6 +195,9 @@ func (b *Bus) publish(ctx context.Context) (n int, moved bool, err error) {
 	msgs := make([]port.Message, len(evs))
 	for i := range evs {
 		msgs[i] = bus.FromEvent(&evs[i])
+		if err := b.seal(ctx, &msgs[i], &evs[i]); err != nil {
+			return 0, false, err
+		}
 		if b.Store > 0 {
 			// A bounded context's own store's event (compiler plan 0050):
 			// its position names the store, so its id is unique.
@@ -207,6 +218,23 @@ func (b *Bus) publish(ctx context.Context) (n int, moved bool, err error) {
 		return 0, false, err
 	}
 	return len(msgs), true, nil
+}
+
+// seal adds an event's personal values to its message for the
+// framework's other processes: its ciphertexts and their keys' envelope.
+func (b *Bus) seal(ctx context.Context, m *port.Message, e *port.EventRecord) error {
+	if b.Keys == nil || len(e.Sealed) == 0 {
+		return nil
+	}
+	keys, err := storekit.SealedKeys(e.Sealed)
+	if err != nil {
+		return err
+	}
+	env, err := b.Keys.Envelope(ctx, e.Tenant, keys)
+	if err != nil {
+		return fmt.Errorf("bus: the envelope of %s.%s: %w", e.Type, e.Name, err)
+	}
+	return bus.WithSealed(m, bus.Sealed{Values: e.Sealed, Envelope: env})
 }
 
 // Notifier publishes notifications to the bus without guarantees (RFC

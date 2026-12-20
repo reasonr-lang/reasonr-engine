@@ -329,3 +329,45 @@ func BenchmarkBlind(b *testing.B) {
 		s.Blind(ctx, "Customer.phone", phone)
 	}
 }
+
+// TestEnvelope: another process with its own key store and the same KMS
+// opens a value with the envelope's keys only; another KMS cannot; a
+// forgotten subject's key is not in the envelope; the envelope's sealer
+// does not seal.
+func TestEnvelope(t *testing.T) {
+	kms := NewMemoryKMS()
+	keys := NewMemoryKeys()
+	sender, receiver := newRing(kms, keys), newRing(kms, NewMemoryKeys())
+	s := sender.Sealer("t")
+	sealed, err := s.Seal(ctx, nil, customer, "Customer.signedUp", "phone", phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Publish()
+	kv := []port.KeyVersion{{Subject: customer, Version: s.Used()[0].Version}}
+	env, err := sender.Envelope(ctx, "t", kv)
+	if err != nil || len(env.Keys) != 1 {
+		t.Fatalf("envelope: %+v %v", env, err)
+	}
+	u, err := receiver.Unsealer(ctx, "t", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := u.Open(ctx, nil, customer, "Customer.signedUp", "phone", sealed); !ok || err != nil || string(got) != string(phone) {
+		t.Fatalf("the receiver opened %q %v %v", got, ok, err)
+	}
+	if _, ok, _ := receiver.Sealer("t").Open(ctx, nil, customer, "Customer.signedUp", "phone", sealed); ok {
+		t.Fatal("the receiver's own keys opened the sender's value")
+	}
+	if _, err := newRing(NewMemoryKMS(), NewMemoryKeys()).Unsealer(ctx, "t", env); err == nil {
+		t.Fatal("another KMS unwrapped the transport key")
+	}
+	if _, err := u.Seal(ctx, nil, customer, "Customer.signedUp", "phone", phone); err == nil {
+		t.Fatal("the envelope's sealer sealed")
+	}
+	keys.Destroy("t", []port.SubjectRef{customer})
+	sender.Forgotten("t", []port.SubjectRef{customer})
+	if env, err := sender.Envelope(ctx, "t", kv); err != nil || len(env.Keys) != 0 {
+		t.Fatalf("a forgotten subject's key in the envelope: %+v %v", env, err)
+	}
+}

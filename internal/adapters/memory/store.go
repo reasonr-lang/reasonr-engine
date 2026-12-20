@@ -204,6 +204,7 @@ func (s *Store) space(t port.Tenant) (*space, error) {
 func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 	out := make([]kind.CommittedUnit, len(units))
 	sealed := make([][]byte, len(units))
+	byEvent := map[eventPlace][]byte{}
 	for i, u := range units {
 		s.mu.Lock()
 		sp, err := s.space(u.Tenant)
@@ -231,11 +232,18 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 				for _, sv := range ss {
 					sealed[i] = append(sealed[i], sv.Data...)
 				}
+				if len(ss) > 0 {
+					b, err := storekit.EncodeSealed(mi.Params, ss)
+					if err != nil {
+						return err
+					}
+					byEvent[eventPlace{u.Tenant, u.Position, ei, ev.Seq}] = b
+				}
 			}
 		}
 		out[i] = u
 	}
-	s.events.append(out, sealed)
+	s.events.append(out, sealed, byEvent)
 	return nil
 }
 
@@ -269,12 +277,14 @@ func (s *Store) ReadEvents(_ context.Context, after, upto port.Position, limit i
 			continue
 		}
 		enc := bus.NewEncoder(sp.schema)
-		for _, ee := range u.Entities {
+		for ei, ee := range u.Entities {
 			for i := range ee.Events {
 				m, err := enc.Event(u.Tenant, u.Position, u.At, u.Arena, ee.Type, ee.ID, &ee.Events[i])
 				if err != nil {
 					return nil, err
 				}
+				m.Entity = ei
+				m.Sealed = s.events.sealedOf(eventPlace{u.Tenant, u.Position, ei, ee.Events[i].Seq})
 				out = append(out, m)
 				if limit > 0 && len(out) == limit {
 					return out, nil

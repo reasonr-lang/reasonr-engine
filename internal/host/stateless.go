@@ -8,6 +8,8 @@ package host
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -76,6 +78,8 @@ type Engine struct {
 	// from the bus (contexts.<C>.bus); busIn reads it, by busTemplate
 	// (plan 0050, C2). contextMain is contexts.<C>.main.
 	remote      []string
+	keyring     *pii.Keyring // opens the personal values other processes' events carry (aclbus.go)
+	cryptos     sync.Map     // *reasonr.Schema → *storekit.Crypto, for them
 	busIn       port.Subscriber
 	busTemplate string
 	contextMain map[string]string
@@ -466,6 +470,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 		keyring = ring
 	}
+	e.keyring = keyring
 	e.Timers, _ = e.Store.(kind.TimerSource)
 	deps.State = main
 	switch {
@@ -747,6 +752,13 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 			e.Edge.Peers = map[string]*url.URL{}
 		}
 		e.Edge.Peers[cx] = u
+		if u.Scheme == "http" && !loopback(u.Hostname()) {
+			log.Warn("the calls of a bounded context go to its process over plain HTTP: what they carry, sensitive values too, crosses the network unencrypted; give its process's ingress tls and the address https://, or a mesh's mTLS",
+				"context", cx, "at", at)
+		}
+	}
+	if e.Edge.PeerTLS, err = peerTLS(cfg.ContextPeerCA); err != nil {
+		return nil, err
 	}
 	return e, nil
 }
@@ -913,7 +925,7 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 	if !ok {
 		return fmt.Errorf("bus: event store %q cannot give events to the bus (port.EventFeed)", cfg.Events)
 	}
-	e.Bus = &dispatch.Bus{Feed: feed, Publisher: pub, Coord: e.coordinator(), Log: e.Log, Metrics: deps.Metrics}
+	e.Bus = &dispatch.Bus{Feed: feed, Publisher: pub, Coord: e.coordinator(), Log: e.Log, Metrics: deps.Metrics, Keys: ringOf(events)}
 	e.busWake = e.Bus.Wake
 	cm, contexts := e.Store.(*contextMain)
 	if e.router != nil || contexts {
@@ -924,13 +936,57 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 			if !ok {
 				return fmt.Errorf("bus: the main store %q cannot give events to the bus (port.EventFeed)", ms.Name)
 			}
-			b := &dispatch.Bus{Feed: feed, Publisher: pub, Coord: ms.Coordinator, Log: e.Log, Metrics: deps.Metrics}
+			b := &dispatch.Bus{Feed: feed, Publisher: pub, Coord: ms.Coordinator, Log: e.Log, Metrics: deps.Metrics, Keys: ringOf(ms.Store)}
 			if contexts {
 				b.Store = cm.index[ms.Store] // a context's own store: its positions name it
 			}
 			e.buses = append(e.buses, b)
 			e.busWakes[ms.Store] = b.Wake
 		}
+	}
+	return nil
+}
+
+// loopback reports whether a host is this machine's.
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// peerTLS is the verification of the https peers' certificates by their
+// authorities (contexts.<C>.ca); nil — none named, the system's.
+func peerTLS(cas map[string]string) (*tls.Config, error) {
+	var pool *x509.CertPool
+	for cx, file := range cas {
+		if file == "" {
+			continue
+		}
+		pem, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("contexts.%s.ca: %w", cx, err)
+		}
+		if pool == nil {
+			if pool, err = x509.SystemCertPool(); err != nil {
+				pool = x509.NewCertPool()
+			}
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("contexts.%s.ca: %s holds no PEM certificate", cx, file)
+		}
+	}
+	if pool == nil {
+		return nil, nil
+	}
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
+}
+
+// ringOf returns the keys a store encrypts with; nil — it keeps none.
+func ringOf(store any) *pii.Keyring {
+	if sh, ok := rows.As[pii.Shared](store); ok {
+		return sh.Keyring()
 	}
 	return nil
 }
