@@ -106,10 +106,11 @@ const TimeOffsetHeader = "Reasonr-Time-Offset"
 
 // Server is the HTTP API over an executor.
 type Server struct {
-	x    kind.Executor
-	auth ports.Authenticator
-	log  *slog.Logger
-	opts Options
+	inner http.Handler // the routes, for the screens a WebSocket watches
+	x     kind.Executor
+	auth  ports.Authenticator
+	log   *slog.Logger
+	opts  Options
 	// peers are the proxies to other bounded contexts' processes, by context.
 	peers map[string]*httputil.ReverseProxy
 
@@ -228,6 +229,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle(pattern, f(s.x, s.deps))
 	}
 	var h http.Handler = mux
+	s.inner = mux // the live screens a WebSocket watches (wswatch.go)
 	if sess := s.opts.Sessions; sess != nil {
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sess.Authorize(w, r)

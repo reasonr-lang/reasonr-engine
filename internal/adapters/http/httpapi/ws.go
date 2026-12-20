@@ -12,14 +12,16 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 )
 
-// WebSocket (RFC 6455) without dependencies: the server only sends
-// notifications as text frames, answers the client's ping and close and
-// pings the connection itself. Client data is not needed and is dropped.
+// WebSocket (RFC 6455) without dependencies: the server sends
+// notifications and change signals as text frames, answers the client's
+// ping and close and pings the connection itself. The client's text frames
+// watch live screens (wswatch.go); other data is dropped.
 
 const (
 	wsGUID       = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -88,8 +90,11 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	ws := &wsConn{conn: conn, w: rw.Writer}
 	control := make(chan frame, 4)
+	data := make(chan []byte, 16)
 	readErr := make(chan int, 1)
-	go func() { readErr <- readFrames(rw.Reader, control) }()
+	go func() { readErr <- readFrames(rw.Reader, control, data) }()
+	watching := &watches{stop: map[string]context.CancelFunc{}}
+	defer watching.stopAll()
 	ping := time.NewTicker(s.opts.PingInterval)
 	defer ping.Stop()
 	for {
@@ -109,6 +114,8 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request, c *call) {
 				return
 			}
 			s.delivered(tenant, sc, d.Notification, "delivered")
+		case p := <-data:
+			s.watchMessage(ctx, r, ws, watching, p)
 		case f := <-control:
 			switch f.op {
 			case opPing:
@@ -145,12 +152,15 @@ func headerHas(h http.Header, name, token string) bool {
 }
 
 type wsConn struct {
+	mu   sync.Mutex // the notifications and the watched screens write
 	conn net.Conn
 	w    *bufio.Writer
 }
 
 // write sends an unmasked frame (server frames are not masked).
 func (c *wsConn) write(op byte, payload []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	var h [10]byte
 	h[0] = 0x80 | op
@@ -188,8 +198,9 @@ type frame struct {
 }
 
 // readFrames reads client frames: it passes ping and close to control and
-// drops data. It returns a close code on a protocol error or a disconnect.
-func readFrames(r *bufio.Reader, control chan<- frame) int {
+// whole text frames to data, and drops the rest. It returns a close code on
+// a protocol error or a disconnect.
+func readFrames(r *bufio.Reader, control chan<- frame, data chan<- []byte) int {
 	for {
 		var h [2]byte
 		if _, err := io.ReadFull(r, h[:]); err != nil {
@@ -237,6 +248,9 @@ func readFrames(r *bufio.Reader, control chan<- frame) int {
 				return closeNormal
 			}
 		}
+		if op == opText && h[0]&0x80 != 0 {
+			data <- payload
+		}
 	}
 }
 
@@ -247,6 +261,12 @@ var errNotWebSocket = errors.New("httpapi: the server did not switch to WebSocke
 // connects to url (ws://…) with the headers h and returns a function that
 // reads text frames, and a close function.
 func DialWebSocket(ctx context.Context, url string, h http.Header) (read func() ([]byte, error), closeFn func() error, err error) {
+	read, _, closeFn, err = dialWebSocket(ctx, url, h)
+	return read, closeFn, err
+}
+
+// dialWebSocket is DialWebSocket with a function that sends a text frame.
+func dialWebSocket(ctx context.Context, url string, h http.Header) (read func() ([]byte, error), send func([]byte) error, closeFn func() error, err error) {
 	addr, path, ok := strings.Cut(strings.TrimPrefix(url, "ws://"), "/")
 	if !ok {
 		path = ""
@@ -254,7 +274,7 @@ func DialWebSocket(ctx context.Context, url string, h http.Header) (read func() 
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	key := base64.StdEncoding.EncodeToString([]byte("reasonr-ws-key!!"))
 	req := fmt.Sprintf("GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n",
@@ -266,17 +286,17 @@ func DialWebSocket(ctx context.Context, url string, h http.Header) (read func() 
 	}
 	if _, err := conn.Write([]byte(req + "\r\n")); err != nil {
 		conn.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		conn.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		conn.Close()
-		return nil, nil, fmt.Errorf("%w: %s", errNotWebSocket, resp.Status)
+		return nil, nil, nil, fmt.Errorf("%w: %s", errNotWebSocket, resp.Status)
 	}
 	read = func() ([]byte, error) {
 		for {
@@ -311,10 +331,22 @@ func DialWebSocket(ctx context.Context, url string, h http.Header) (read func() 
 			}
 		}
 	}
+	send = func(p []byte) error {
+		// A client frame masked with zeros: the payload does not change.
+		h := []byte{0x80 | opText}
+		switch l := len(p); {
+		case l < 126:
+			h = append(h, 0x80|byte(l))
+		default:
+			h = append(h, 0x80|126, byte(l>>8), byte(l))
+		}
+		_, err := conn.Write(append(append(h, 0, 0, 0, 0), p...))
+		return err
+	}
 	closeFn = func() error {
 		// A client close frame with mask 0: the payload does not change.
 		_, _ = conn.Write([]byte{0x80 | opClose, 0x80 | 2, 0, 0, 0, 0, 0x03, 0xe8})
 		return conn.Close()
 	}
-	return read, closeFn, nil
+	return read, send, closeFn, nil
 }
