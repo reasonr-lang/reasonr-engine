@@ -306,6 +306,9 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		u.Contexts, u.Context = call.Contexts, kind.ContextOf(ctx)
 		u.Offset = port.Offset(ctx)
 		u.By = By(s, call.Caller, call.Arena)
+		if op := kind.OperatorOf(ctx); op != "" {
+			u.By += kind.ByOperator + op
+		}
 		if u.Call = k.journal(interp, call, key, fired, e.issued); u.Call != nil {
 			// The unit's values lie in its arena, the call's in the call's.
 			u.Call.ID, u.Call.Args = u.Arena.Copy(call.Arena, call.ID), u.Arena.Copy(call.Arena, call.Args.Value()).Record()
