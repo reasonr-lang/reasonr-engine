@@ -179,24 +179,53 @@ type Forgets struct {
 
 func (f *Forgets) Name() string { return "forget_log" }
 
+var _ BatchConsumer = (*Forgets)(nil)
+
 func (f *Forgets) Deliver(ctx context.Context, u *kind.CommittedUnit, _ int, _ func(int, string) error) error {
-	if len(u.Forget) == 0 {
+	entries, err := f.entries(u)
+	if err != nil || len(entries) == 0 {
+		return err
+	}
+	return f.Log.Record(ctx, entries)
+}
+
+// DeliverBatch records a batch's forgets in one operation; a batch of
+// units that forget nothing — almost every batch — costs no write but the
+// cursor's, so the journal keeps up with the stream.
+func (f *Forgets) DeliverBatch(ctx context.Context, units []kind.CommittedUnit) error {
+	var all []port.Forgotten
+	for i := range units {
+		entries, err := f.entries(&units[i])
+		if err != nil {
+			return err
+		}
+		all = append(all, entries...)
+	}
+	if len(all) == 0 {
 		return nil
+	}
+	return f.Log.Record(ctx, all)
+}
+
+// entries are the journal's entries of a unit: the subjects it forgot.
+func (f *Forgets) entries(u *kind.CommittedUnit) ([]port.Forgotten, error) {
+	if len(u.Forget) == 0 {
+		return nil, nil
 	}
 	s, err := f.Catalog.Schema(u.Tenant)
 	if deleted(err) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	refs, err := storekit.Refs(s, u.Arena, u.Forget)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	entries := make([]port.Forgotten, len(refs))
 	for i, ref := range refs {
 		entries[i] = port.Forgotten{Tenant: u.Tenant, Position: u.Position, At: u.At, Subject: ref}
 	}
-	return f.Log.Record(ctx, entries)
+	return entries, nil
 }
