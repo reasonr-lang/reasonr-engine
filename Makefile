@@ -8,7 +8,7 @@ FUZZTIME ?= 20s
 # recheck such files when it reuses a cached result: -count=1.
 COMPILER = $$($(GO) list -m -f '{{.Dir}}' github.com/tycheg/reasonr-compiler)
 
-.PHONY: all check modules fmt-check vet lint test test-race bench fuzz scale update build install images
+.PHONY: all check modules fmt-check vet lint test test-race bench fuzz scale update build install images api-diff
 
 all: check
 
@@ -69,3 +69,8 @@ install:
 # The reasonr-builder image: reasonr-build with the Go toolchain.
 images:
 	docker build -f cmd/reasonr-build/Dockerfile -t reasonr-builder:0.2.0 .
+
+# The Go API changes since the last release (compiler plan 0056, F3): an
+# incompatible one fails unless a commit says why (Breaks-API: <why>).
+api-diff:
+	ci/api-diff.sh port .
