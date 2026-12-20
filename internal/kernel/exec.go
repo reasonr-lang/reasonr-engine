@@ -64,6 +64,9 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *ki
 			return nil, err
 		}
 	}
+	if err := k.callerOf(ctx, interp, req.Tenant, &call.Caller, call.Arena, call.Entity, call.Command); err != nil {
+		return nil, err
+	}
 	if ok, err := k.permitted(ctx, interp, req.Tenant, call.Caller, call.Arena, call.Now, call.Entity, call.Command); err != nil {
 		return nil, err
 	} else if !ok {
