@@ -31,7 +31,7 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 			return 0, err
 		}
 	}
-	rec := &port.UnitRecord{Idempotency: u.Idempotency, Expires: u.Expires, Now: u.Now}
+	rec := &port.UnitRecord{Fences: u.Fences, Idempotency: u.Idempotency, Expires: u.Expires, Now: u.Now}
 	if u.FiredTimer.Kind != reasonr.KindNone {
 		id := u.FiredTimer.UUID()
 		rec.Fired = &id

@@ -138,6 +138,8 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return analyticsCommand(ctx, args, stdout, stderr)
 	case "tenant":
 		return tenantCommand(ctx, args, stdout, stderr)
+	case "context":
+		return contextCommand(ctx, args, stdout, stderr)
 	case "telemetry":
 		return telemetryCommand(ctx, args, stdout, stderr)
 	}
@@ -145,7 +147,7 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return run(ctx, args, stdout, stderr)
 	}
 	names := append([]string{"serve", "dev", "migrate", "test", "check", "openapi", "topics",
-		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move"}, commandNames()...)
+		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move", "context move"}, commandNames()...)
 	fmt.Fprintf(stderr, "reasonrd: unknown command %q (%s)\n", cmd, strings.Join(names, ", "))
 	return 2
 }

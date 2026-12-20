@@ -318,7 +318,7 @@ func (s *Store) NextSequence(_ context.Context, tenant port.Tenant, t reasonr.Ty
 	if err != nil {
 		return 0, err
 	}
-	if err := s.fenced(tenant); err != nil {
+	if err := s.fenced(tenant, s.typeContext(tenant, t)); err != nil {
 		return 0, err
 	}
 	sp.seqs[t] += int64(n)

@@ -89,6 +89,10 @@ type Config struct {
 	// store — the ACL reactions of a context in another store are
 	// delivered from the effect stream, in their own unit of work.
 	ContextMain map[string]string
+	// ContextPlace is the store of a bounded context now, when contexts
+	// move between stores (reasonrd context move, plan 0050, C5); nil —
+	// ContextMain's.
+	ContextPlace func(cx string) string
 	// CheckDeterminism: run each command twice and compare the results
 	// (reasonrd test --check-determinism).
 	CheckDeterminism bool
@@ -667,13 +671,17 @@ func (k *Kernel) local(s *reasonr.Schema, t reasonr.TypeRef) error {
 // store is cx's (plan 0050); nil — every context, as Config.Contexts.
 func (k *Kernel) group(s *reasonr.Schema, cx string) []string {
 	served := k.contexts()
-	if len(k.cfg.ContextMain) == 0 {
+	if len(k.cfg.ContextMain) == 0 && k.cfg.ContextPlace == nil {
 		return served
 	}
-	store := k.cfg.ContextMain[cx]
+	place := func(c string) string { return k.cfg.ContextMain[c] }
+	if k.cfg.ContextPlace != nil {
+		place = k.cfg.ContextPlace
+	}
+	store := place(cx)
 	var out []string
 	for _, c := range schemaContexts(s, k.cfg.ContextMain) {
-		if k.cfg.ContextMain[c] == store && (served == nil || slices.Contains(served, c)) {
+		if place(c) == store && (served == nil || slices.Contains(served, c)) {
 			out = append(out, c)
 		}
 	}

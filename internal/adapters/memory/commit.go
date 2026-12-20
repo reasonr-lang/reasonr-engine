@@ -75,7 +75,7 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 		return 0, err
 	}
 	if u.Work != nil {
-		if err := s.fenced(tenant); err != nil {
+		if err := s.fenced(tenant, u.Fences...); err != nil {
 			return 0, err
 		}
 	}

@@ -96,6 +96,10 @@ type Config struct {
 	// process does not serve (contexts.<C>.serve: false).
 	ContextMain map[string]string
 	ContextsOff []string
+	// ContextStores are the main stores a bounded context moves to
+	// (context_stores, reasonrd context move, compiler plan 0050, C5)
+	// besides those contexts.<C>.main names: every process names them.
+	ContextStores []string
 	// ContextsBus are the bounded contexts whose events come from the bus
 	// (contexts.<C>.bus: true): they run in other processes, with stores
 	// this one does not reach.
@@ -232,7 +236,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "slo", "fanout", "gateway"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -516,6 +520,14 @@ func Decode(data []byte) (*Config, error) {
 				return nil, errAt(v.Line, "tenants.%s: base is not an extension; do not write extension for the base model", name)
 			}
 			c.Tenants[name] = cmp.Or(ext, "base")
+		}
+	}
+	if c.ContextStores, err = root.Strings("context_stores"); err != nil {
+		return nil, err
+	}
+	for _, name := range c.ContextStores {
+		if err := c.store(root, "context_stores", name); err != nil {
+			return nil, err
 		}
 	}
 	if c.MainStores, err = root.Strings("main_stores"); err != nil {

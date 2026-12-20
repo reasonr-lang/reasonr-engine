@@ -121,7 +121,7 @@ func (e *Engine) deliverMessage(ctx context.Context, k kind.Kernel, m *port.Mess
 	groups := map[string]string{} // target store → a context of it
 	var order []string
 	for _, r := range targets {
-		store := e.contextMain[r]
+		store := e.placeOf(r)
 		if _, ok := groups[store]; !ok {
 			groups[store] = r
 			order = append(order, store)
@@ -141,4 +141,22 @@ func (e *Engine) deliverMessage(ctx context.Context, k kind.Kernel, m *port.Mess
 		res.Release()
 	}
 	return nil
+}
+
+// placeOf is the name of a bounded context's main store now: where it moved
+// to, else contexts.<C>.main ("" — the default store's, without a router).
+func (e *Engine) placeOf(cx string) string {
+	if e.contexts != nil {
+		return e.contexts.Place(cx)
+	}
+	return e.contextMain[cx]
+}
+
+// contextPlace is placeOf when contexts move between stores; nil — the
+// configuration names them (kernel.Config.ContextPlace).
+func (e *Engine) contextPlace() func(string) string {
+	if e.contexts == nil {
+		return nil
+	}
+	return e.contexts.Place
 }

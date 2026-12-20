@@ -25,7 +25,10 @@ type ACL struct {
 	// (compiler plan 0050): a source unit ran the reactions of its own
 	// store's contexts, and this consumer runs the others', a unit of work
 	// per target store.
-	Stores  map[string]string
+	Stores map[string]string
+	// Place is the store of a context now, when contexts move between
+	// stores (C5); nil — Stores'.
+	Place   func(cx string) string
 	Catalog kind.Catalog
 	// Run runs the reactions to an event (kernel.Kernel.Deliver).
 	Run func(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value,
@@ -38,7 +41,7 @@ func (c *ACL) Deliver(ctx context.Context, u *kind.CommittedUnit, only int, bury
 	if len(u.Entities) == 0 || u.Contexts == nil {
 		return nil // a process of every bounded context ran the unit: the reactions are already in it
 	}
-	if len(c.Stores) > 0 {
+	if len(c.Stores) > 0 || c.Place != nil {
 		return c.deliverByStore(ctx, u, only, bury)
 	}
 	s, err := c.Catalog.Schema(u.Tenant)
@@ -115,6 +118,9 @@ func (c *ACL) deliverByStore(ctx context.Context, u *kind.CommittedUnit, only in
 					continue
 				}
 				store := c.Stores[r]
+				if c.Place != nil {
+					store = c.Place(r)
+				}
 				if _, ok := groups[store]; !ok {
 					groups[store] = r
 					order = append(order, store)

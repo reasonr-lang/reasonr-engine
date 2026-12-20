@@ -246,7 +246,11 @@ type UnitRecord struct {
 	// in the transaction (version 1, or the next one over a tombstone of
 	// the previous version); a key written by now in another way is
 	// ErrConflict.
-	NewKeys     []WrappedKey
+	NewKeys []WrappedKey
+	// Fences are the bounded contexts whose records the unit changes
+	// (compiler plan 0050, C5): while one is fenced (ContextFence) the
+	// store refuses the unit as it refuses a fenced tenant's.
+	Fences      []string
 	Idempotency string // the retry key; Result gives its response until Expires
 	// Result encodes the response with the unit's position (0 — no work);
 	// nil — no response is stored.

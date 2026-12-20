@@ -89,6 +89,7 @@ type Engine struct {
 	state      kind.UnitStore
 	mainStores []kind.MainStore
 	router     *tenantMain
+	contexts   *contextMain // routes by bounded context (nil — one main store for all)
 	coords     map[kind.UnitStore]port.Coordinator
 	Timers     kind.TimerSource // nil — the main store cannot keep timers
 	Listeners  []ports.Listener
@@ -335,38 +336,54 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		e.closer(e.router)
 		e.Store = e.router
 	}
-	if len(cfg.ContextMain) > 0 {
+	if len(cfg.ContextMain) > 0 || len(cfg.ContextStores) > 0 {
 		// Bounded contexts with main stores of their own (compiler plan
 		// 0050): a call routed by its type's context, each store with its
-		// own effect stream, timers and keys.
-		byContext := map[string]kind.UnitStore{}
-		names := make([]string, 0, len(cfg.ContextMain))
-		for cx := range cfg.ContextMain {
-			names = append(names, cx)
+		// own effect stream, timers and keys; context_stores are those a
+		// context moves to.
+		named := map[string]kind.UnitStore{}
+		var own []string
+		for cx, name := range cfg.ContextMain {
+			if name != cfg.State {
+				own = append(own, cx)
+			}
 		}
-		slices.Sort(names)
-		for _, cx := range names {
-			name := cfg.ContextMain[cx]
-			if name == cfg.State {
-				continue
+		slices.Sort(own)
+		add := func(what, name string) error {
+			if _, ok := named[name]; ok || name == cfg.State {
+				return nil
 			}
 			st, ok := stores[name].(kind.UnitStore)
 			if !ok {
+				return fmt.Errorf("%s: store %q cannot be a main store (no UnitStore)", what, name)
+			}
+			named[name] = st
+			if !isMain[name] {
+				isMain[name] = true
+				e.mainStores = append(e.mainStores, kind.MainStore{Name: name, Store: st})
+			}
+			return nil
+		}
+		for _, cx := range own {
+			if err := add("contexts."+cx+".main", cfg.ContextMain[cx]); err != nil {
 				_ = e.Close()
-				return nil, fmt.Errorf("contexts.%s.main: store %q cannot be a main store (no UnitStore)", cx, name)
+				return nil, err
 			}
 			if err := ownStoreContext(programs, cx); err != nil {
 				_ = e.Close()
 				return nil, err
 			}
-			byContext[cx] = st
-			if !isMain[name] {
-				isMain[name] = true
-				e.mainStores = append(e.mainStores, kind.MainStore{Name: name, Store: st})
+		}
+		for _, name := range cfg.ContextStores {
+			if err := add("context_stores", name); err != nil {
+				_ = e.Close()
+				return nil, err
 			}
 		}
-		if len(byContext) > 0 {
-			e.Store = newContextMain(e.Store, byContext, programs)
+		if len(named) > 0 {
+			e.contexts = newContextMain(e.Store, cfg.State, named, cfg.ContextMain, programs, log)
+			e.closer(e.contexts)
+			e.Store = e.contexts
 			logSplitReactions(log, programs, cfg.ContextMain)
 		}
 	}
@@ -589,7 +606,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		Programs: programs, Store: e.Store, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
 		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
-		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, ContextMain: cfg.ContextMain, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
+		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, ContextMain: cfg.ContextMain, ContextPlace: e.contextPlace(), OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
 		Files: deps.Files, FileLinks: deps.FileLinks, Changes: changes,
 	}
 	if e.Requests != nil {

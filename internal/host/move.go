@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -120,6 +122,11 @@ func (e *Engine) MoveTenant(ctx context.Context, tenant port.Tenant, to string, 
 		if err != nil {
 			return err
 		}
+		// The effect stream's consumers caught up too: held, they deliver
+		// only the last units.
+		if err := m.delivered(ctx, p1); err != nil {
+			return err
+		}
 		rows, err := m.projections(ctx)
 		if err != nil {
 			return fmt.Errorf("the projections: %w", err)
@@ -225,11 +232,26 @@ type mover struct {
 	seq      int       // the history's last number in the store moved to
 	keysTill time.Time // the responses copied expire up to it
 	say      func(format string, args ...any)
+	// cx is the bounded context moved (reasonrd context move, compiler plan
+	// 0050, C5): only its types are copied; "" — the tenant's every type.
+	cx string
+}
+
+// ours reports whether a type is the mover's: its context's, or any.
+func (m *mover) ours(t reasonr.TypeRef) bool {
+	if m.cx == "" {
+		return true
+	}
+	ti := m.sc.Type(t)
+	return ti != nil && strings.HasPrefix(ti.Name, m.cx+".")
 }
 
 // keys copies the tenant key and every subject key as wrapped: what the
 // effect stream's stores sealed opens with the new store's keys.
 func (m *mover) keys(ctx context.Context) error {
+	if m.cx != "" {
+		return nil // a context with a store of its own has no sensitive data (plan 0050)
+	}
 	ks, ok := rows.As[port.KeyStore](m.src)
 	if !ok {
 		return errors.New("the store keeps no keys")
@@ -249,7 +271,7 @@ func (m *mover) keys(ctx context.Context) error {
 func (m *mover) stored() []*reasonr.TypeInfo {
 	var out []*reasonr.TypeInfo
 	for i := range m.sc.Types {
-		if transfer.Stored(&m.sc.Types[i]) {
+		if transfer.Stored(&m.sc.Types[i]) && m.ours(m.sc.Types[i].Ref) {
 			out = append(out, &m.sc.Types[i])
 		}
 	}
@@ -262,8 +284,8 @@ func (m *mover) synchronous() []*reasonr.TypeInfo {
 	var out []*reasonr.TypeInfo
 	for i := range m.sc.Types {
 		ti := &m.sc.Types[i]
-		if ti.Kind != reasonr.TypeProjection || !ti.Stored() {
-			continue // a view no table keeps
+		if ti.Kind != reasonr.TypeProjection || !ti.Stored() || !m.ours(ti.Ref) {
+			continue // a view no table keeps, or another context's
 		}
 		if store, _, _ := cfg.Projection(ti.Name); store == cfg.State {
 			out = append(out, ti)
@@ -294,6 +316,18 @@ func (m *mover) entities(ctx context.Context) (int, error) {
 	}
 	n := 0
 	err := m.e.host.ExportEntities(ctx, m.src, m.sc, m.tenant, func(a *reasonr.Arena, rs []kind.EntityState) error {
+		if m.cx != "" {
+			var mine []kind.EntityState
+			for _, r := range rs {
+				if m.ours(r.Type) {
+					mine = append(mine, r)
+				}
+			}
+			rs = mine
+		}
+		if len(rs) == 0 {
+			return nil
+		}
 		n += len(rs)
 		return sink.PutEntities(ctx, m.tenant, a, rs)
 	})
@@ -337,7 +371,7 @@ func (m *mover) catchUp(ctx context.Context, after, upto port.Position) (int, er
 			}
 			for _, ee := range u.Entities {
 				ti := m.sc.Type(ee.Type)
-				if ti == nil || ti.Owner != 0 {
+				if ti == nil || ti.Owner != 0 || !m.ours(ee.Type) {
 					// An inner entity lives in its aggregate's document:
 					// the aggregate is in the unit too.
 					continue
@@ -538,7 +572,23 @@ func (m *mover) timers(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := dtr.ClearTimers(ctx, m.tenant); err != nil {
+	if m.cx != "" {
+		// A context's: the store moved to keeps the others' (an earlier
+		// copy's were dropped before the move).
+		var timers []kind.TimerState
+		for _, t := range st.Timers {
+			if m.ours(t.Entity) {
+				timers = append(timers, t)
+			}
+		}
+		seqs := map[reasonr.TypeRef]int64{}
+		for t, n := range st.Sequences {
+			if m.ours(t) {
+				seqs[t] = n
+			}
+		}
+		st = kind.EngineState{Timers: timers, Sequences: seqs}
+	} else if err := dtr.ClearTimers(ctx, m.tenant); err != nil {
 		return err
 	}
 	return transfer.ImportState(ctx, m.dst, m.tenant, a, st, time.Now().UTC())
@@ -568,7 +618,7 @@ func (m *mover) history(ctx context.Context, after, upto port.Position) error {
 			return nil
 		}
 		ti := m.sc.Lookup(r.Type)
-		if ti == nil {
+		if ti == nil || !m.ours(ti.Ref) {
 			return nil
 		}
 		mi := ti.Method(r.Name)
@@ -629,6 +679,20 @@ func (m *mover) delivered(ctx context.Context, pos port.Position) error {
 	names := fx.Names
 	if m.e.Bus != nil {
 		names = append(names, dispatch.BusCursor)
+	}
+	if m.cx != "" {
+		// A context's units' reactions in other contexts, and theirs in
+		// it: this process's ACL consumer and those of its peers.
+		names = append(names, (&dispatch.ACL{Contexts: m.e.served}).Name())
+		byAt := map[string][]string{}
+		for _, cx := range m.e.peers {
+			at := m.e.Edge.Peers[cx].String()
+			byAt[at] = append(byAt[at], cx)
+		}
+		for _, cs := range byAt {
+			slices.Sort(cs)
+			names = append(names, (&dispatch.ACL{Contexts: cs}).Name())
+		}
 	}
 	for _, name := range names {
 		if err := m.reached(ctx, name, pos); err != nil {

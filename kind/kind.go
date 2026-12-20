@@ -37,6 +37,10 @@ type Config struct {
 	// own (compiler plan 0050): their events reach the other stores'
 	// contexts' ACL reactions through the effect stream.
 	ContextMain map[string]string
+	// ContextStores are the main stores bounded contexts move to
+	// (context_stores, plan 0050, C5): the contexts' units cross the
+	// stores, as ContextMain's.
+	ContextStores []string
 	// Tenants are the permanent data tenants by name: the model (base or
 	// an extension).
 	Tenants map[string]string
@@ -83,7 +87,7 @@ func (c *Config) Projection(name string) (store, key string, explicit bool) {
 
 // configOf is the view of a loaded engine.yaml.
 func configOf(c *config.Config) *Config {
-	return &Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts, ContextMain: c.ContextMain,
+	return &Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts, ContextMain: c.ContextMain, ContextStores: c.ContextStores,
 		Tenants: c.Tenants, Limits: Limits(c.Limits), Projections: c.Projections}
 }
 

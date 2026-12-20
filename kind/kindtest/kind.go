@@ -30,7 +30,7 @@ func (testKind) Open(_ context.Context, h kind.Host) (kind.Engine, error) {
 			continue
 		}
 		var consumers []kind.Consumer
-		if cfg := h.Config(); cfg.Contexts != nil || len(cfg.ContextMain) > 0 {
+		if cfg := h.Config(); cfg.Contexts != nil || len(cfg.ContextMain) > 0 || len(cfg.ContextStores) > 0 {
 			consumers = append(consumers, h.ACL(cfg.Contexts, h.Programs(), k.Deliver))
 		}
 		queue, _ := ms.Store.(kind.RequestQueue)

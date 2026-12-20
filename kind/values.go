@@ -84,6 +84,11 @@ type Unit struct {
 	// it changes no record (a rejected command's response by key, a fired
 	// timer): contexts with stores of their own (compiler plan 0050).
 	Context string
+	// Fences are the bounded contexts whose records the unit changes: the
+	// store refuses it while one of them is moved to another store
+	// (port.ContextFence, compiler plan 0050, C5); the contexts' router
+	// names them.
+	Fences []string
 	// Offset is the scenario clock offset (RFC §27.5): Now = the engine
 	// clock + Offset. A timer of the unit keeps its moment by the real clock
 	// (TimerOp.At − Offset) and its offset. 0 outside tests and demos.
