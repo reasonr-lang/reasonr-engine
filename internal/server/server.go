@@ -53,6 +53,7 @@ import (
 	"github.com/tycheg/reasonr-engine/kind"
 	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
+	"github.com/tycheg/reasonr-engine/port/flags"
 )
 
 // Main is the binary's entry point: the subcommand from args, stopping on
@@ -64,6 +65,10 @@ func Main(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reasonrd: %v\n", err)
 		return 1
+	}
+	if err := applyEnvFlags(os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "reasonrd: %v\n", err)
+		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -156,12 +161,14 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return telemetryCommand(ctx, args, stdout, stderr)
 	case "push":
 		return pushCommand(args, stdout, stderr)
+	case "flags":
+		return flagsCommand(args, stdout, stderr)
 	}
 	if run := registry.Commands()[cmd]; run != nil {
 		return run(ctx, args, stdout, stderr)
 	}
 	names := append([]string{"serve", "dev", "migrate", "test", "check", "openapi", "topics",
-		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move", "context move", "replay", "entity correct", "query", "call", "debug", "usage report", "push keys"}, commandNames()...)
+		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move", "context move", "replay", "entity correct", "query", "call", "debug", "usage report", "push keys", "flags"}, commandNames()...)
 	fmt.Fprintf(stderr, "reasonrd: unknown command %q (%s)\n", cmd, strings.Join(names, ", "))
 	return 2
 }
@@ -786,6 +793,15 @@ func loadConfig(path string) (*config.Config, error) {
 	}
 	if _, err := registry.Kind(cfg.Engine); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(cfg.Flags) > 0 {
+		// The configuration's flags, then REASONR_FLAGS over them.
+		for _, name := range flags.Apply(cfg.Flags) {
+			fmt.Fprintf(os.Stderr, "reasonrd: %s: framework.flags: no flag %s in this binary (removed, or a typo)\n", path, name)
+		}
+		if err := applyEnvFlags(os.Stderr); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }

@@ -169,10 +169,16 @@ var (
 	_ kind.StateTransfer   = (*tenantMain)(nil)
 	_ kind.ContextTransfer = (*tenantMain)(nil)
 	_ kind.EntitySink      = (*tenantMain)(nil)
+	_ kind.BatchReader     = (*tenantMain)(nil)
 )
 
 func (m *tenantMain) Load(ctx context.Context, t port.Tenant, a *reasonr.Arena, typ reasonr.TypeRef, id reasonr.Value) (reasonr.Record, uint64, bool, error) {
 	return m.For(t).Load(ctx, t, a, typ, id)
+}
+
+// LoadMany loads records through the tenant's store (kind.BatchReader).
+func (m *tenantMain) LoadMany(ctx context.Context, t port.Tenant, a *reasonr.Arena, keys []kind.EntityState) ([]kind.EntityState, error) {
+	return kind.LoadMany(ctx, m.For(t), t, a, keys)
 }
 
 func (m *tenantMain) Find(ctx context.Context, t port.Tenant, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error) {

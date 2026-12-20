@@ -43,6 +43,69 @@ func (s *Store) Load(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 	return rows[0].State.Record(), r.Version, true, nil
 }
 
+// LoadMany loads records by identifier (kind.BatchReader, compiler plan
+// 0056): with port.LoadRows on and a store that is a port.RowBatchReader, a
+// round trip per type and thousand rows; otherwise one by one.
+func (s *Store) LoadMany(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, keys []kind.EntityState) ([]kind.EntityState, error) {
+	br, ok := s.db.(port.RowBatchReader)
+	if !ok || !port.LoadRows.Enabled() {
+		return kind.LoadEach(ctx, s, tenant, a, keys)
+	}
+	m, err := s.model(tenant)
+	if err != nil {
+		return nil, err
+	}
+	// The keys by type, in the order the types first come.
+	var types []reasonr.TypeRef
+	byType := map[reasonr.TypeRef][]int{}
+	for i, k := range keys {
+		if _, ok := byType[k.Type]; !ok {
+			types = append(types, k.Type)
+		}
+		byType[k.Type] = append(byType[k.Type], i)
+	}
+	found := make([]*kind.EntityState, len(keys))
+	for _, t := range types {
+		tb, err := m.table(t)
+		if err != nil {
+			return nil, err
+		}
+		idx := byType[t]
+		ids := make([]port.Scalar, len(idx))
+		for j, i := range idx {
+			if ids[j], err = m.idScalar(tb, a, keys[i].ID); err != nil {
+				return nil, err
+			}
+		}
+		rows, err := br.LoadRows(ctx, tenant, &tb.port, ids)
+		if err != nil {
+			return nil, err
+		}
+		dec, err := m.decodeRows(ctx, s.ring.Sealer(tenant), tb, a, rows)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.sumShards(ctx, s.db, tenant, m, tb, a, dec); err != nil {
+			return nil, err
+		}
+		// The rows come in the order asked, a missing one left out.
+		r := 0
+		for j, i := range idx {
+			if r < len(rows) && port.ScalarKey(rows[r].ID) == port.ScalarKey(ids[j]) {
+				found[i] = &kind.EntityState{Type: t, ID: keys[i].ID, State: dec[r].State.Record(), Version: rows[r].Version}
+				r++
+			}
+		}
+	}
+	out := make([]kind.EntityState, 0, len(keys))
+	for _, f := range found {
+		if f != nil {
+			out = append(out, *f)
+		}
+	}
+	return out, nil
+}
+
 // NextSequence allocates n sequence numbers (port.UnitStore).
 func (s *Store) NextSequence(ctx context.Context, tenant port.Tenant, t reasonr.TypeRef, n int) (int64, error) {
 	m, err := s.model(tenant)

@@ -414,16 +414,9 @@ func (m *mover) catchUp(ctx context.Context, after, upto port.Position) (int, er
 				if first != nil {
 					continue
 				}
-				var batch []kind.EntityState
-				for _, id := range p.ids {
-					st, version, exists, err := m.src.Load(ctx, m.tenant, p.a, id.Type, id.ID)
-					if err != nil {
-						first = err
-						break
-					}
-					if exists {
-						batch = append(batch, kind.EntityState{Type: id.Type, ID: id.ID, State: st, Version: version})
-					}
+				batch, err := kind.LoadMany(ctx, m.src, m.tenant, p.a, p.ids)
+				if err != nil {
+					first = err
 				}
 				if first == nil && len(batch) > 0 {
 					first = sink.PutEntities(ctx, m.tenant, p.a, batch)

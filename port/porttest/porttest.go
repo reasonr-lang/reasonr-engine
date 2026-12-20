@@ -80,6 +80,10 @@ func table(l *port.Layout, typ string) *port.Table {
 
 // RunStore runs the suites of every byte-level store port s implements.
 func RunStore(t *testing.T, open Open) {
+	EachFlag(t, func(t *testing.T) { runStore(t, open) })
+}
+
+func runStore(t *testing.T, open Open) {
 	probe := open(t)
 	run := func(name string, ok bool, f func(t *testing.T, open Open)) {
 		if ok {
@@ -100,9 +104,11 @@ func RunStore(t *testing.T, open Open) {
 	_, forget := probe.(port.ForgetLog)
 	_, transfer := probe.(port.Transfer)
 	_, sink := probe.(port.RowSink)
+	_, batch := probe.(port.RowBatchReader)
 	run("Schemas", schemas, RunSchemas)
 	run("Rows", rows && schemas, RunRows)
 	run("Find", rows && schemas, RunFind)
+	run("LoadRows", rows && schemas && batch, RunLoadRows)
 	run("Timers", rows && schemas && timers, RunTimers)
 	run("Outbox", rows && schemas && outbox, RunOutbox)
 	run("Requests", rows && schemas && requests, RunRequests)

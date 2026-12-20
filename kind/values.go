@@ -28,6 +28,38 @@ type Reader interface {
 	Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error)
 }
 
+// BatchReader loads many records by identifier at once (compiler plan
+// 0056): a store's round trip per type and batch where it can. keys carry
+// the type and identifier (in the arena a); the answer is in their order,
+// a missing record left out.
+type BatchReader interface {
+	LoadMany(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, keys []EntityState) ([]EntityState, error)
+}
+
+// LoadMany loads the records of keys through r's BatchReader, or one by
+// one where r has none.
+func LoadMany(ctx context.Context, r Reader, tenant port.Tenant, a *reasonr.Arena, keys []EntityState) ([]EntityState, error) {
+	if br, ok := r.(BatchReader); ok {
+		return br.LoadMany(ctx, tenant, a, keys)
+	}
+	return LoadEach(ctx, r, tenant, a, keys)
+}
+
+// LoadEach loads the records of keys one by one: BatchReader's old path.
+func LoadEach(ctx context.Context, r Reader, tenant port.Tenant, a *reasonr.Arena, keys []EntityState) ([]EntityState, error) {
+	out := make([]EntityState, 0, len(keys))
+	for _, k := range keys {
+		st, version, exists, err := r.Load(ctx, tenant, a, k.Type, k.ID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			out = append(out, EntityState{Type: k.Type, ID: k.ID, State: st, Version: version})
+		}
+	}
+	return out, nil
+}
+
 // StoreStreams is a main store of bounded contexts with stores of their
 // own (compiler plan 0050): each store's effect stream by its number, 0 —
 // the default store's; a position it gives names its store

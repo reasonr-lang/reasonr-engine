@@ -241,6 +241,20 @@ func TestFanoutRate(t *testing.T) {
 	}
 }
 
+// TestFrameworkFlags: framework.flags sets the framework's run-time flags
+// by name (compiler plan 0056).
+func TestFrameworkFlags(t *testing.T) {
+	c, err := Decode([]byte("framework:\n  flags: { port.loadRows: true, other.flag: false }\n"))
+	if err != nil || !c.Flags["port.loadRows"] || c.Flags["other.flag"] || len(c.Flags) != 2 {
+		t.Fatalf("framework.flags: %v %v", c.Flags, err)
+	}
+	for _, bad := range []string{"framework: { flags: [port.loadRows] }\n", "framework: { flags: { port.loadRows: yes please } }\n", "framework: { tags: {} }\n"} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
+
 // TestContextMain: contexts as a map names a bounded context's own main
 // store and the contexts this process does not serve (compiler plan 0050).
 func TestContextMain(t *testing.T) {

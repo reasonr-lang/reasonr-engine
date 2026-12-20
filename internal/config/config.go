@@ -138,6 +138,9 @@ type Config struct {
 	// 0054): the assistant's prompts, the agents' tool results; nil — not
 	// configured (mask, but in test mode).
 	Egress *Egress
+	// Flags are the framework's run-time flags (framework.flags, compiler
+	// plan 0056) by name; REASONR_FLAGS applies after them.
+	Flags map[string]bool
 	// FanoutRate is the rows a second each tenant's fan-outs run at
 	// (fanout.rate, compiler plan 0049); 0 — as fast as the timers fire.
 	FanoutRate float64
@@ -253,7 +256,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress", "framework"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -660,6 +663,24 @@ func Decode(data []byte) (*Config, error) {
 		}
 		eg.Recognizer = n.Get("recognizer")
 		c.Egress = eg
+	}
+	if n := root.Get("framework"); n != nil {
+		if err := n.Only("flags"); err != nil {
+			return nil, err
+		}
+		if f := n.Get("flags"); f != nil {
+			if f.Kind != Map {
+				return nil, errAt(f.Line, "framework.flags: expected a map of flags, {port.loadRows: true}")
+			}
+			c.Flags = map[string]bool{}
+			for _, name := range f.Keys {
+				on, err := f.Bool(name, false)
+				if err != nil {
+					return nil, err
+				}
+				c.Flags[name] = on
+			}
+		}
 	}
 	if n := root.Get("fanout"); n != nil {
 		if err := n.Only("rate"); err != nil {

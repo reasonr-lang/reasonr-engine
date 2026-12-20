@@ -5,6 +5,7 @@ package transfer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -62,17 +63,20 @@ func Entities(ctx context.Context, src kind.Reader, s *reasonr.Schema, tenant po
 		if err != nil {
 			return fmt.Errorf("%s: %w", ti.Name, err)
 		}
-		var batch []kind.EntityState
+		var keys []kind.EntityState
 		for _, rec := range a.Elems(rows.Records) {
 			fields := a.Elems(rec)
-			id := fields[len(fields)-1]
-			st, version, exists, err := src.Load(ctx, tenant, a, ti.Ref, id)
+			keys = append(keys, kind.EntityState{Type: ti.Ref, ID: fields[len(fields)-1]})
+		}
+		// A store's round trip per thousand rows with port.LoadRows on, a
+		// row's otherwise (compiler plan 0056).
+		var batch []kind.EntityState
+		for part := range slices.Chunk(keys, 1000) {
+			got, err := kind.LoadMany(ctx, src, tenant, a, part)
 			if err != nil {
 				return fmt.Errorf("%s: %w", ti.Name, err)
 			}
-			if exists {
-				batch = append(batch, kind.EntityState{Type: ti.Ref, ID: id, State: st, Version: version})
-			}
+			batch = append(batch, got...)
 		}
 		if len(batch) > 0 {
 			if err := each(a, batch); err != nil {
