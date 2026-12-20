@@ -291,6 +291,10 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 1
 	}
+	if err := setExecutions(c.models, c.cfg.TenantExecution, c.log); err != nil {
+		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
+		return 1
+	}
 	models := map[string]*reasonr.Model{}
 	for _, mi := range c.models {
 		models[mi.name] = mi.model
@@ -781,6 +785,38 @@ func loadModels(dir string, tenants map[string]string, test bool, real []string,
 		programs.Set(port.Tenant(tenant), mi.model)
 	}
 	return mod, programs, models, nil
+}
+
+// setExecutions sets how each model's program runs (tenants.<t>.execution,
+// compiler plan 0055). The tenants of a model ask for one; a program whose
+// compiled code this binary does not link runs on the interpreter.
+func setExecutions(models []*modelInfo, by map[string]string, log *slog.Logger) error {
+	for _, mi := range models {
+		want, from := "", ""
+		for _, t := range mi.tenants {
+			e := by[string(t)]
+			if e == "" {
+				continue
+			}
+			if want != "" && e != want {
+				return fmt.Errorf("tenants %s and %s run model %s and ask for different executions (%s, %s)", from, t, mi.name, want, e)
+			}
+			want, from = e, string(t)
+		}
+		if want == "" {
+			continue
+		}
+		e, err := reasonr.ParseExecution(want)
+		if err != nil {
+			return err
+		}
+		if err := mi.model.SetExecution(e); err != nil {
+			log.Warn("the model runs on the interpreter", "model", mi.name, "execution", want, "error", err.Error())
+			continue
+		}
+		log.Info("the model runs "+want, "model", mi.name)
+	}
+	return nil
 }
 
 // loadConfig reads engine.yaml and checks that its engine kind is linked

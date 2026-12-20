@@ -23,6 +23,9 @@ import (
 type Options struct {
 	Run              *regexp.Regexp // only the tests with a matching name; nil — all
 	CheckDeterminism bool           // run each command twice and compare
+	// Execution is how the models run (compiler plan 0055): their compiled
+	// code, or both compared; the interpreter by default.
+	Execution reasonr.Execution
 	// Backend is the engine store of each test; nil — in memory.
 	Backend func(kind.Catalog) memory.Backend
 	// Drivers are the drivers of each test's runs in order (--driver);

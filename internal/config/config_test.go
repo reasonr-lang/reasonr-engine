@@ -272,3 +272,18 @@ func TestContextMain(t *testing.T) {
 		t.Fatal("an unknown key of a context is accepted")
 	}
 }
+
+// TestExecution: tenants.<t>.execution says how a tenant's model runs
+// (compiler plan 0055).
+func TestExecution(t *testing.T) {
+	c, err := Decode([]byte("tenants:\n  default: {execution: compiled}\n  demo: {demo: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TenantExecution["default"] != "compiled" || c.TenantExecution["demo"] != "" {
+		t.Fatalf("executions: %v", c.TenantExecution)
+	}
+	if _, err := Decode([]byte("tenants:\n  default: {execution: jit}\n")); err == nil || !strings.Contains(err.Error(), "interpreted, compiled or differential") {
+		t.Fatalf("an unknown execution: %v", err)
+	}
+}

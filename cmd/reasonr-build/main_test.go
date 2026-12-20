@@ -220,3 +220,39 @@ func TestManifestErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestCompiledOverlay: --compiled puts the programs' Go files into the
+// interpreter's package of the compiler module the build resolved, by an
+// overlay (compiler plan 0055).
+func TestCompiledOverlay(t *testing.T) {
+	compiled, build := t.TempDir(), t.TempDir()
+	for _, f := range []string{"zz_c1_0000.go", "zz_c2_0000.go"} {
+		if err := os.WriteFile(filepath.Join(compiled, f), []byte("package vm\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manifest{Compiled: compiled}
+	gocmd := func(args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "list -m -f {{.Dir}} github.com/tycheg/reasonr-compiler" {
+			t.Fatalf("go %v", args)
+		}
+		return []byte("/cache/reasonr-compiler@v0.7.11\n"), nil
+	}
+	path, err := m.overlay(build, gocmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"zz_c1_0000.go", "zz_c2_0000.go"} {
+		want := `"/cache/reasonr-compiler@v0.7.11/internal/runtime/vm/` + f + `":"` + filepath.Join(compiled, f) + `"`
+		if !strings.Contains(string(b), want) {
+			t.Errorf("overlay %s has no %s", b, want)
+		}
+	}
+	if _, err := (&Manifest{Compiled: build}).overlay(build, gocmd); err == nil {
+		t.Error("a directory without Go files is accepted")
+	}
+}

@@ -110,6 +110,10 @@ type Config struct {
 	ContextPeers map[string]string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
+	// TenantExecution is how a tenant's model runs (tenants.<t>.execution,
+	// compiler plan 0055): interpreted (the default), compiled — its
+	// compiled code linked into the binary, differential — both, compared.
+	TenantExecution map[string]string
 	// TenantThemes are the brands of the tenants' apps (compiler plan 0053,
 	// U3): by tenant, by app ("" for every app), a theme of ui.themes.
 	TenantThemes map[string]map[string]string
@@ -498,8 +502,19 @@ func Decode(data []byte) (*Config, error) {
 		c.Tenants = map[string]string{}
 		for i, name := range t.Keys {
 			v := t.Values[i]
-			if err := v.Only("extension", "demo", "analytics", "main", "theme"); err != nil {
+			if err := v.Only("extension", "demo", "analytics", "main", "theme", "execution"); err != nil {
 				return nil, err
+			}
+			if ex, err := v.String("execution", ""); err != nil {
+				return nil, err
+			} else if ex != "" {
+				if ex != "interpreted" && ex != "compiled" && ex != "differential" {
+					return nil, errAt(v.Line, "tenants.%s.execution: interpreted, compiled or differential, not %q", name, ex)
+				}
+				if c.TenantExecution == nil {
+					c.TenantExecution = map[string]string{}
+				}
+				c.TenantExecution[name] = ex
 			}
 			ext, err := v.String("extension", "")
 			if err != nil {
