@@ -419,7 +419,9 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		cfg.Contexts = servedContexts(programs, cfg.ContextMain, cfg.ContextsOff)
 	}
 	e.served, e.events = cfg.Contexts, cfg.Events != ""
-	e.usageOff, e.usageWindow = cfg.UsageOff, cfg.UsageWindow
+	// Test mode records no usage unless telemetry.usage asks for it: the
+	// bits cost a model's tests time and say nothing of production.
+	e.usageOff, e.usageWindow = cfg.UsageOff || opts.Test && !cfg.UsageSet, cfg.UsageWindow
 	if j, ok := stores[cfg.Events].(callJournal); ok && cfg.Events != "" && !cfg.CallsOff {
 		e.calls, e.callsRetention = j, cfg.CallsRetention
 	}

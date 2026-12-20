@@ -127,8 +127,10 @@ type Config struct {
 	CallsRetention time.Duration
 	// UsageOff turns the usage bits off (telemetry.usage: off, plan 0051,
 	// G6); UsageWindow is the window of the report (telemetry.usage.window,
-	// 30 days by default).
+	// 30 days by default). UsageSet: telemetry.usage is written — test mode
+	// records no usage unless it is.
 	UsageOff    bool
+	UsageSet    bool
 	UsageWindow time.Duration
 	Limits      Limits
 	// SLO are the environment's default objectives (compiler plan 0048,
@@ -620,6 +622,7 @@ func Decode(data []byte) (*Config, error) {
 		if c.UsageOff, err = onOff("usage", "window", &c.UsageWindow); err != nil {
 			return nil, err
 		}
+		c.UsageSet = t.Get("usage") != nil
 		if l := t.Get("logs"); l != nil {
 			if err := l.Only("format", "level"); err != nil {
 				return nil, err
