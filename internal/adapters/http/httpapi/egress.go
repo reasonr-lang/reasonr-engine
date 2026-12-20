@@ -63,7 +63,7 @@ func (s *Server) maskTool(ctx context.Context, g *egress.Session, sc *reasonr.Sc
 		masked[k] = v
 	}
 	if raw, ok := out["result"].(json.RawMessage); ok && mi != nil && mi.Result != nil {
-		m, err := g.Value(ctx, sc, *mi.Result, raw, mi.SensitiveResult...)
+		m, err := g.Answer(ctx, sc, *mi.Result, raw, mi.SensitiveResult, mi.FreeTextResult)
 		if err != nil {
 			return nil, err
 		}

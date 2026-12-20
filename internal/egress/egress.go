@@ -142,6 +142,12 @@ func (s *Session) Allowed() bool { return s.g.mode() == Allow }
 // value though their type does not mark them: a query's answer's
 // (MethodInfo.SensitiveResult).
 func (s *Session) Value(ctx context.Context, sc *reasonr.Schema, t reasonr.Type, raw []byte, carry ...string) ([]byte, error) {
+	return s.Answer(ctx, sc, t, raw, carry, nil)
+}
+
+// Answer is Value with the fields known to carry free text too (a query's
+// FreeTextResult): scanned as @freetext fields are.
+func (s *Session) Answer(ctx context.Context, sc *reasonr.Schema, t reasonr.Type, raw []byte, carry, text []string) ([]byte, error) {
 	if s.Allowed() || len(raw) == 0 {
 		return raw, nil
 	}
@@ -149,9 +155,12 @@ func (s *Session) Value(ctx context.Context, sc *reasonr.Schema, t reasonr.Type,
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return raw, nil
 	}
-	w := &walker{s: s, sc: sc, carry: map[string]bool{}}
+	w := &walker{s: s, sc: sc, carry: map[string]bool{}, text: map[string]bool{}}
 	for _, f := range carry {
 		w.carry[f] = true
+	}
+	for _, f := range text {
+		w.text[f] = true
 	}
 	v, err := w.walk(ctx, t, v)
 	if err != nil {
@@ -174,6 +183,7 @@ type walker struct {
 	s     *Session
 	sc    *reasonr.Schema
 	carry map[string]bool
+	text  map[string]bool
 }
 
 func (w *walker) fields(ctx context.Context, owner, full string, fields []reasonr.FieldInfo, v map[string]any) (map[string]any, error) {
@@ -202,6 +212,8 @@ func (w *walker) field(ctx context.Context, owner, full string, f *reasonr.Field
 		return w.s.marked(owner+"."+f.Name, x)
 	case f.FreeText != nil:
 		return w.s.freeValue(ctx, x, f.FreeText.Patterns)
+	case w.text[full+"."+f.Name]:
+		return w.s.freeValue(ctx, x, nil)
 	}
 	return w.walk(ctx, f.Type, x)
 }

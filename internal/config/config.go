@@ -651,7 +651,7 @@ func Decode(data []byte) (*Config, error) {
 		if eg.Kinds, err = n.Strings("kinds"); err != nil {
 			return nil, err
 		}
-		th, err := n.String("threshold", "0.5")
+		th, err := n.String("threshold", "0.35")
 		if err != nil {
 			return nil, err
 		}

@@ -1533,7 +1533,7 @@ func BuildEgress(eg *config.Egress, deps registry.Deps, test bool) (*egress.Guar
 		if test {
 			return nil, nil
 		}
-		eg = &config.Egress{Mode: egress.Mask, Threshold: 0.5}
+		eg = &config.Egress{Mode: egress.Mask, Threshold: 0.35}
 	}
 	g := &egress.Guard{Mode: eg.Mode, Kinds: eg.Kinds, Threshold: eg.Threshold, Log: deps.Logger}
 	if deps.Metrics != nil {

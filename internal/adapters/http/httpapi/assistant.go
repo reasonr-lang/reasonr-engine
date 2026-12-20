@@ -373,7 +373,7 @@ func (as *Assistant) withModel(s *Server, r *http.Request, tenant port.Tenant, s
 func refused(err error) (chatReply, error) {
 	var b *egress.Blocked
 	if errors.As(err, &b) {
-		return chatReply{Reply: "The policy forbids sending " + b.Kind + " to the assistant's language model: nothing was sent."}, nil
+		return chatReply{Reply: "The policy forbids sending " + b.Kind + " to the assistant's language model: it was not sent."}, nil
 	}
 	return chatReply{}, err
 }
