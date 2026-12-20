@@ -50,7 +50,7 @@ func (e *Engine) Correct(ctx context.Context, o CorrectOptions) (port.Position, 
 		return 0, fmt.Errorf("%s is no aggregate or actor of the model", o.Type)
 	}
 	ev := ti.Method(reasonr.CorrectedEvent)
-	if ev == nil {
+	if ev == nil || slices.Contains(ti.Marks, "nocorrect") {
 		return 0, fmt.Errorf("%s is marked @nocorrect: an operator corrects none of its records", ti.Name)
 	}
 	vals := codecs.JSONOf(s, codecs.Options{})

@@ -570,3 +570,27 @@ type HistoryArchive interface {
 	// numbers.
 	ArchivedEvents(ctx context.Context, tenant Tenant, fn func(EventRecord) error) error
 }
+
+// UsageStore keeps which parts of each program ran (compiler plan 0051,
+// G6): per program (its hash), its units' names once, and per period — a
+// day, or a month past the window — the bits of the units that ran,
+// OR-ed by every process's flush.
+type UsageStore interface {
+	// PutUsageBits ORs bits into the program's row of the day; units are the
+	// program's units' names as JSON, kept the first time.
+	PutUsageBits(ctx context.Context, program string, day time.Time, units []byte, bits []byte) error
+	// UsageBits are the rows of the periods from since on, and the programs'
+	// units.
+	UsageBits(ctx context.Context, since time.Time) ([]UsageRow, map[string][]byte, error)
+	// MergeUsageBits merges the days before the moment into their months.
+	MergeUsageBits(ctx context.Context, before time.Time) error
+}
+
+// UsageRow is a program's bits of a period: Day is its first day, Month
+// whether it is a month's.
+type UsageRow struct {
+	Program string
+	Day     time.Time
+	Month   bool
+	Bits    []byte
+}

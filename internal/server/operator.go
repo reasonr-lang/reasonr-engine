@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tycheg/reasonr-engine/internal/host"
 	"github.com/tycheg/reasonr-engine/port"
@@ -157,4 +160,66 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 		rest = append(rest, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+}
+
+// usageCommand is reasonrd usage report (compiler plan 0051, G6): the
+// parts of the program that never ran in the window, by bounded context,
+// file and line; those younger than the window and those marked @rarely
+// apart.
+func usageCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	usage := `reasonrd usage report --config engine.yaml --model <dir> [--tenant t] [--window 30d] [--format text|json]`
+	if len(args) == 0 || args[0] != "report" {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	o := newOperatorFlags("reasonrd usage report", stderr)
+	var window, format string
+	o.fs.StringVar(&window, "window", "", "the window: units that ran in none of it are unused (telemetry.usage.window by default)")
+	o.fs.StringVar(&format, "format", "text", "text or json")
+	rest, err := parseInterleaved(o.fs, args[1:])
+	if err != nil || o.model == "" || len(rest) > 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	var w time.Duration
+	if window != "" {
+		if days, ok := strings.CutSuffix(window, "d"); ok {
+			n, err := strconv.Atoi(days)
+			if err != nil || n <= 0 {
+				fmt.Fprintln(stderr, "reasonrd usage report: --window: 30d, 12h")
+				return 2
+			}
+			w = time.Duration(n) * 24 * time.Hour
+		} else if w, err = time.ParseDuration(window); err != nil {
+			fmt.Fprintln(stderr, "reasonrd usage report: --window: 30d, 12h")
+			return 2
+		}
+	}
+	t, code := openTool(ctx, "usage report", o.config, o.model, false, stderr)
+	if t == nil {
+		return code
+	}
+	defer t.Engine.Close()
+	rep, err := t.Engine.Usage(ctx, port.Tenant(o.tenant), w)
+	if err != nil {
+		fmt.Fprintf(stderr, "reasonrd usage report: %v\n", err)
+		return 1
+	}
+	if format == "json" {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+		return 0
+	}
+	fmt.Fprintf(stdout, "Never ran in the last %s (%d):\n", rep.Window, len(rep.Unused))
+	for _, u := range rep.Unused {
+		fmt.Fprintf(stdout, "  %s:%d %s %s\n", u.File, u.Line, u.Kind, u.Name)
+	}
+	if len(rep.Young) > 0 {
+		fmt.Fprintf(stdout, "Too young to tell (%d): newer than the window\n", len(rep.Young))
+	}
+	for _, u := range rep.Rarely {
+		fmt.Fprintf(stdout, "  rarely %s %s — %s (ran: %v)\n", u.Kind, u.Name, u.Reason, u.Used)
+	}
+	return 0
 }

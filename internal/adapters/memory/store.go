@@ -56,7 +56,9 @@ type Store struct {
 
 	// fences are the tenants this main store holds or that left it, by the
 	// store each went to (compiler plan 0047, A8).
-	fences map[port.Tenant]string
+	fences     map[port.Tenant]string
+	usage      map[usageKey][]byte // the usage bits (plan 0051)
+	usageUnits map[string][]byte
 }
 
 var (

@@ -68,6 +68,9 @@ type Engine struct {
 	// 0051, G1), kept for callsRetention; nil — none.
 	calls          callJournal
 	callsRetention time.Duration
+	// usageOff and usageWindow are telemetry.usage (plan 0051, G6).
+	usageOff    bool
+	usageWindow time.Duration
 	// remote are the bounded contexts of other processes whose events come
 	// from the bus (contexts.<C>.bus); busIn reads it, by busTemplate
 	// (plan 0050, C2). contextMain is contexts.<C>.main.
@@ -396,6 +399,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		cfg.Contexts = servedContexts(programs, cfg.ContextMain, cfg.ContextsOff)
 	}
 	e.served, e.events = cfg.Contexts, cfg.Events != ""
+	e.usageOff, e.usageWindow = cfg.UsageOff, cfg.UsageWindow
 	if j, ok := stores[cfg.Events].(callJournal); ok && cfg.Events != "" && !cfg.CallsOff {
 		e.calls, e.callsRetention = j, cfg.CallsRetention
 	}
@@ -980,6 +984,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 	}
 	if slices.Contains(roles, "dispatch") && e.calls != nil {
 		start("calls", e.sweepCalls)
+	}
+	if e.usageStore() != nil && (slices.Contains(roles, "api") || slices.Contains(roles, "dispatch") || slices.Contains(roles, "timers")) {
+		start("usage", e.flushUsage)
 	}
 	if slices.Contains(roles, "dispatch") && e.Bus != nil {
 		start("bus", e.Bus.Run)

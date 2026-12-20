@@ -2,9 +2,11 @@ package host_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 
@@ -102,5 +104,62 @@ func TestOperatorTools(t *testing.T) {
 	if _, err := e.Correct(ctx, host.CorrectOptions{Tenant: port.DefaultTenant, Type: "Ledger", ID: note, Set: map[string]string{"sum": "5"},
 		Reason: "no", Operator: "ann"}); err == nil || !strings.Contains(err.Error(), "@nocorrect") {
 		t.Errorf("a @nocorrect type corrected: %v", err)
+	}
+}
+
+// TestUsageReport: the parts of the program that ran are flushed to the
+// store (compiler plan 0051, G6); in the window a part that never ran is
+// unused, one younger than the window too young to tell.
+func TestUsageReport(t *testing.T) {
+	mod, err := reasonr.LoadFS(fstest.MapFS{"m.rr": {Data: []byte(operatorModel)}}, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := mod.Build(reasonr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := kernel.NewPrograms()
+	p.Set(port.DefaultTenant, m)
+	e, err := build(t, "stores:\n  main: { type: memory }\nstate: main\n", p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := context.Background()
+	m.EnableUsage()
+	if _, err := e.CallAs(ctx, host.CallOptions{Tenant: port.DefaultTenant, Roles: []string{"admin"}, Target: "Note:11111111-1111-1111-1111-111111111111.Write",
+		Args: `{"body":"x"}`, Operator: "ann"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.FlushUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := e.Usage(ctx, port.DefaultTenant, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(us []reasonr.UsageUnit, name string) bool {
+		for _, u := range us {
+			if u.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if has(rep.Unused, "Note.Write") || has(rep.Young, "Note.Write") || !has(rep.Young, "Ledger.Add") {
+		t.Fatalf("today: %+v", rep)
+	}
+	// The program has run for the whole window: what never ran is unused.
+	us := e.Store.(port.UsageStore)
+	units, _ := json.Marshal(m.EnableUsage().Units())
+	if err := us.PutUsageBits(ctx, m.ProgramHash(), time.Now().AddDate(0, 0, -29), units, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err = e.Usage(ctx, port.DefaultTenant, 30*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if !has(rep.Unused, "Ledger.Add") || !has(rep.Unused, "Ledger.added") || has(rep.Unused, "Note.Write") {
+		t.Fatalf("after a month: %+v", rep)
 	}
 }
