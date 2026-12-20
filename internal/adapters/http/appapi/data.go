@@ -303,8 +303,11 @@ func allowed(sc *reasonr.Schema, mi *reasonr.MethodInfo, c reasonr.Caller) bool 
 				return true
 			}
 			// An actor of another bounded context that acts as this actor
-			// by an ACL (actor Auth.User as Customer, RFC §23.2).
-			if ti := sc.Type(acc.Actor); ti != nil && ti.ActsAs(c.Actor) {
+			// by an ACL (actor Auth.User as Customer, RFC §23.2), or by a
+			// field of it (actor Customer = Auth.User by account, compiler
+			// plan 0050): the engine finds the customer, and a user with
+			// none gets the query's or command's own answer.
+			if ti := sc.Type(acc.Actor); ti != nil && (ti.ActsAs(c.Actor) || ti.By(c.Actor) != nil) {
 				return true
 			}
 		case reasonr.AccessRole:
