@@ -16,6 +16,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/dispatch"
 	"github.com/tycheg/reasonr-engine/internal/features"
 	"github.com/tycheg/reasonr-engine/internal/kernel"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/pii"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
@@ -45,10 +46,27 @@ func PortConfig(c *config.Config) *kind.Config {
 		Tenants: c.Tenants, Limits: kind.Limits(c.Limits), Projections: c.Projections, Events: c.Events, Analytics: c.Analytics,
 		TenantAnalytics: c.TenantAnalytics, TenantMain: c.TenantMain}
 }
-func (h *hostOf) Settings() *port.Node                   { return h.cfg.Settings }
-func (h *hostOf) Test() bool                             { return h.opts.Test }
-func (h *hostOf) Log() *slog.Logger                      { return h.e.Log }
-func (h *hostOf) Metrics() port.Metrics                  { return h.metrics }
+func (h *hostOf) Settings() *port.Node { return h.cfg.Settings }
+func (h *hostOf) Test() bool           { return h.opts.Test }
+func (h *hostOf) Log() *slog.Logger    { return h.e.Log }
+func (h *hostOf) Counter(name string) port.Counter {
+	if h.metrics == nil {
+		return obs.Discard
+	}
+	return obs.CounterOf(h.metrics, name)
+}
+func (h *hostOf) Gauge(name string) port.Gauge {
+	if h.metrics == nil {
+		return obs.Discard
+	}
+	return obs.GaugeOf(h.metrics, name)
+}
+func (h *hostOf) Histogram(name string) port.Histogram {
+	if h.metrics == nil {
+		return obs.Discard
+	}
+	return obs.HistogramOf(h.metrics, name)
+}
 func (h *hostOf) Models() map[string]reasonr.Interpreter { return h.opts.Models }
 func (h *hostOf) Programs() kind.Programs                { return h.e.Programs }
 func (h *hostOf) Store(name string) any                  { return h.e.Stores[name] }
@@ -82,7 +100,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 	kc := h.kc
 	return kind.KernelConfig{Programs: kc.Programs, Store: kc.Store, Async: kc.Async, Timers: kc.Timers, Hub: kc.Hub, Clock: kc.Clock,
 		UUID: kc.UUID, Retries: kc.Retries, ConsistencyWait: kc.ConsistencyWait, IdempotencyTTL: kc.IdempotencyTTL, Contexts: kc.Contexts, ContextsOf: kc.ContextsOf,
-		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Metrics: kc.Metrics, Tracer: kc.Tracer, Features: kc.Features, External: kc.External, Files: kc.Files,
+		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Features: kc.Features, External: kc.External, Files: kc.Files,
 		Events: kc.Events, Analytics: kc.Analytics, AnalyticsPage: kc.AnalyticsPage, AnalyticsStream: kc.AnalyticsStream}
 }
 
@@ -90,6 +108,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 // objectives and fan-out rate (port.Host.NewKernel).
 func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
 	kc := kernelConfig(c)
+	kc.Metrics, kc.Tracer = h.metrics, h.e.Tracer
 	kc.SLO, kc.FanoutRate, kc.ContextMain, kc.ContextPlace = h.cfg.SLO, h.cfg.FanoutRate, h.cfg.ContextMain, h.e.contextPlace()
 	kc.JournalCalls = h.e.calls != nil
 	return kernel.New(kc)
@@ -101,7 +120,7 @@ func NewKernel(c kind.KernelConfig) (kind.Kernel, error) { return kernel.New(ker
 func kernelConfig(c kind.KernelConfig) kernel.Config {
 	return kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
 		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts, ContextsOf: c.ContextsOf,
-		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Tracer: c.Tracer, Features: c.Features, Changes: c.Changes,
+		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Features: c.Features, Changes: c.Changes,
 		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream}
 }
 

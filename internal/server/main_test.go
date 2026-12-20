@@ -15,8 +15,8 @@ import (
 
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/internal/host"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	plugin "github.com/tycheg/reasonr-engine/port/registry"
 )
 

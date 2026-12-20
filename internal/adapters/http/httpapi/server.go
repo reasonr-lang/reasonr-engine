@@ -26,10 +26,10 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/codecs"
 	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
+	"github.com/tycheg/reasonr-engine/internal/obs"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/kind"
-	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 

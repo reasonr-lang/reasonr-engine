@@ -260,3 +260,12 @@ func WithTenants(m port.Metrics) port.Metrics { return tenantLabels{m} }
 type tenantLabels struct{ port.Metrics }
 
 func (tenantLabels) TenantLabels() bool { return true }
+
+// Discard counts nothing: the metrics of a process without telemetry.metrics.
+var Discard discard
+
+type discard struct{}
+
+func (discard) Add(float64, ...string)     {}
+func (discard) Set(float64, ...string)     {}
+func (discard) Observe(float64, ...string) {}
