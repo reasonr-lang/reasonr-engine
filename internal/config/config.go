@@ -238,6 +238,16 @@ func (c *Config) Listen(addr string) error {
 	return errors.New("the ingress has no type: http entry")
 }
 
+// MetricsListen sets telemetry.metrics.listen (reasonrd serve
+// --metrics-listen): the metrics of several processes on one host.
+func (c *Config) MetricsListen(addr string) error {
+	if c.Metrics == nil || Type(c.Metrics) != "prometheus" {
+		return errors.New("telemetry.metrics is not type: prometheus")
+	}
+	c.Metrics.Set("listen", scalar(addr))
+	return nil
+}
+
 func scalar(s string) *Node { return &Node{Kind: Scalar, Value: s} }
 
 func typeNode(t string) *Node {
