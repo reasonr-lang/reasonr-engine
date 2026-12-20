@@ -7,6 +7,7 @@ import (
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/codecs"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
 	"github.com/tycheg/reasonr-engine/kind"
@@ -184,6 +185,7 @@ func (j *Events) append(units []kind.CommittedUnit, sealed [][]byte) {
 		}
 		a := reasonr.NewArena()
 		cu := kind.CommittedUnit{Tenant: u.Tenant, Position: u.Position, At: u.At, Arena: a, By: u.By}
+		cu.Call = copyUnitCall(a, u.Arena, nil, u.Call, true) // its personal arguments none
 		for _, ee := range u.Entities {
 			ee.ID = a.Copy(u.Arena, ee.ID)
 			evs := make([]reasonr.Event, len(ee.Events))
@@ -271,4 +273,78 @@ func (c *Clock) Set(t port.Tenant, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now[t] = now.UTC()
+}
+
+var _ kind.CallJournal = (*Events)(nil)
+
+// Calls reads the journaled calls (kind.CallJournal, compiler plan 0051):
+// the memory journal keeps their personal arguments as none. A query by
+// entity compares the canonical JSON of its id, by the tenant's schema
+// (nil — by position only).
+func (j *Events) Calls(_ context.Context, tenant port.Tenant, a *reasonr.Arena, q port.CallQuery) ([]kind.JournaledCall, error) {
+	return j.calls(tenant, a, q, nil)
+}
+
+func (j *Events) calls(tenant port.Tenant, a *reasonr.Arena, q port.CallQuery, sc *reasonr.Schema) ([]kind.JournaledCall, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	var c *codecs.Values
+	if sc != nil {
+		c = codecs.JSONOf(sc, codecs.Options{})
+	}
+	units := j.units[tenant]
+	var out []kind.JournaledCall
+	for i := len(units) - 1; i >= 0 && len(out) < limit; i-- {
+		u := &units[i]
+		if u.Call == nil || q.Position != 0 && u.Position != q.Position {
+			continue
+		}
+		if q.Type != "" {
+			if c == nil {
+				continue
+			}
+			ti := sc.Type(u.Call.Entity)
+			if ti == nil || ti.Name != q.Type {
+				continue
+			}
+			if len(q.ID) > 0 {
+				id, err := c.Append(nil, u.Arena, storekit.IDType(u.Call.Entity), u.Call.ID)
+				if err != nil || string(id) != string(q.ID) {
+					continue
+				}
+			}
+		}
+		uc := copyUnitCall(a, u.Arena, nil, u.Call, false)
+		jc := kind.JournaledCall{Position: u.Position, At: u.At, By: u.By, Call: uc}
+		if ti := schemaType(sc, uc.Entity); ti != nil && int(uc.Method) < len(ti.Methods) {
+			for _, p := range ti.Methods[uc.Method].Params {
+				if p.Personal != nil {
+					jc.Missing = append(jc.Missing, p.Name) // the memory journal keeps none
+				}
+			}
+		}
+		out = append(out, jc)
+	}
+	return out, nil
+}
+
+// DropCalls forgets the calls of the units before the moment.
+func (j *Events) DropCalls(_ context.Context, before time.Time) (int64, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var n int64
+	for t, units := range j.units {
+		for i := range units {
+			if units[i].Call != nil && units[i].At.Before(before) {
+				units[i].Call = nil
+				n++
+			}
+		}
+		j.units[t] = units
+	}
+	return n, nil
 }

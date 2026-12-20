@@ -117,7 +117,17 @@ type Config struct {
 	Logs    Logs
 	Metrics *Node // telemetry.metrics
 	Traces  *Node // telemetry.traces
-	Limits  Limits
+	// CallsOff turns the call journal off (telemetry.calls: off, compiler
+	// plan 0051, G1); CallsRetention is how long it keeps a call
+	// (telemetry.calls.retention, 90 days by default).
+	CallsOff       bool
+	CallsRetention time.Duration
+	// UsageOff turns the usage bits off (telemetry.usage: off, plan 0051,
+	// G6); UsageWindow is the window of the report (telemetry.usage.window,
+	// 30 days by default).
+	UsageOff    bool
+	UsageWindow time.Duration
+	Limits      Limits
 	// SLO are the environment's default objectives (compiler plan 0048,
 	// §6): a command's and a query's p99, the availability; a call's @slo wins.
 	SLO obs.Objectives
@@ -543,8 +553,47 @@ func Decode(data []byte) (*Config, error) {
 		// store keeps the events of its tenants.
 		return nil, errAt(root.Get("events").Line, "events: tenants with main stores of their own keep their events there: events is the main store (%s) or none", c.State)
 	}
+	c.CallsRetention, c.UsageWindow = 90*24*time.Hour, 30*24*time.Hour
 	if t := root.Get("telemetry"); t != nil {
-		if err := t.Only("logs", "metrics", "traces"); err != nil {
+		if err := t.Only("logs", "metrics", "traces", "calls", "usage"); err != nil {
+			return nil, err
+		}
+		onOff := func(key, sub string, d *time.Duration) (bool, error) {
+			n := t.Get(key)
+			switch {
+			case n == nil:
+				return false, nil
+			case n.Kind == Scalar && n.Value == "off":
+				return true, nil
+			case n.Kind != Map:
+				return false, errAt(n.Line, "telemetry.%s: off, or {%s: 30d}", key, sub)
+			}
+			if err := n.Only(sub); err != nil {
+				return false, err
+			}
+			raw, err := n.String(sub, "")
+			if err != nil {
+				return false, err
+			}
+			v := *d
+			if raw != "" {
+				if days, ok := strings.CutSuffix(raw, "d"); ok {
+					n, perr := strconv.Atoi(days)
+					v, err = time.Duration(n)*24*time.Hour, perr
+				} else {
+					v, err = time.ParseDuration(raw)
+				}
+			}
+			if err != nil || v <= 0 {
+				return false, errAt(n.Line, "telemetry.%s.%s: a duration over 0 (90d, 12h)", key, sub)
+			}
+			*d = v
+			return false, nil
+		}
+		if c.CallsOff, err = onOff("calls", "retention", &c.CallsRetention); err != nil {
+			return nil, err
+		}
+		if c.UsageOff, err = onOff("usage", "window", &c.UsageWindow); err != nil {
 			return nil, err
 		}
 		if l := t.Get("logs"); l != nil {

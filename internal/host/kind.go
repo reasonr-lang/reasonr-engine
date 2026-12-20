@@ -91,6 +91,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
 	kc := kernelConfig(c)
 	kc.SLO, kc.FanoutRate, kc.ContextMain, kc.ContextPlace = h.cfg.SLO, h.cfg.FanoutRate, h.cfg.ContextMain, h.e.contextPlace()
+	kc.JournalCalls = h.e.calls != nil
 	return kernel.New(kc)
 }
 

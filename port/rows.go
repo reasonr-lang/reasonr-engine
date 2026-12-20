@@ -383,6 +383,43 @@ type EventRecord struct {
 	By string
 }
 
+// CallRecord is a unit of work's call in the call journal (compiler plan
+// 0051, G1): the command, the fired timer or the event an ACL reacted to,
+// by its type, its entity's id and its method; its arguments as canonical
+// JSON, personal ones null and sealed beside them; Meta the rest of it as
+// JSON — the caller, the clock, the identifiers issued, the program.
+type CallRecord struct {
+	Tenant   Tenant
+	Position Position
+	Kind     string
+	Type     string
+	ID       []byte
+	Method   string
+	Args     []byte
+	Sealed   []byte
+	At       time.Time
+	By       string
+	Meta     []byte
+}
+
+// CallQuery selects journaled calls: the one of a unit (Position), or an
+// entity's (Type and ID), newest first, up to Limit (0 — 100).
+type CallQuery struct {
+	Position Position
+	Type     string
+	ID       []byte
+	Limit    int
+}
+
+// CallLog is the call journal, kept beside the event store.
+type CallLog interface {
+	AppendCalls(ctx context.Context, calls []CallRecord) error
+	ReadCalls(ctx context.Context, tenant Tenant, q CallQuery) ([]CallRecord, error)
+	// DropCalls deletes the calls of the units before the moment (the
+	// journal's retention): how many.
+	DropCalls(ctx context.Context, before time.Time) (int64, error)
+}
+
 // EventLog is the event store; it gives the bus its events (EventFeed).
 type EventLog interface {
 	Append(ctx context.Context, events []EventRecord) error

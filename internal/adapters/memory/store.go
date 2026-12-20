@@ -234,6 +234,24 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 	return nil
 }
 
+var _ kind.CallJournal = (*Store)(nil)
+
+// Calls reads the journaled calls (kind.CallJournal, compiler plan 0051).
+func (s *Store) Calls(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, q port.CallQuery) ([]kind.JournaledCall, error) {
+	s.mu.Lock()
+	sp, err := s.space(tenant)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.events.calls(tenant, a, q, sp.schema)
+}
+
+// DropCalls forgets the calls of the units before the moment.
+func (s *Store) DropCalls(ctx context.Context, before time.Time) (int64, error) {
+	return s.events.DropCalls(ctx, before)
+}
+
 // ReadEvents reads the event store (port.EventFeed). The events of a tenant
 // deleted by DropTenant are skipped.
 func (s *Store) ReadEvents(_ context.Context, after, upto port.Position, limit int) ([]port.EventRecord, error) {

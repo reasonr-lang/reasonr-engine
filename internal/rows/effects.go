@@ -261,6 +261,8 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 		return errNoPort("event log")
 	}
 	var events []port.EventRecord
+	var calls []port.CallRecord
+	cl, journal := s.db.(port.CallLog)
 	for i := range units {
 		u := &units[i]
 		m, err := s.model(u.Tenant)
@@ -268,6 +270,15 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 			return err
 		}
 		seal := s.ring.Resealer(u.Tenant, u.Keys)
+		if journal && u.Call != nil {
+			rec, ok, err := storekit.CallRecord(ctx, m.json, m.crypto, seal, u)
+			if err != nil {
+				return err
+			}
+			if ok {
+				calls = append(calls, rec)
+			}
+		}
 		for ei, ee := range u.Entities {
 			ti := m.s.Type(ee.Type)
 			id, err := m.json.Append(nil, u.Arena, storekit.IDType(ee.Type), ee.ID)
@@ -294,10 +305,57 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 			}
 		}
 	}
+	if len(calls) > 0 {
+		// Before the events: the event store's cursor moves past a unit
+		// once both are kept.
+		if err := cl.AppendCalls(ctx, calls); err != nil {
+			return err
+		}
+	}
 	if len(events) == 0 {
 		return nil
 	}
 	return el.Append(ctx, events)
+}
+
+var _ kind.CallJournal = (*Store)(nil)
+
+// Calls reads the call journal (kind.CallJournal): the personal arguments
+// opened with their subjects' keys.
+func (s *Store) Calls(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, q port.CallQuery) ([]kind.JournaledCall, error) {
+	cl, ok := s.db.(port.CallLog)
+	if !ok {
+		return nil, errNoPort("call journal")
+	}
+	m, err := s.model(tenant)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := cl.ReadCalls(ctx, tenant, q)
+	if err != nil {
+		return nil, err
+	}
+	seal := s.ring.Sealer(tenant)
+	var out []kind.JournaledCall
+	for i := range recs {
+		jc, err := storekit.DecodeCall(ctx, m.json, m.crypto, seal, a, &recs[i])
+		if err != nil {
+			return nil, fmt.Errorf("rows: the call of unit %d: %w", recs[i].Position, err)
+		}
+		if jc != nil {
+			out = append(out, *jc)
+		}
+	}
+	return out, nil
+}
+
+// DropCalls deletes the calls before the moment (the journal's retention).
+func (s *Store) DropCalls(ctx context.Context, before time.Time) (int64, error) {
+	cl, ok := s.db.(port.CallLog)
+	if !ok {
+		return 0, nil
+	}
+	return cl.DropCalls(ctx, before)
 }
 
 // ReadEvents passes the event store's feed to the bus (port.EventFeed).

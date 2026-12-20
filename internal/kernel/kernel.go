@@ -99,6 +99,9 @@ type Config struct {
 	// BeforeCommit is called before each commit without locks: tests call
 	// other commands from it to get a version conflict.
 	BeforeCommit func(w *reasonr.UnitOfWork)
+	// JournalCalls keeps each unit's call beside its events (compiler plan
+	// 0051, G1): the event store writes it to the call journal.
+	JournalCalls bool
 	// OnRequests is called after committing a unit of work with external
 	// requests: it wakes this process's sender (dispatch.Sender.Wake).
 	OnRequests func()
@@ -516,6 +519,7 @@ type env struct {
 	tenant port.Tenant
 	schema *reasonr.Schema
 	ids    *idLog
+	issued *idLog        // the identifiers the unit issued, for the call journal
 	blind  *blindTarget  // a blind write's entity, not loaded (plan 0032); nil — none
 	after  port.Position // the query's After: histories wait for the event store to reach it
 }
@@ -643,6 +647,9 @@ func (e *env) NewID(ctx context.Context, _ *reasonr.Arena, t reasonr.TypeRef) (r
 	v, err := e.k.newID(ctx, e.tenant, e.schema, t)
 	if err == nil && e.ids != nil {
 		e.ids.add(t, v)
+	}
+	if err == nil && e.issued != nil {
+		e.issued.add(t, v)
 	}
 	return v, err
 }

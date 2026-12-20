@@ -94,3 +94,51 @@ func (s *Store) journalHistory(tenant port.Tenant, units []kind.CommittedUnit, a
 	}
 	return kind.HistoryPage(s.withArchive(tenant, t, key, before, recs, size), size)
 }
+
+var _ kind.EventReader = (*Store)(nil)
+
+// EntityEvents reads an entity's events oldest first from its row
+// (kind.EventReader, compiler plan 0051): the personal arguments opened
+// with their subjects' keys when open.
+func (s *Store) EntityEvents(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value, before port.Position, open bool) ([]kind.UnitEvent, error) {
+	s.mu.Lock()
+	sp, err := s.space(tenant)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	r, _, err := sp.row(a, t, id)
+	if err != nil || r == nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	events := append([]storedEvent(nil), r.events...)
+	s.mu.Unlock()
+	ti := sp.schema.Type(t)
+	seal := s.ring.Sealer(tenant)
+	var out []kind.UnitEvent
+	for i, ev := range events {
+		if before > 0 && ev.Position >= before {
+			break
+		}
+		mi := &ti.Methods[ev.Name]
+		args, err := sp.codec.DecodeFields(a, 0, mi.Params, ev.Args)
+		if err != nil {
+			return nil, err
+		}
+		if open && len(ev.Sealed) > 0 {
+			if err := sp.crypto.Open(ctx, seal, a, ti.Name+"."+mi.Name, mi.Params, args.Value(), ev.Sealed); err != nil {
+				return nil, err
+			}
+		}
+		ue := kind.UnitEvent{Position: ev.Position, Seq: i, Event: reasonr.Event{Name: ev.Name, Args: args, Seq: uint32(i)}}
+		vals := a.Elems(args.Value())
+		for _, sv := range ev.Sealed {
+			if sv.Field < len(vals) && vals[sv.Field].Kind == reasonr.KindNone {
+				ue.Missing = append(ue.Missing, mi.Params[sv.Field].Name)
+			}
+		}
+		out = append(out, ue)
+	}
+	return out, nil
+}

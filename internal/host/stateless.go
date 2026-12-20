@@ -64,6 +64,10 @@ type Engine struct {
 	// ACL consumer's name.
 	served []string
 	events bool // the effect streams write an event store (events:)
+	// calls is the call journal beside the event store (compiler plan
+	// 0051, G1), kept for callsRetention; nil — none.
+	calls          callJournal
+	callsRetention time.Duration
 	// remote are the bounded contexts of other processes whose events come
 	// from the bus (contexts.<C>.bus); busIn reads it, by busTemplate
 	// (plan 0050, C2). contextMain is contexts.<C>.main.
@@ -392,6 +396,9 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		cfg.Contexts = servedContexts(programs, cfg.ContextMain, cfg.ContextsOff)
 	}
 	e.served, e.events = cfg.Contexts, cfg.Events != ""
+	if j, ok := stores[cfg.Events].(callJournal); ok && cfg.Events != "" && !cfg.CallsOff {
+		e.calls, e.callsRetention = j, cfg.CallsRetention
+	}
 	e.remote, e.contextMain = cfg.ContextsBus, cfg.ContextMain
 	for cx, at := range cfg.ContextPeers {
 		u, _ := url.Parse(at) // checked by the configuration
@@ -606,7 +613,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		Programs: programs, Store: e.Store, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
 		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
-		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, ContextMain: cfg.ContextMain, ContextPlace: e.contextPlace(), OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
+		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, ContextMain: cfg.ContextMain, ContextPlace: e.contextPlace(), JournalCalls: e.calls != nil, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
 		Files: deps.Files, FileLinks: deps.FileLinks, Changes: changes,
 	}
 	if e.Requests != nil {
@@ -971,6 +978,9 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 			}
 		}
 	}
+	if slices.Contains(roles, "dispatch") && e.calls != nil {
+		start("calls", e.sweepCalls)
+	}
 	if slices.Contains(roles, "dispatch") && e.Bus != nil {
 		start("bus", e.Bus.Run)
 		for _, b := range e.buses {
@@ -1187,6 +1197,41 @@ func (e *Engine) sweepFiles(ctx context.Context) error {
 				e.Log.Warn("files: sweeping the uploads no command took", "err", err)
 			case n > 0:
 				e.Log.Info("files: swept the uploads no command took", "files", n)
+			}
+		}
+	}
+}
+
+// callJournal is an event store that keeps the call journal.
+type callJournal interface {
+	kind.CallJournal
+	DropCalls(ctx context.Context, before time.Time) (int64, error)
+}
+
+// CallJournal is the call journal (compiler plan 0051, G1); nil — none.
+func (e *Engine) CallJournal() kind.CallJournal {
+	if e.calls == nil {
+		return nil
+	}
+	return e.calls
+}
+
+// sweepCalls deletes, every hour, the journaled calls older than the
+// journal's retention (telemetry.calls.retention).
+func (e *Engine) sweepCalls(ctx context.Context) error {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			n, err := e.calls.DropCalls(ctx, time.Now().Add(-e.callsRetention))
+			switch {
+			case err != nil:
+				e.Log.Warn("calls: dropping the calls past the journal's retention", "err", err)
+			case n > 0:
+				e.Log.Info("calls: dropped the calls past the journal's retention", "calls", n)
 			}
 		}
 	}

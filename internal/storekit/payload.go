@@ -189,6 +189,27 @@ type jsonPayload struct {
 	Contexts    []string      `json:"contexts,omitempty"` // the ACL reactions of these bounded contexts are in the unit
 	Trace       string        `json:"trace,omitempty"`    // the traceparent of the call that committed it
 	By          string        `json:"by,omitempty"`       // who made it
+	Call        *jsonUnitCall `json:"call,omitempty"`     // the call that made it (compiler plan 0051)
+}
+
+// jsonUnitCall is kind.UnitCall in an outbox entry.
+type jsonUnitCall struct {
+	Kind        string          `json:"kind"`
+	Entity      string          `json:"entity"`
+	ID          json.RawMessage `json:"id"`
+	Method      string          `json:"method"`
+	Args        json.RawMessage `json:"args"`
+	Sealed      []jsonSealed    `json:"sealed,omitempty"`
+	Caller      string          `json:"caller,omitempty"`
+	CallerKind  string          `json:"callerKind,omitempty"`
+	Roles       []string        `json:"roles,omitempty"`
+	Features    []string        `json:"features,omitempty"`
+	Zone        string          `json:"zone,omitempty"`
+	Now         string          `json:"now"`
+	Idempotency string          `json:"idempotency,omitempty"`
+	IDs         []string        `json:"ids,omitempty"`
+	Program     string          `json:"program,omitempty"`
+	Contexts    []string        `json:"contexts,omitempty"`
 }
 
 func rawValue(c *codecs.Values, a *reasonr.Arena, t reasonr.Type, v reasonr.Value) (json.RawMessage, error) {
@@ -302,7 +323,96 @@ func EncodePayload(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, u *
 		}
 		p.Calls = append(p.Calls, jsonCall{System: s.Type(call.System).Name, Entity: ti.Name, ID: id, Command: mi.Name, Args: args})
 	}
+	if u.Call != nil {
+		jc, err := encodeUnitCall(ctx, c, pc, a, u.Call)
+		if err != nil {
+			return nil, err
+		}
+		p.Call = jc
+	}
 	return json.Marshal(p)
+}
+
+// encodeUnitCall encodes a unit's call: its personal arguments sealed with
+// their subjects' keys — the call's entity's when an argument names none
+// of its own.
+func encodeUnitCall(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, a *reasonr.Arena, uc *kind.UnitCall) (*jsonUnitCall, error) {
+	s := c.Schema()
+	ti := s.Type(uc.Entity)
+	if ti == nil || int(uc.Method) >= len(ti.Methods) {
+		return nil, fmt.Errorf("storekit: the call's method %d of type %d", uc.Method, uc.Entity)
+	}
+	mi := &ti.Methods[uc.Method]
+	id, err := rawValue(c, a, IDType(uc.Entity), uc.ID)
+	if err != nil {
+		return nil, err
+	}
+	args := uc.Args.Value()
+	var sealed []Sealed
+	if pc != nil {
+		own := pc.Crypto.SubjectsOf(a, mi.Params, reasonr.None, uc.ID)
+		subjects := func(i int) ([]port.SubjectRef, error) {
+			if mi.Params[i].Personal == nil {
+				return nil, nil
+			}
+			refs, err := own(i)
+			if err == nil {
+				return refs, nil
+			}
+			ref, err := pc.Crypto.Ref(a, uc.Entity, uc.ID)
+			if err != nil {
+				return nil, err
+			}
+			return []port.SubjectRef{ref}, nil
+		}
+		if args, sealed, err = pc.Crypto.Seal(ctx, pc.Sealer, a, ti.Name+"."+mi.Name, mi.Params, args, subjects); err != nil {
+			return nil, err
+		}
+	}
+	data, err := c.AppendFields(nil, a, mi.Params, args.Record())
+	if err != nil {
+		return nil, fmt.Errorf("storekit: the call %s.%s: %w", ti.Name, mi.Name, err)
+	}
+	return &jsonUnitCall{Kind: uc.Kind, Entity: ti.Name, ID: id, Method: mi.Name, Args: data, Sealed: sealedJSON(sealed, fieldName(mi.Params)),
+		Caller: uc.Caller, CallerKind: uc.CallerKind, Roles: uc.Roles, Features: uc.Features, Zone: uc.Zone,
+		Now: uc.Now.UTC().Format(time.RFC3339Nano), Idempotency: uc.Idempotency, IDs: uc.IDs, Program: uc.Program, Contexts: uc.Contexts}, nil
+}
+
+// decodeUnitCall reads a unit's call, its personal arguments opened (pc
+// == nil — they stay none).
+func decodeUnitCall(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, a *reasonr.Arena, jc *jsonUnitCall) (*kind.UnitCall, error) {
+	s := c.Schema()
+	ti := s.Lookup(jc.Entity)
+	if ti == nil {
+		return nil, nil // the type left the model
+	}
+	mi := ti.Method(jc.Method)
+	if mi == nil {
+		return nil, nil
+	}
+	id, err := c.Decode(a, IDType(ti.Ref), jc.ID)
+	if err != nil {
+		return nil, err
+	}
+	args, err := c.DecodeFields(a, 0, mi.Params, jc.Args)
+	if err != nil {
+		return nil, err
+	}
+	now, err := time.Parse(time.RFC3339Nano, jc.Now)
+	if err != nil {
+		return nil, err
+	}
+	uc := &kind.UnitCall{Kind: jc.Kind, Entity: ti.Ref, ID: id, Method: mi.Ref, Args: args, Caller: jc.Caller, CallerKind: jc.CallerKind,
+		Roles: jc.Roles, Features: jc.Features, Zone: jc.Zone, Now: now, Idempotency: jc.Idempotency, IDs: jc.IDs, Program: jc.Program, Contexts: jc.Contexts}
+	if ss := sealedFrom(jc.Sealed, fieldIndex(mi.Params)); pc != nil && len(ss) > 0 {
+		if err := pc.Crypto.Open(ctx, pc.Sealer, a, ti.Name+"."+mi.Name, mi.Params, args.Value(), ss); err != nil {
+			return nil, err
+		}
+		if uc.Subjects, err = pc.Crypto.ArgSubjectsOf(a, ss); err != nil {
+			return nil, err
+		}
+	}
+	return uc, nil
 }
 
 // DecodePayload reads an outbox entry into a unit of work by the codec's
@@ -475,6 +585,11 @@ func DecodePayload(ctx context.Context, c *codecs.Values, pc *PayloadCrypto, dat
 		}
 		cu.Calls = append(cu.Calls, reasonr.FakeCall{System: sys.Ref, Entity: ti.Ref, ID: id, Command: mi.Ref, Args: args})
 	}
+	if p.Call != nil {
+		if cu.Call, err = decodeUnitCall(ctx, c, pc, a, p.Call); err != nil {
+			return fmt.Errorf("storekit: the unit's call: %w", err)
+		}
+	}
 	if pc != nil {
 		cu.Keys = pc.Sealer.Opened()
 	}
@@ -495,6 +610,9 @@ func prefetch(ctx context.Context, s *pii.Sealer, p *jsonPayload) error {
 	}
 	for _, rq := range p.Requests {
 		refs = appendRefs(refs, rq.Sealed)
+	}
+	if p.Call != nil {
+		refs = appendRefs(refs, p.Call.Sealed)
 	}
 	if len(refs) == 0 {
 		return nil

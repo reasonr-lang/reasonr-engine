@@ -264,6 +264,9 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 				return nil, err
 			}
 		}
+		if k.cfg.JournalCalls {
+			e.issued = &idLog{}
+		}
 		rctx, rspan := k.cfg.Tracer.Start(ctx, "run", obs.SpanInternal)
 		out, err := k.run(rctx, interp, call, e)
 		rspan.End(err)
@@ -275,6 +278,9 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			// with the counter loaded.
 			out.Release()
 			e.blind = nil
+			if e.issued != nil {
+				e.issued = &idLog{}
+			}
 			if out, err = k.run(ctx, interp, call, e); err != nil {
 				return nil, err
 			}
@@ -300,6 +306,10 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		u.Contexts, u.Context = call.Contexts, kind.ContextOf(ctx)
 		u.Offset = port.Offset(ctx)
 		u.By = By(s, call.Caller, call.Arena)
+		if u.Call = k.journal(interp, call, key, fired, e.issued); u.Call != nil {
+			// The unit's values lie in its arena, the call's in the call's.
+			u.Call.ID, u.Call.Args = u.Arena.Copy(call.Arena, call.ID), u.Arena.Copy(call.Arena, call.Args.Value()).Record()
+		}
 		cctx, cspan := k.cfg.Tracer.Start(ctx, "commit", obs.SpanInternal)
 		u.Trace = obs.TraceParentOf(cctx)
 		if u.Trace == "" {
