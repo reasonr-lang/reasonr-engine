@@ -40,6 +40,9 @@ type Options struct {
 	Select map[string]bool
 	// Coverage are the coverage reports to count (--coverage).
 	Coverage Coverage
+	// Debugger stops the memory driver's runs at the model's lines
+	// (reasonrd debug, compiler plan 0051, G5); nil — none.
+	Debugger reasonr.Debugger
 }
 
 // Coverage are the kinds of test coverage (reasonrd test --coverage ui,
@@ -188,6 +191,10 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 	var touched *members
 	if opts.Coverage.Model {
 		touched = newMembers()
+	}
+	if opts.Debugger != nil {
+		mach.SetDebugger(opts.Debugger)
+		defer mach.SetDebugger(nil)
 	}
 	var branches *reasonr.Branches
 	if opts.Coverage.Branches {
