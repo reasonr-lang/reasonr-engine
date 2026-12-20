@@ -3,7 +3,6 @@ package testapi
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -43,7 +42,7 @@ var _ ports.Transport = (*Fakes)(nil)
 // requests the fakes did not run and of rejected commands.
 func (api *API) Fakes(log *slog.Logger) *Fakes {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = slog.New(slog.DiscardHandler)
 	}
 	return &Fakes{api: api, log: log}
 }

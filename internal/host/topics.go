@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -81,7 +80,7 @@ func topicsOf(cfg *config.Config, programs *kernel.Programs, pub any, transports
 func Topics(cfg *config.Config, programs *kernel.Programs, opts Options) ([]Topic, error) {
 	log := opts.Logger
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = slog.New(slog.DiscardHandler)
 	}
 	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: ports.Nop{}, Test: opts.Test}
 	if opts.Test {
