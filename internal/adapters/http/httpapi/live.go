@@ -16,7 +16,9 @@ import (
 
 // Live queries (compiler plan 0027 §1): GET /api/{Type}/{Query} with
 // Accept: text/event-stream streams the query's result, and again whenever
-// a committed change touches the types the query reads. Subscribers of the
+// a committed change touches the types the query reads; with ?diffs=rows a
+// page or a list of rows comes as patches after its first result
+// (rowdiff.go, plan 0049). Subscribers of the
 // same query, arguments and caller share one rerun, debounced; over the
 // limit, a subscription reruns on a timer instead.
 
@@ -76,11 +78,22 @@ type lives struct {
 	byID map[liveKey]*liveQuery
 	n    map[port.Tenant]int
 	feed bool // the feed is followed
+	// subs counts the subscribers by query for reasonr_query_live_subscribers.
+	subs  map[string]int
+	gauge port.Gauge
+}
+
+// count moves the subscribers of a query by delta; under ls.mu.
+func (ls *lives) count(query string, delta int) {
+	ls.subs[query] += delta
+	if ls.gauge != nil {
+		ls.gauge.Set(float64(ls.subs[query]), query)
+	}
 }
 
 func newLives(o Live) *lives {
 	o.defaults()
-	return &lives{opts: o, byID: map[liveKey]*liveQuery{}, n: map[port.Tenant]int{}}
+	return &lives{opts: o, byID: map[liveKey]*liveQuery{}, n: map[port.Tenant]int{}, subs: map[string]int{}}
 }
 
 // follow reads the change feed for the life of the server, resubscribing
@@ -183,6 +196,7 @@ func (ls *lives) join(key liveKey, reads []string, run func(context.Context, por
 	q.mu.Lock()
 	q.subs[ch] = true
 	q.mu.Unlock()
+	ls.count(key.query, 1)
 	return q, ch, false
 }
 
@@ -190,9 +204,13 @@ func (ls *lives) leave(q *liveQuery, ch chan []byte) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	q.mu.Lock()
+	_, was := q.subs[ch]
 	delete(q.subs, ch)
 	empty := len(q.subs) == 0
 	q.mu.Unlock()
+	if was {
+		ls.count(q.key.query, -1)
+	}
 	if empty && ls.byID[q.key] == q {
 		delete(ls.byID, q.key)
 		ls.n[q.key.tenant]--
@@ -276,23 +294,38 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request, tenant port.Tenant
 		defer s.lives.leave(q, ch)
 	}
 	last := first
+	// send writes a result, or with ?diffs=rows its patch from the last
+	// one this subscriber got (rowdiff.go).
+	rowField, page, rows := rowKey(sc, mi)
+	diffs := rows && r.URL.Query().Get("diffs") == "rows"
+	send := func(b []byte) bool {
+		out := b
+		if diffs {
+			if prev, next := resultData(last), resultData(b); prev != nil && next != nil {
+				if p, ok := rowPatch(prev, next, rowField, page); ok {
+					out = p
+				}
+			}
+		}
+		last = b
+		if _, err := w.Write(out); err != nil {
+			return false
+		}
+		fl.Flush()
+		return true
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case b := <-ch:
-			if _, err := w.Write(b); err != nil {
+			if !send(b) {
 				return
 			}
-			fl.Flush()
 		case <-tick:
 			b, err := run(r.Context(), 0)
-			if err == nil && !bytes.Equal(b, last) {
-				last = b
-				if _, err := w.Write(b); err != nil {
-					return
-				}
-				fl.Flush()
+			if err == nil && !bytes.Equal(b, last) && !send(b) {
+				return
 			}
 		case <-heart.C:
 			if _, err := w.Write([]byte(": keep\n\n")); err != nil {

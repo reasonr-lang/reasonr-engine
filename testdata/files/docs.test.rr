@@ -11,3 +11,27 @@ test "A file too large"
     [d1].Upload(doc: file(name: "big.pdf", media: "application/pdf", size: 20000000)).as(admin)
   then
     error(tooLarge())
+
+test "A parameter's file limits"
+  when
+    [d1].SetAvatar(picture: file(name: "cv.pdf", media: "application/pdf", size: 1000)).as(admin)
+  then
+    error(invalidArgument(path: "picture", rule: "limits"))
+
+test "A parameter's largest file"
+  when
+    [d1].SetAvatar(picture: file(name: "big.jpg", media: "image/jpeg", size: 1048577)).as(admin)
+  then
+    error(invalidArgument(path: "picture", rule: "limits"))
+
+test "A field's file limits"
+  when
+    [d1].SetAvatarAny(picture: file(name: "big.jpg", media: "image/jpeg", size: 1048577)).as(admin)
+  then
+    Driver.License(driverId: d1).as(admin).matches(name: "")
+
+test "A field's largest file"
+  when
+    [d1].SetAvatarAny(picture: file(name: "huge.jpg", media: "image/jpeg", size: 3000000)).as(admin)
+  then
+    error(invalidArgument(path: "avatar", rule: "limits"))

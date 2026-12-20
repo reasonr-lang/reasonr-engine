@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/kindreg"
 	"github.com/tycheg/reasonr-engine/internal/ports"
@@ -48,6 +49,8 @@ type Deps struct {
 	Test bool
 	// Demo holds the tenants with demo: true (RFC §27.5).
 	Demo map[string]bool
+	// TenantThemes are the brands of the tenants' apps (tenants.<t>.theme).
+	TenantThemes map[string]map[string]string
 	// Issuers are the token issuers from auth (issuer of jwt): the
 	// authorization servers in the MCP protected resource metadata.
 	Issuers []string
@@ -83,6 +86,9 @@ type Deps struct {
 	// Changes is the change feed of every instance (compiler plan 0027):
 	// the HTTP ingress reruns live queries on it; nil — no live queries.
 	Changes port.ChangeFeed
+	// Egress guards what goes to external models (compiler plan 0054): the
+	// assistant's prompts, the agents' tool results; nil — let through.
+	Egress *egress.Guard
 }
 
 // Component factories. A store returns a value implementing the ports it
@@ -101,6 +107,9 @@ type (
 	PublisherFactory   func(n *port.Node, d Deps) (port.Publisher, error)
 	// KMSFactory creates the KMS of the personal data master key (crypto.kms).
 	KMSFactory func(n *port.Node, d Deps) (port.KMS, error)
+	// RecognizerFactory creates the recognizer of personal data in free
+	// text (egress.recognizer, compiler plan 0054).
+	RecognizerFactory func(n *port.Node, d Deps) (port.PIIRecognizer, error)
 )
 
 var (
@@ -113,6 +122,7 @@ var (
 	integrations = map[string]IntegrationFactory{}
 	publishers   = map[string]PublisherFactory{}
 	kmses        = map[string]KMSFactory{}
+	recognizers  = map[string]RecognizerFactory{}
 	codecs       = map[string]port.Codec{}
 )
 
@@ -204,6 +214,16 @@ func RegisterPublisher(typ string, f PublisherFactory) { register(publishers, "b
 
 // RegisterKMS registers a KMS.
 func RegisterKMS(typ string, f KMSFactory) { register(kmses, "KMS", typ, f) }
+
+// RegisterRecognizer registers a recognizer of personal data in free text.
+func RegisterRecognizer(typ string, f RecognizerFactory) {
+	register(recognizers, "recognizer", typ, f)
+}
+
+// Recognizer returns a recognizer factory.
+func Recognizer(typ string) (RecognizerFactory, error) {
+	return lookup(recognizers, map[string]RecognizerFactory(nil), nil, "recognizer", typ)
+}
 
 // RegisterCodec registers a serialization format by its name (plan 0021,
 // decision 6); json is built in.

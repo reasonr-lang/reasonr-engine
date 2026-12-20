@@ -3,6 +3,9 @@ package memory
 import (
 	"context"
 	"maps"
+	"strings"
+
+	reasonr "github.com/tycheg/reasonr-compiler"
 
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -16,12 +19,38 @@ var (
 	_ port.KeyTransfer     = (*Store)(nil)
 )
 
-// fenced is the refusal of a tenant held or moved; s.mu is held.
-func (s *Store) fenced(t port.Tenant) error {
+// fenced is the refusal of a tenant held or moved, or of one of the
+// bounded contexts cxs (compiler plan 0050, C5); s.mu is held.
+func (s *Store) fenced(t port.Tenant, cxs ...string) error {
 	if to, ok := s.fences[t]; ok {
 		return &port.TenantMoved{Tenant: t, To: to}
 	}
+	for _, cx := range cxs {
+		if cx == "" {
+			continue
+		}
+		if to, ok := s.fences[port.ContextFence(cx)]; ok {
+			return &port.TenantMoved{Tenant: port.ContextFence(cx), To: to}
+		}
+	}
 	return nil
+}
+
+// typeContext is the bounded context of a type of the tenant's schema.
+func (s *Store) typeContext(t port.Tenant, typ reasonr.TypeRef) string {
+	if len(s.fences) == 0 {
+		return ""
+	}
+	sc, err := s.catalog.Schema(t)
+	if err != nil {
+		return ""
+	}
+	if ti := sc.Type(typ); ti != nil {
+		if cx, _, ok := strings.Cut(ti.Name, "."); ok {
+			return cx
+		}
+	}
+	return ""
 }
 
 // Fence — port.TenantPlacement.
@@ -97,4 +126,22 @@ func (s *Store) SubjectKeys(ctx context.Context, t port.Tenant, refs []port.Subj
 
 func (s *Store) CreateSubjectKey(ctx context.Context, t port.Tenant, ref port.SubjectRef, wrapped []byte) (port.WrappedKey, error) {
 	return s.keys.CreateSubjectKey(ctx, t, ref, wrapped)
+}
+
+var _ port.ContextDrop = (*Store)(nil)
+
+// DropContext — port.ContextDrop: the rows, counters and timers of the
+// context's types.
+func (s *Store) DropContext(ctx context.Context, t port.Tenant, cx string) error {
+	sc, err := s.catalog.Schema(t)
+	if err != nil {
+		return err
+	}
+	var types []reasonr.TypeRef
+	for i := range sc.Types {
+		if strings.HasPrefix(sc.Types[i].Name, cx+".") {
+			types = append(types, sc.Types[i].Ref)
+		}
+	}
+	return s.DropTypes(ctx, t, types)
 }

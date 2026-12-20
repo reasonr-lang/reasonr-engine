@@ -16,6 +16,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
 	"github.com/tycheg/reasonr-engine/internal/host"
 	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	plugin "github.com/tycheg/reasonr-engine/port/registry"
 )
 
@@ -95,6 +96,27 @@ limits: { retries: 4 }
 	}
 	if code, body := do("GET", "/metrics", "", ""); code != 200 || !strings.Contains(body, "reasonr_commands_total") {
 		t.Fatalf("metrics: %d", code)
+	} else {
+		checkMetrics(t, body)
+	}
+	// The operator API's switches (compiler plan 0048, O3): only the role
+	// operator, a change journaled with its author, the default expiry.
+	if code, _ := do("POST", "/_operator/telemetry", "Test role=admin", `{"set":{"logs.level":"info"}}`); code != 403 {
+		t.Fatalf("a switch by a non-operator: %d", code)
+	}
+	if code, body := do("POST", "/_operator/telemetry", "Test role=operator",
+		`{"set":{"logs.level":"debug"},"scope":{"tenant":"acme-prod","method":"Dispatch.Driver.Register"}}`); code != 200 || !strings.Contains(body, `"expires"`) {
+		t.Fatalf("a switch by the operator: %d %s", code, body)
+	}
+	if code, body := do("GET", "/_operator/telemetry", "Test role=operator", ""); code != 200 ||
+		!strings.Contains(body, `"method":"Dispatch.Driver.Register"`) || !strings.Contains(body, `"from":"engine.yaml"`) {
+		t.Fatalf("the switches: %d %s", code, body)
+	}
+	if code, body := do("POST", "/mcp", "Test role=operator", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"operator.telemetry_reset","arguments":{"scope":{"tenant":"acme-prod","method":"Dispatch.Driver.Register"}}}}`); code != 200 || !strings.Contains(body, `\"reset\":true`) {
+		t.Fatalf("the reset through MCP: %d %s", code, body)
+	}
+	if code, body := do("POST", "/mcp", "Test role=admin", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); code != 200 || strings.Contains(body, "operator.telemetry") {
+		t.Fatalf("the operator's tools for a non-operator: %d", code)
 	}
 	if code, _ := do("GET", "/api/poll?wait=0s", "Test actor=Driver:"+d1, ""); code != 200 {
 		t.Fatalf("long polling is on in the configuration: %d", code)
@@ -146,6 +168,34 @@ func TestFlags(t *testing.T) {
 		out.Reset()
 		if code := Run(context.Background(), c.args, os.Stdout, &out); code != c.code || !strings.Contains(out.String(), c.msg) {
 			t.Errorf("%v: %d %s", c.args, code, out.String())
+		}
+	}
+}
+
+// checkMetrics: every metric the engine serves is in the catalog of
+// engine/obs, and the commands are counted by method, outcome and error.
+func checkMetrics(t *testing.T, body string) {
+	t.Helper()
+	for _, line := range strings.Split(body, "\n") {
+		if name, ok := strings.CutPrefix(line, "# TYPE "); ok {
+			name, _, _ = strings.Cut(name, " ")
+			if obs.Lookup(name) == nil {
+				t.Errorf("metric %s is not in the catalog (engine/obs)", name)
+			}
+		}
+	}
+	for _, want := range []string{
+		`reasonr_commands_total{method="Dispatch.Driver.Register",outcome="ok"} 2`,
+		`reasonr_commands_total{method="Dispatch.Driver.Register",outcome="rejected"} 1`,
+		`reasonr_errors_total{code="Dispatch.Driver.plateTaken",method="Dispatch.Driver.Register"} 1`,
+		`reasonr_queries_total{method="Dispatch.Driver.MyState",outcome="ok"} 1`,
+		`reasonr_signins_total{method="machine",outcome="ok"} 2`,
+		`reasonr_ready 1`,
+		`reasonr_up{role="api"} 1`,
+		`go_goroutines `,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics: no %s", want)
 		}
 	}
 }

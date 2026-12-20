@@ -13,8 +13,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"maps"
+	mrand "math/rand/v2"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +28,8 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
 	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
 	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
+	"github.com/tycheg/reasonr-engine/internal/adapters/presidio"
+	"github.com/tycheg/reasonr-engine/internal/adapters/push"
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	_ "github.com/tycheg/reasonr-engine/internal/codecs" // the built-in json
 	"github.com/tycheg/reasonr-engine/internal/config"
@@ -32,6 +37,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/registry"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -42,13 +48,16 @@ func init() {
 		if err := n.Only("type", "plans"); err != nil {
 			return nil, err
 		}
-		if _, err := port.ParsePlans(n); err != nil { // memory keeps no physical plans
+		plans, err := port.ParsePlans(n) // memory applies the hash plan (compiler plan 0049)
+		if err != nil {
 			return nil, fmt.Errorf("memory: %w", err)
 		}
+		st := memory.NewStore(d.Catalog)
 		if d.KMS != nil {
-			return memory.NewStoreKMS(d.Catalog, d.KMS), nil
+			st = memory.NewStoreKMS(d.Catalog, d.KMS)
 		}
-		return memory.NewStore(d.Catalog), nil
+		st.SetPlans(plans)
+		return st, nil
 	}, registry.PersonalData)
 	registry.RegisterHub("memory", func(n *config.Node, _ registry.Deps) (port.HubLink, error) {
 		return nil, n.Only("type")
@@ -60,6 +69,35 @@ func init() {
 		return pii.NewMemoryKMS(), nil
 	})
 	registry.RegisterKMS("local", localKMS)
+	// Presidio's analyzer finds personal data in free text (compiler plan
+	// 0054): a service in the perimeter.
+	registry.RegisterRecognizer("presidio", func(n *config.Node, d registry.Deps) (port.PIIRecognizer, error) {
+		if err := n.Only("type", "url", "url_env", "languages", "timeout"); err != nil {
+			return nil, err
+		}
+		u, err := n.String("url", "")
+		if err != nil {
+			return nil, err
+		}
+		if env, err := n.String("url_env", ""); err != nil {
+			return nil, err
+		} else if env != "" {
+			u = os.Getenv(env)
+		}
+		if u == "" {
+			return nil, fmt.Errorf("presidio: url, the analyzer's address (http://presidio:3000)")
+		}
+		r := &presidio.Recognizer{URL: u}
+		if r.Languages, err = n.Strings("languages"); err != nil {
+			return nil, err
+		}
+		timeout, err := n.Duration("timeout", 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		r.Client = &http.Client{Timeout: timeout}
+		return r, nil
+	})
 	registry.RegisterListener("http", httpListener)
 	registry.RegisterAuth("jwt", jwtAuth)
 	registry.RegisterAuth("oidc", oidcAuth)
@@ -88,13 +126,74 @@ func init() {
 			Client: &http.Client{Timeout: timeout, Transport: tr}}, nil
 	})
 	registry.RegisterIntegration("fake", func(n *config.Node, d registry.Deps) (ports.Transport, error) {
-		if err := n.Only("type"); err != nil {
+		if err := n.Only("type", "delay"); err != nil {
 			return nil, err
 		}
 		if d.Fakes == nil { // C0010
 			return nil, fmt.Errorf("the fake transport is only for reasonrd --test")
 		}
-		return d.Fakes, nil
+		// delay: 50ms..200ms — the fake answers after a pause in the range,
+		// as the real system would (compiler plan 0052, P4).
+		raw, err := n.String("delay", "")
+		if err != nil || raw == "" {
+			return d.Fakes, err
+		}
+		lo, hi, err := delayRange(raw)
+		if err != nil {
+			return nil, fmt.Errorf("delay %q: %w", raw, err)
+		}
+		return &delayed{Transport: d.Fakes, lo: lo, hi: hi}, nil
+	})
+	// A request as a push notification (compiler plan 0053, U4): Web Push
+	// to a browser's subscription, Expo's service to a phone.
+	registry.RegisterIntegration("push", func(n *config.Node, d registry.Deps) (ports.Transport, error) {
+		if err := n.Only("type", "vapid", "expo", "fields", "ttl", "timeout"); err != nil {
+			return nil, err
+		}
+		t := &push.Transport{Catalog: d.Catalog}
+		if v := n.Get("vapid"); v != nil {
+			if err := v.Only("private", "private_env", "subject"); err != nil {
+				return nil, err
+			}
+			key, err := secret(v, "private")
+			if err != nil {
+				return nil, fmt.Errorf("integrations push: vapid: %w", err)
+			}
+			subject, err := v.String("subject", "")
+			if err != nil {
+				return nil, err
+			}
+			if key == "" && d.Test {
+				if key, _, err = push.NewVAPID(); err != nil {
+					return nil, err
+				}
+			}
+			if t.VAPID, err = push.ParseVAPID(key, subject); err != nil {
+				return nil, fmt.Errorf("integrations push: %w", err)
+			}
+		}
+		var err error
+		if t.Expo, err = n.String("expo", ""); err != nil {
+			return nil, err
+		}
+		if f := n.Get("fields"); f != nil {
+			if err := f.Only("token", "title", "body", "link"); err != nil {
+				return nil, err
+			}
+			t.Fields = map[string]string{}
+			for i, k := range f.Keys {
+				t.Fields[k] = f.Values[i].Value
+			}
+		}
+		if t.TTL, err = n.Duration("ttl", 24*time.Hour); err != nil {
+			return nil, err
+		}
+		timeout, err := n.Duration("timeout", 10*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		t.Client = &http.Client{Timeout: timeout}
+		return t, nil
 	})
 	registry.RegisterPublisher("log", func(n *config.Node, d registry.Deps) (port.Publisher, error) {
 		if err := n.Only("type", "notifications"); err != nil {
@@ -130,7 +229,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 		return nil, err
 	}
 	opts := httpapi.Options{Addr: addr, Metrics: d.MetricsHandler, AllPublic: d.Test, Issuers: d.Issuers, Files: d.Files, FileLinks: d.FileLinks,
-		Live: httpapi.Live{Changes: d.Changes}, Ready: d.Ready}
+		Live: httpapi.Live{Changes: d.Changes}, Ready: d.Ready, Egress: d.Egress}
 	// drain: how long a stopping process stays out of the balancer while
 	// it still serves (compiler plan 0046); 5 s, none in test mode.
 	drain := 5 * time.Second
@@ -260,7 +359,17 @@ func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
 	if n == nil {
 		return opts, nil
 	}
-	if err := n.Only("dir", "proxy", "auth", "map", "receipts", "mobile"); err != nil {
+	if err := n.Only("dir", "proxy", "auth", "map", "receipts", "mobile", "themes", "theme", "push_key"); err != nil {
+		return opts, err
+	}
+	// The key browsers subscribe to Web Push with (compiler plan 0053, U4):
+	// the public one of integrations' push vapid (reasonrd push keys).
+	if k, err := n.String("push_key", ""); err != nil {
+		return opts, err
+	} else {
+		opts.PushKey = k
+	}
+	if err := themes(n, d, &opts); err != nil {
 		return opts, err
 	}
 	// UI receipts (pilot plan F16): on in test mode, otherwise by ui.receipts.
@@ -331,6 +440,65 @@ func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
 	return opts, nil
 }
 
+// themes reads ingress[].ui.themes — the brands by name: colour tokens
+// (quoted, "#b3261e"), font, radius, density, dark (its colours), logo,
+// map_style, map_style_dark — and ui.theme, the apps' theme without a
+// tenant's (compiler plan 0053, U3). A theme's contrast is WCAG AA's; a
+// tenant's theme is one of them.
+func themes(n *config.Node, d registry.Deps, opts *appapi.Options) error {
+	if t := n.Get("themes"); t != nil {
+		if t.Kind != config.Map {
+			return fmt.Errorf("ui.themes: a map name → tokens")
+		}
+		opts.Themes = map[string]*reasonr.Theme{}
+		for i, name := range t.Keys {
+			v := t.Values[i]
+			th := &reasonr.Theme{Name: name, Tokens: map[string]string{}}
+			for j, k := range v.Keys {
+				x := v.Values[j]
+				switch k {
+				case "dark":
+					th.Dark = map[string]string{}
+					for l, dk := range x.Keys {
+						th.Dark[dk] = x.Values[l].Value
+					}
+				case "logo":
+					th.Logo = x.Value
+				case "map_style":
+					th.MapStyle = x.Value
+				case "map_style_dark":
+					th.MapStyleDark = x.Value
+				default:
+					if x.Kind != config.Scalar {
+						return fmt.Errorf("ui.themes.%s.%s: a value", name, k)
+					}
+					th.Tokens[k] = x.Value
+				}
+			}
+			if p := reasonr.ThemeProblems(th); len(p) > 0 {
+				return fmt.Errorf("ui.themes.%s: %s", name, strings.Join(p, "; "))
+			}
+			opts.Themes[name] = th
+		}
+	}
+	if t := n.Get("theme"); t != nil {
+		choice, err := config.ThemeChoice(t, "ui.theme")
+		if err != nil {
+			return err
+		}
+		opts.Theme = choice
+	}
+	opts.TenantThemes = d.TenantThemes
+	for _, choice := range append([]map[string]string{opts.Theme}, slices.Collect(maps.Values(d.TenantThemes))...) {
+		for _, name := range choice {
+			if opts.Themes[name] == nil {
+				return fmt.Errorf("the theme %s is not in ui.themes", name)
+			}
+		}
+	}
+	return nil
+}
+
 // sessions reads ingress[].ui.auth.session: the engine signs people in
 // through the oidc authentication's provider and keeps their tokens
 // (reasonr-auth plan 0035, D2). public is the engine's address as
@@ -344,7 +512,7 @@ func sessions(n *config.Node, d registry.Deps) (*session.Sessions, error) {
 	if err := n.Only("public", "key", "key_env", "signed_in", "phone"); err != nil {
 		return nil, err
 	}
-	s := &session.Sessions{Log: d.Logger}
+	s := &session.Sessions{Log: d.Logger, Meter: obs.New(d.Metrics, obs.Options{})}
 	var err error
 	if s.Public, err = n.String("public", ""); err != nil {
 		return nil, err
@@ -715,4 +883,42 @@ func assistant(n *config.Node, d registry.Deps) (*httpapi.Assistant, error) {
 		}
 	}
 	return as, nil
+}
+
+// delayed is a transport that sends after a pause in [lo, hi].
+type delayed struct {
+	ports.Transport
+	lo, hi time.Duration
+}
+
+func (t *delayed) Send(ctx context.Context, lr *kind.LeasedRequest) error {
+	d := t.lo
+	if t.hi > t.lo {
+		d += time.Duration(mrand.Int64N(int64(t.hi - t.lo)))
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+	}
+	return t.Transport.Send(ctx, lr)
+}
+
+// delayRange reads a delay: 50ms, or 50ms..200ms.
+func delayRange(s string) (time.Duration, time.Duration, error) {
+	a, b, ok := strings.Cut(s, "..")
+	lo, err := time.ParseDuration(strings.TrimSpace(a))
+	if err != nil {
+		return 0, 0, err
+	}
+	hi := lo
+	if ok {
+		if hi, err = time.ParseDuration(strings.TrimSpace(b)); err != nil {
+			return 0, 0, err
+		}
+	}
+	if lo < 0 || hi < lo {
+		return 0, 0, fmt.Errorf("a range from the shorter to the longer")
+	}
+	return lo, hi, nil
 }

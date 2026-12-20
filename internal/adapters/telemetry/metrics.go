@@ -25,6 +25,15 @@ var DefaultBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 
 type Prometheus struct {
 	mu      sync.Mutex
 	metrics map[string]*metric
+	scrape  []func()
+}
+
+// OnScrape adds a function Write calls first: a collector that reads its
+// values when they are asked for.
+func (p *Prometheus) OnScrape(f func()) {
+	p.mu.Lock()
+	p.scrape = append(p.scrape, f)
+	p.mu.Unlock()
 }
 
 var _ port.Metrics = (*Prometheus)(nil)
@@ -129,6 +138,12 @@ func (h histogram) Observe(v float64, values ...string) {
 
 // Write returns every metric in the Prometheus text format.
 func (p *Prometheus) Write() []byte {
+	p.mu.Lock()
+	scrape := p.scrape
+	p.mu.Unlock()
+	for _, f := range scrape {
+		f()
+	}
 	p.mu.Lock()
 	names := make([]string, 0, len(p.metrics))
 	for n := range p.metrics {

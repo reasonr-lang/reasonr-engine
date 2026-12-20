@@ -165,3 +165,119 @@ func TestLive(t *testing.T) {
 		t.Fatalf("south over the limit, polling: %q", d)
 	}
 }
+
+const boardModel = `role admin
+
+value Row
+  jobId Job.Id
+  base string
+  stage string
+
+aggregate Job
+  id uuid
+  base string
+  stage string
+
+  index byStage(stage)
+
+  @mcp(hidden)
+  command(admin) Open(at string)
+    opened(at: at)
+
+  @mcp(hidden)
+  command(admin) Move(to string)
+    moved(to: to)
+
+  @mcp(hidden)
+  command(admin) Close()
+    closed()
+
+  event opened(at string)
+    base = at
+    stage = "open"
+
+  event moved(to string)
+    stage = to
+
+  event closed()
+    stage = "closed"
+
+  @mcp(hidden)
+  query(admin) Board() list<Row>
+    let jobs = [Job]
+      .where(stage in ["open", "on the way"])
+      .limit(100)
+    let rows list<Row> = []
+    for j in jobs
+      rows = rows.with(Row(jobId: j.id, base: j.base, stage: j.stage))
+    return rows
+`
+
+// TestLiveRowDiffs: a thousand watchers of a live board share one rerun
+// per change, and with ?diffs=rows each gets a patch — the changed row,
+// the row that left — after its first whole result (plan 0049, T4).
+func TestLiveRowDiffs(t *testing.T) {
+	m, err := reasonr.LoadFS(fstest.MapFS{"m.rr": {Data: []byte(boardModel)}}, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mach, err := m.Build(reasonr.Options{Test: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	programs := kernel.NewPrograms()
+	programs.Set(port.DefaultTenant, mach)
+	store := memory.NewStore(programs)
+	hub := memory.NewHub(false)
+	k, err := kernel.New(kernel.Config{Programs: programs, Store: store, Timers: store, Hub: hub, Clock: memory.NewClock(memory.DefaultNow)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &counting{Executor: k}
+	s := httpapi.New(x, ports.EdgeDeps{Auth: auth.Chain{"Test": auth.Test{Catalog: programs}}},
+		httpapi.Options{AllPublic: true, Live: httpapi.Live{Changes: hub, Debounce: 20 * time.Millisecond}})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	post := func(path, body string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Test role=admin")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode >= 300 {
+			t.Fatalf("POST %s: %v %v", path, err, resp)
+		}
+		resp.Body.Close()
+	}
+	const j1, j2 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+	post("/api/Job/"+j1+"/Open", `{"at":"north"}`)
+	post("/api/Job/"+j2+"/Open", `{"at":"south"}`)
+	const watchers = 1000
+	http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost = watchers
+	subs := make([]<-chan string, watchers)
+	for i := range subs {
+		subs[i] = stream(t, ctx, srv.URL+"/api/Job/Board?diffs=rows")
+	}
+	for i, ch := range subs {
+		if d := next(t, ch, 5*time.Second); !strings.Contains(d, `"jobId":"`+j1+`"`) || !strings.Contains(d, j2) {
+			t.Fatalf("watcher %d, its first result: %q", i, d)
+		}
+	}
+	before := x.n.Load()
+	post("/api/Job/"+j1+"/Move", `{"to":"on the way"}`)
+	want := `{"key":"jobId","upsert":[{"jobId":"` + j1 + `","base":"north","stage":"on the way"}],"remove":[]}`
+	for i, ch := range subs {
+		if d := next(t, ch, 5*time.Second); d != want {
+			t.Fatalf("watcher %d, the patch: %q, want %q", i, d, want)
+		}
+	}
+	if n := x.n.Load() - before; n != 1 {
+		t.Errorf("%d watchers: %d reruns, want 1", watchers, n)
+	}
+	post("/api/Job/"+j2+"/Close", ``)
+	if d := next(t, subs[0], 5*time.Second); d != `{"key":"jobId","upsert":[],"remove":["`+j2+`"]}` {
+		t.Fatalf("a row that left: %q", d)
+	}
+}

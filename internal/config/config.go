@@ -3,11 +3,14 @@ package config
 import (
 	"cmp"
 	"errors"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tycheg/reasonr-engine/kind/obs"
 )
 
 // Config is the engine configuration. Component settings are nodes: the
@@ -86,8 +89,30 @@ type Config struct {
 	// bounded contexts; nil — all. The processes share the main store:
 	// events of other bounded contexts come from the outbox.
 	Contexts []string
+	// ContextMain names a bounded context's own main store
+	// (contexts.<C>.main, compiler plan 0050): its records, timers,
+	// outbox and sequences are there, apart from state:'s; the others'
+	// stay in state:. ContextsOff are the contexts the map names that this
+	// process does not serve (contexts.<C>.serve: false).
+	ContextMain map[string]string
+	ContextsOff []string
+	// ContextStores are the main stores a bounded context moves to
+	// (context_stores, reasonrd context move, compiler plan 0050, C5)
+	// besides those contexts.<C>.main names: every process names them.
+	ContextStores []string
+	// ContextsBus are the bounded contexts whose events come from the bus
+	// (contexts.<C>.bus: true): they run in other processes, with stores
+	// this one does not reach.
+	ContextsBus []string
+	// ContextPeers are the addresses of the processes that serve bounded
+	// contexts this one does not (contexts.<C>.at): its API forwards their
+	// calls there (compiler plan 0050, C3).
+	ContextPeers map[string]string
 	// Tenants maps a data tenant to a model: base (no extension) or an extension name.
 	Tenants map[string]string
+	// TenantThemes are the brands of the tenants' apps (compiler plan 0053,
+	// U3): by tenant, by app ("" for every app), a theme of ui.themes.
+	TenantThemes map[string]map[string]string
 	// Demo holds the tenants with demo: true (RFC §27.5): demo data, the
 	// scenario clock offset (Reasonr-Time-Offset), test sign-in and fakes of
 	// external systems.
@@ -95,7 +120,30 @@ type Config struct {
 	Logs    Logs
 	Metrics *Node // telemetry.metrics
 	Traces  *Node // telemetry.traces
-	Limits  Limits
+	// CallsOff turns the call journal off (telemetry.calls: off, compiler
+	// plan 0051, G1); CallsRetention is how long it keeps a call
+	// (telemetry.calls.retention, 90 days by default).
+	CallsOff       bool
+	CallsRetention time.Duration
+	// UsageOff turns the usage bits off (telemetry.usage: off, plan 0051,
+	// G6); UsageWindow is the window of the report (telemetry.usage.window,
+	// 30 days by default).
+	UsageOff    bool
+	UsageWindow time.Duration
+	Limits      Limits
+	// SLO are the environment's default objectives (compiler plan 0048,
+	// §6): a command's and a query's p99, the availability; a call's @slo wins.
+	SLO obs.Objectives
+	// Egress is the policy of what goes to external models (compiler plan
+	// 0054): the assistant's prompts, the agents' tool results; nil — not
+	// configured (mask, but in test mode).
+	Egress *Egress
+	// FanoutRate is the rows a second each tenant's fan-outs run at
+	// (fanout.rate, compiler plan 0049); 0 — as fast as the timers fire.
+	FanoutRate float64
+	// Gateway is the address of the api role a gateway process forwards
+	// its writes to (gateway.api, compiler plan 0049); "" — none.
+	Gateway string
 	Crypto  Crypto
 	// Root is the parsed file: line numbers for diagnostics (nil for Default).
 	Root *Node
@@ -148,6 +196,7 @@ func Default() *Config {
 		Delivery:    []string{"websocket"},
 		Ingress:     []*Node{{Kind: Map, Keys: []string{"type", "listen"}, Values: []*Node{scalar("http"), scalar(":8080")}}},
 		Tenants:     map[string]string{"default": "base"},
+		SLO:         obs.DefaultObjectives,
 	}
 }
 
@@ -204,7 +253,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress"}
 	if c.Engine != "stateless" {
 		if slices.Contains(keys, c.Engine) {
 			return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -221,7 +270,55 @@ func Decode(data []byte) (*Config, error) {
 	if err := root.Only(keys...); err != nil {
 		return nil, err
 	}
-	if c.Contexts, err = root.Strings("contexts"); err != nil {
+	if n := root.Get("contexts"); n != nil && n.Kind == Map {
+		// contexts: {Billing: {main: billing}, Dispatch: {serve: false}} —
+		// every bounded context is served but those of serve: false.
+		c.ContextMain = map[string]string{}
+		for i, name := range n.Keys {
+			v := n.Values[i]
+			if v.Kind != Map && v.Kind != Null {
+				return nil, errAt(v.Line, "contexts.%s: expected {main, serve}", name)
+			}
+			if err := v.Only("main", "serve", "bus", "at"); err != nil {
+				return nil, err
+			}
+			if store, err := v.String("main", ""); err != nil {
+				return nil, err
+			} else if store != "" {
+				c.ContextMain[name] = store
+			}
+			serve, err := v.Bool("serve", true)
+			if err != nil {
+				return nil, err
+			}
+			if !serve {
+				c.ContextsOff = append(c.ContextsOff, name)
+			}
+			at, err := v.String("at", "")
+			if err != nil {
+				return nil, err
+			}
+			if at != "" {
+				if u, err := url.Parse(at); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || serve {
+					return nil, errAt(v.Line, "contexts.%s.at %q: the address of the process that serves it, http://billing:8080, with serve: false", name, at)
+				}
+				if c.ContextPeers == nil {
+					c.ContextPeers = map[string]string{}
+				}
+				c.ContextPeers[name] = at
+			}
+			bus, err := v.Bool("bus", false)
+			if err != nil {
+				return nil, err
+			}
+			if bus {
+				if serve {
+					return nil, errAt(v.Line, "contexts.%s: bus: true is a context of another process — serve: false", name)
+				}
+				c.ContextsBus = append(c.ContextsBus, name)
+			}
+		}
+	} else if c.Contexts, err = root.Strings("contexts"); err != nil {
 		return nil, err
 	}
 	if c.Plugins, err = root.Strings("plugins"); err != nil {
@@ -393,7 +490,7 @@ func Decode(data []byte) (*Config, error) {
 		c.Tenants = map[string]string{}
 		for i, name := range t.Keys {
 			v := t.Values[i]
-			if err := v.Only("extension", "demo", "analytics", "main"); err != nil {
+			if err := v.Only("extension", "demo", "analytics", "main", "theme"); err != nil {
 				return nil, err
 			}
 			ext, err := v.String("extension", "")
@@ -426,6 +523,16 @@ func Decode(data []byte) (*Config, error) {
 				}
 				c.TenantMain[name] = mainStore
 			}
+			if th := v.Get("theme"); th != nil {
+				byApp, err := ThemeChoice(th, "tenants."+name+".theme")
+				if err != nil {
+					return nil, err
+				}
+				if c.TenantThemes == nil {
+					c.TenantThemes = map[string]map[string]string{}
+				}
+				c.TenantThemes[name] = byApp
+			}
 			demo, err := v.Bool("demo", false)
 			if err != nil {
 				return nil, err
@@ -442,6 +549,14 @@ func Decode(data []byte) (*Config, error) {
 			c.Tenants[name] = cmp.Or(ext, "base")
 		}
 	}
+	if c.ContextStores, err = root.Strings("context_stores"); err != nil {
+		return nil, err
+	}
+	for _, name := range c.ContextStores {
+		if err := c.store(root, "context_stores", name); err != nil {
+			return nil, err
+		}
+	}
 	if c.MainStores, err = root.Strings("main_stores"); err != nil {
 		return nil, err
 	}
@@ -455,8 +570,47 @@ func Decode(data []byte) (*Config, error) {
 		// store keeps the events of its tenants.
 		return nil, errAt(root.Get("events").Line, "events: tenants with main stores of their own keep their events there: events is the main store (%s) or none", c.State)
 	}
+	c.CallsRetention, c.UsageWindow = 90*24*time.Hour, 30*24*time.Hour
 	if t := root.Get("telemetry"); t != nil {
-		if err := t.Only("logs", "metrics", "traces"); err != nil {
+		if err := t.Only("logs", "metrics", "traces", "calls", "usage"); err != nil {
+			return nil, err
+		}
+		onOff := func(key, sub string, d *time.Duration) (bool, error) {
+			n := t.Get(key)
+			switch {
+			case n == nil:
+				return false, nil
+			case n.Kind == Scalar && n.Value == "off":
+				return true, nil
+			case n.Kind != Map:
+				return false, errAt(n.Line, "telemetry.%s: off, or {%s: 30d}", key, sub)
+			}
+			if err := n.Only(sub); err != nil {
+				return false, err
+			}
+			raw, err := n.String(sub, "")
+			if err != nil {
+				return false, err
+			}
+			v := *d
+			if raw != "" {
+				if days, ok := strings.CutSuffix(raw, "d"); ok {
+					n, perr := strconv.Atoi(days)
+					v, err = time.Duration(n)*24*time.Hour, perr
+				} else {
+					v, err = time.ParseDuration(raw)
+				}
+			}
+			if err != nil || v <= 0 {
+				return false, errAt(n.Line, "telemetry.%s.%s: a duration over 0 (90d, 12h)", key, sub)
+			}
+			*d = v
+			return false, nil
+		}
+		if c.CallsOff, err = onOff("calls", "retention", &c.CallsRetention); err != nil {
+			return nil, err
+		}
+		if c.UsageOff, err = onOff("usage", "window", &c.UsageWindow); err != nil {
 			return nil, err
 		}
 		if l := t.Get("logs"); l != nil {
@@ -471,6 +625,73 @@ func Decode(data []byte) (*Config, error) {
 			}
 		}
 		c.Metrics, c.Traces = t.Get("metrics"), t.Get("traces")
+	}
+	if n := root.Get("gateway"); n != nil {
+		if err := n.Only("api"); err != nil {
+			return nil, err
+		}
+		if c.Gateway, err = n.String("api", ""); err != nil {
+			return nil, err
+		}
+		if u, err := url.Parse(c.Gateway); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+			return nil, errAt(n.Line, "gateway.api %q: the api role's address, http://engine-api:8080", c.Gateway)
+		}
+	}
+	if n := root.Get("egress"); n != nil {
+		if err := n.Only("mode", "kinds", "threshold", "recognizer"); err != nil {
+			return nil, err
+		}
+		eg := &Egress{}
+		if eg.Mode, err = n.String("mode", "mask"); err != nil {
+			return nil, err
+		}
+		if eg.Mode != "mask" && eg.Mode != "block" && eg.Mode != "allow" {
+			return nil, errAt(n.Line, "egress.mode %q: mask, block or allow", eg.Mode)
+		}
+		if eg.Kinds, err = n.Strings("kinds"); err != nil {
+			return nil, err
+		}
+		th, err := n.String("threshold", "0.35")
+		if err != nil {
+			return nil, err
+		}
+		if eg.Threshold, err = strconv.ParseFloat(th, 64); err != nil || eg.Threshold < 0 || eg.Threshold > 1 {
+			return nil, errAt(n.Line, "egress.threshold %q: a score from 0 to 1", th)
+		}
+		eg.Recognizer = n.Get("recognizer")
+		c.Egress = eg
+	}
+	if n := root.Get("fanout"); n != nil {
+		if err := n.Only("rate"); err != nil {
+			return nil, err
+		}
+		rate, err := n.Int("rate", 0)
+		if err != nil || rate < 0 {
+			return nil, errAt(n.Line, "fanout.rate: the rows a second a tenant's fan-outs run at, a number over 0")
+		}
+		c.FanoutRate = float64(rate)
+	}
+	if n := root.Get("slo"); n != nil {
+		if err := n.Only("command", "query", "availability"); err != nil {
+			return nil, err
+		}
+		if c.SLO.Command, err = n.Duration("command", c.SLO.Command); err != nil {
+			return nil, err
+		}
+		if c.SLO.Query, err = n.Duration("query", c.SLO.Query); err != nil {
+			return nil, err
+		}
+		av, err := n.String("availability", "")
+		if err != nil {
+			return nil, err
+		}
+		if av != "" {
+			f, err := strconv.ParseFloat(strings.TrimSuffix(av, "%"), 64)
+			if err != nil || f <= 0 || f >= 100 {
+				return nil, errAt(n.Get("availability").Line, "slo.availability %q: a share of the calls in percent, under 100: 99.9", av)
+			}
+			c.SLO.Availability = f
+		}
 	}
 	if l := root.Get("limits"); l != nil {
 		if err := l.Only("retries", "consistency_wait", "idempotency_ttl", "analytics_page", "analytics_stream"); err != nil {
@@ -685,4 +906,37 @@ func filesS3(n *Node) (*FilesS3, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// ThemeChoice reads a choice of themes: a theme's name for every app, or
+// a map app → name with default for the others.
+func ThemeChoice(n *Node, where string) (map[string]string, error) {
+	switch n.Kind {
+	case Scalar:
+		return map[string]string{"": n.Value}, nil
+	case Map:
+		out := map[string]string{}
+		for i, app := range n.Keys {
+			v := n.Values[i]
+			if v.Kind != Scalar {
+				return nil, errAt(v.Line, "%s.%s: a theme's name", where, app)
+			}
+			if app == "default" {
+				app = ""
+			}
+			out[app] = v.Value
+		}
+		return out, nil
+	}
+	return nil, errAt(n.Line, "%s: a theme's name, or a map app → theme with default", where)
+}
+
+// Egress is the policy of what goes to external models (compiler plan
+// 0054): mask (the default), block or allow; the recognized kinds; the
+// findings' threshold; the recognizer of free text ({type: presidio, url}).
+type Egress struct {
+	Mode       string
+	Kinds      []string
+	Threshold  float64
+	Recognizer *Node
 }

@@ -31,7 +31,7 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 			return 0, err
 		}
 	}
-	rec := &port.UnitRecord{Idempotency: u.Idempotency, Expires: u.Expires, Now: u.Now}
+	rec := &port.UnitRecord{Fences: u.Fences, Idempotency: u.Idempotency, Expires: u.Expires, Now: u.Now}
 	if u.FiredTimer.Kind != reasonr.KindNone {
 		id := u.FiredTimer.UUID()
 		rec.Fired = &id
@@ -46,12 +46,44 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 			if err != nil {
 				return 0, err
 			}
-			row, err := m.encodeRow(ctx, seal, tb, u.Arena, ch.ID, ch.State.Value())
+			state, err := m.mainState(tb, u.Arena, ch.State.Value())
+			if err != nil {
+				return 0, err
+			}
+			row, err := m.encodeRow(ctx, seal, tb, u.Arena, ch.ID, state)
 			if err != nil {
 				return 0, err
 			}
 			row.Version = ch.Version
-			rec.Writes = append(rec.Writes, port.RowWrite{Table: &tb.port, Row: row})
+			w := port.RowWrite{Table: &tb.port, Row: row}
+			if len(ch.Blind) > 0 {
+				// A sharded counter's increments go to a shard (shards.go);
+				// the entity's row is only made if it is not there.
+				sw, sharded, err := m.shardWrite(tb, u.Arena, ch.ID, ch.State.Value(), ch.Blind)
+				if err != nil {
+					return 0, err
+				}
+				rest := ch.Blind
+				if sharded {
+					rest = unsharded(tb, ch.Blind)
+				}
+				if w.Increments, err = m.increments(tb, u.Arena, ch.State.Value(), rest); err != nil {
+					return 0, err
+				}
+				w.Ensure = sharded && len(rest) == 0
+				if sharded {
+					rec.Writes = append(rec.Writes, sw)
+				}
+			} else if tb.shards != nil && len(ch.Added) > 0 {
+				// A write that reads the record adds to its sharded counters
+				// too (an ACL's reaction): their increments go to a shard.
+				sw, err := m.addedWrite(tb, u.Arena, ch.ID, ch.Added)
+				if err != nil {
+					return 0, err
+				}
+				rec.Writes = append(rec.Writes, sw)
+			}
+			rec.Writes = append(rec.Writes, w)
 			versions[i] = ch.Version + 1
 		}
 		views = map[reasonr.TypeRef]*table{}
@@ -243,7 +275,7 @@ func (m *model) requestRecords(ctx context.Context, pc *storekit.PayloadCrypto, 
 		if err != nil {
 			return nil, fmt.Errorf("rows: request arguments of %s.%s: %w", ti.Name, mi.Name, err)
 		}
-		r := port.RequestRecord{Key: rq.Key.UUID(), System: ti.Name, Request: mi.Name, Args: data, Sealed: sealed}
+		r := port.RequestRecord{Key: rq.Key.UUID(), System: ti.Name, Request: mi.Name, Args: data, Sealed: sealed, Trace: u.Trace}
 		if t := mi.Timeout(a, rq.Args); t.Kind != reasonr.KindNone {
 			id := t.UUID()
 			r.Timer = &id
@@ -291,4 +323,43 @@ func (m *model) personalTables(only []reasonr.TypeRef) []*port.Table {
 func (s *Store) keyStore() (*keyStore, bool) {
 	ks, ok := s.keys.(*keyStore)
 	return ks, ok
+}
+
+// increments are the counted fields of a blind write (compiler plan 0032):
+// the state holds the increments over a zero state; a counted field that
+// is an index key adds to its column too.
+func (m *model) increments(t *table, a *reasonr.Arena, state reasonr.Value, fields []reasonr.FieldRef) ([]port.Increment, error) {
+	vals := a.Elems(state)
+	out := make([]port.Increment, 0, len(fields))
+	for _, f := range fields {
+		if int(f) >= len(vals) || int(f) >= len(t.ti.Fields) {
+			return nil, fmt.Errorf("rows: an increment of field %d of %s", f, t.ti.Name)
+		}
+		fi := &t.ti.Fields[f]
+		k := kindOf(m.s, fi.Type)
+		if fi.Personal != nil || k != port.ColInt && k != port.ColFloat && k != port.ColNumeric {
+			return nil, fmt.Errorf("rows: %s.%s is not a counter the store adds to", t.ti.Name, fi.Name)
+		}
+		d, err := m.scalar(a, k, fi.Type, vals[f])
+		if err != nil {
+			return nil, err
+		}
+		inc := port.Increment{Field: fi.Name, Kind: k, Delta: d, Small: fi.Type.Kind == reasonr.KindInt}
+		if name, ck, _, ok := t.col(reasonr.FieldPath{f}); ok && ck == k {
+			inc.Column = name
+		}
+		out = append(out, inc)
+	}
+	return out, nil
+}
+
+// unsharded are the counted fields that are not sharded.
+func unsharded(t *table, fields []reasonr.FieldRef) []reasonr.FieldRef {
+	var out []reasonr.FieldRef
+	for _, f := range fields {
+		if !slices.Contains(t.sharded, f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }

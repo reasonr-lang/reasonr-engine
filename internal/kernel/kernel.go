@@ -28,6 +28,7 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -71,6 +72,10 @@ type Config struct {
 	// TimerAttempts is after how many faults a timer becomes dead; 0 —
 	// DefaultTimerAttempts.
 	TimerAttempts int
+	// FanoutRate is the rows a second each tenant's fan-outs run at
+	// (compiler plan 0049): a fan-out's next page waits for its tenant's
+	// share; 0 — no limit.
+	FanoutRate float64
 	// Contexts are the bounded contexts the process serves (RFC §23.2):
 	// commands and queries of others get port.ErrMisdirected, their ACL
 	// reactions do not enter this process's units of work; nil — all.
@@ -79,12 +84,24 @@ type Config struct {
 	// whose parts take bounded contexts from each other while they run
 	// (one moved between shards). nil from it — all.
 	ContextsOf func() []string
+	// ContextMain names the bounded contexts with main stores of their own
+	// (contexts.<C>.main, compiler plan 0050): a unit of work stays in one
+	// store — the ACL reactions of a context in another store are
+	// delivered from the effect stream, in their own unit of work.
+	ContextMain map[string]string
+	// ContextPlace is the store of a bounded context now, when contexts
+	// move between stores (reasonrd context move, plan 0050, C5); nil —
+	// ContextMain's.
+	ContextPlace func(cx string) string
 	// CheckDeterminism: run each command twice and compare the results
 	// (reasonrd test --check-determinism).
 	CheckDeterminism bool
 	// BeforeCommit is called before each commit without locks: tests call
 	// other commands from it to get a version conflict.
 	BeforeCommit func(w *reasonr.UnitOfWork)
+	// JournalCalls keeps each unit's call beside its events (compiler plan
+	// 0051, G1): the event store writes it to the call journal.
+	JournalCalls bool
 	// OnRequests is called after committing a unit of work with external
 	// requests: it wakes this process's sender (dispatch.Sender.Wake).
 	OnRequests func()
@@ -95,6 +112,14 @@ type Config struct {
 	Notify  func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
 	Logger  *slog.Logger // nil — no logs
 	Metrics port.Metrics // nil — no metrics
+	// Meter counts through the catalog of metrics (engine/obs); nil — one
+	// over Metrics without tenant labels.
+	Meter *obs.Meter
+	// Tracer makes the spans of the calls (compiler plan 0048, §4); nil — none.
+	Tracer *obs.Tracer
+	// SLO are the default objectives of the calls (engine.yaml slo): a call
+	// over its objective is logged at warn and its trace kept; zero — none.
+	SLO obs.Objectives
 	// Features is the feature flag rollout (engine/features): the caller's
 	// flag set per unit of work; nil — every flag is off.
 	Features kind.FeatureSource
@@ -153,10 +178,9 @@ type Kernel struct {
 	admission *admission // nil — no cache
 	codecs    sync.Map   // *reasonr.Schema → *reasonr.RecordCodec: default states of blind writes
 
-	commands  port.Counter
-	duration  port.Histogram
-	conflicts port.Counter
-	timers    port.Counter
+	meter *obs.Meter
+	// fanouts paces the tenants' fan-outs (fanout.go); nil — no limit.
+	fanouts *fanouts
 }
 
 // New returns a kernel. Programs and Store are required.
@@ -180,21 +204,17 @@ func New(cfg Config) (*Kernel, error) {
 		cfg.UUID = randomUUID
 	}
 	k := &Kernel{cfg: cfg, log: cfg.Logger, clock: cfg.Clock, placed: map[*reasonr.Schema][]kind.ProjectionStore{},
-		admission: newAdmission(cfg.Changes, cfg.AdmissionTTL, time.Now)}
+		admission: newAdmission(cfg.Changes, cfg.AdmissionTTL, time.Now), fanouts: newFanouts(cfg.FanoutRate)}
 	if k.log == nil {
 		k.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	if k.clock == nil {
 		k.clock = ports.SystemClock{}
 	}
-	m := cfg.Metrics
-	if m == nil {
-		m = ports.Nop{}
+	k.meter = cfg.Meter
+	if k.meter == nil {
+		k.meter = obs.New(cfg.Metrics, obs.Options{})
 	}
-	k.commands = m.Counter("reasonr_commands_total", "Commands by outcome: accepted, rejected, failed.", "outcome")
-	k.duration = m.Histogram("reasonr_command_seconds", "Command execution and commit time.", nil)
-	k.conflicts = m.Counter("reasonr_conflicts_total", "Command repeats on version conflicts.")
-	k.timers = m.Counter("reasonr_timers_total", "Fired timers by outcome: accepted, rejected, failed, dead, forgotten.", "outcome")
 	return k, nil
 }
 
@@ -307,11 +327,25 @@ func (k *Kernel) Subscribe(ctx context.Context, tenant port.Tenant, a *reasonr.A
 
 // Query runs a query. With After it first waits for the tenant's
 // asynchronous projections. The caller releases the result (Release).
-func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (*reasonr.QueryOutcome, error) {
+func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (out *reasonr.QueryOutcome, err error) {
 	interp, err := k.cfg.Programs.Interpreter(req.Tenant)
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
+	method := methodName(interp.Schema(), req.Call.Type, req.Call.Query)
+	ctx, span := k.cfg.Tracer.Start(obs.WithCall(ctx, req.Tenant, method), method, obs.SpanServer)
+	defer func() {
+		var codes []string
+		if out != nil {
+			codes = errorCodes(interp.Schema(), out.Errors)
+		}
+		d := time.Since(start)
+		k.meter.Query(req.Tenant, method, codes, err, d)
+		k.logCall(ctx, "query", req.Tenant, method, codes, err, d)
+		k.slow(ctx, span, interp.Schema(), req.Tenant, req.Call.Type, req.Call.Query, method, k.cfg.SLO.Query, d)
+		endCall(ctx, span, req.Tenant, codes, err)
+	}()
 	if req.After > 0 {
 		if err := k.await(ctx, req.Tenant, interp.Schema(), req.After); err != nil {
 			return nil, err
@@ -327,6 +361,9 @@ func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (*reasonr.Qu
 	call.Caller.Tenant = string(req.Tenant)
 	call.Now = k.clock.Now(req.Tenant).Add(port.Offset(ctx))
 	k.features(req.Tenant, interp.Schema(), &call.Caller, call.Arena)
+	if err := k.callerOf(ctx, interp, req.Tenant, &call.Caller, call.Arena, call.Type, call.Query); err != nil {
+		return nil, err
+	}
 	ok, err := k.permitted(ctx, interp, req.Tenant, call.Caller, call.Arena, call.Now, call.Type, call.Query)
 	if err == nil && !ok && req.Via != nil {
 		// A picker's search of a place the caller may use.
@@ -350,6 +387,11 @@ func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (*reasonr.Qu
 // await waits until every asynchronous projection store of the model has
 // applied the position after; if not within ConsistencyWait — port.ErrNotReady.
 func (k *Kernel) await(ctx context.Context, tenant port.Tenant, s *reasonr.Schema, after port.Position) error {
+	if i, _ := kind.SplitPosition(after); i > 0 {
+		// A position of a bounded context's own store (plan 0050): its
+		// projections are synchronous, in its store.
+		return nil
+	}
 	var stores []kind.ProjectionStore
 	for _, ps := range k.placement(s) {
 		if ps == nil {
@@ -477,26 +519,36 @@ type env struct {
 	tenant port.Tenant
 	schema *reasonr.Schema
 	ids    *idLog
+	issued *idLog        // the identifiers the unit issued, for the call journal
 	blind  *blindTarget  // a blind write's entity, not loaded (plan 0032); nil — none
 	after  port.Position // the query's After: histories wait for the event store to reach it
 }
 
-func (e *env) reader(t reasonr.TypeRef) kind.Reader {
+// reader is the store of the type t and its name as a dependency.
+func (e *env) reader(t reasonr.TypeRef) (kind.Reader, string) {
 	if ps := e.k.async(e.schema, t); ps != nil {
-		return ps
+		return ps, "projections"
 	}
-	return e.k.cfg.Store
+	return e.k.cfg.Store, "main"
 }
 
 func (e *env) Load(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) (reasonr.Record, uint64, bool, error) {
 	if b := e.blind; b != nil && b.t == t && reasonr.Equal(a, id, b.a, b.id) {
 		return b.base(a) // the increments go over a zero state
 	}
-	return e.reader(t).Load(ctx, e.tenant, a, t, id)
+	r, dep := e.reader(t)
+	start := time.Now()
+	rec, v, ok, err := r.Load(ctx, e.tenant, a, t, id)
+	e.k.meter.Dependency(dep, "load", start, err)
+	return rec, v, ok, err
 }
 
 func (e *env) Find(ctx context.Context, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error) {
-	return e.reader(q.Type).Find(ctx, e.tenant, a, q)
+	r, dep := e.reader(q.Type)
+	start := time.Now()
+	rows, err := r.Find(ctx, e.tenant, a, q)
+	e.k.meter.Dependency(dep, "find", start, err)
+	return rows, err
 }
 
 // Aggregate runs an aggregate search (compiler plan 0047) on the analytics
@@ -508,8 +560,11 @@ func (e *env) Aggregate(ctx context.Context, a *reasonr.Arena, s *reasonr.AggSpe
 	}
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(e.k.cfg.AnalyticsPage, 10*time.Second))
 	defer cancel()
+	start := time.Now()
 	rows, err := an.Aggregate(ctx, e.tenant, a, s)
-	return rows, tooHeavy(ctx, err)
+	err = tooHeavy(ctx, err)
+	e.k.meter.Dependency("analytics", "aggregate", start, err)
+	return rows, err
 }
 
 // tooHeavy is an aggregate search's error: past its limit, ErrTooHeavy.
@@ -593,6 +648,9 @@ func (e *env) NewID(ctx context.Context, _ *reasonr.Arena, t reasonr.TypeRef) (r
 	if err == nil && e.ids != nil {
 		e.ids.add(t, v)
 	}
+	if err == nil && e.issued != nil {
+		e.issued.add(t, v)
+	}
 	return v, err
 }
 
@@ -613,6 +671,65 @@ func (k *Kernel) local(s *reasonr.Schema, t reasonr.TypeRef) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s is in bounded context %s", port.ErrMisdirected, ti.Name, cx)
+}
+
+// group are the bounded contexts a call of context cx runs the ACL
+// reactions of in its unit of work: those the process serves whose main
+// store is cx's (plan 0050); nil — every context, as Config.Contexts.
+func (k *Kernel) group(s *reasonr.Schema, cx string) []string {
+	served := k.contexts()
+	if len(k.cfg.ContextMain) == 0 && k.cfg.ContextPlace == nil {
+		return served
+	}
+	place := func(c string) string { return k.cfg.ContextMain[c] }
+	if k.cfg.ContextPlace != nil {
+		place = k.cfg.ContextPlace
+	}
+	store := place(cx)
+	var out []string
+	for _, c := range schemaContexts(s, k.cfg.ContextMain) {
+		if place(c) == store && (served == nil || slices.Contains(served, c)) {
+			out = append(out, c)
+		}
+	}
+	if out == nil {
+		out = []string{} // none here: not nil, which means all
+	}
+	return out
+}
+
+// schemaContexts are the bounded contexts of a schema's types and those
+// the configuration names.
+func schemaContexts(s *reasonr.Schema, named map[string]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(c string) {
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for i := range s.Types {
+		cx, _, _ := strings.Cut(s.Types[i].Name, ".")
+		if strings.Contains(s.Types[i].Name, ".") {
+			add(cx)
+		}
+	}
+	for c := range named {
+		add(c)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// contextOf is the bounded context of a type; "" — outside any.
+func contextOf(s *reasonr.Schema, t reasonr.TypeRef) string {
+	if ti := s.Type(t); ti != nil {
+		if cx, _, ok := strings.Cut(ti.Name, "."); ok {
+			return cx
+		}
+	}
+	return ""
 }
 
 // contexts are the bounded contexts the process serves now (Config); nil

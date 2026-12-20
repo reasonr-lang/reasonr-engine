@@ -15,6 +15,7 @@ annotation near(radius duration)
 annotation busy()
 
 @recent
+@nocorrect
 aggregate Unit
   id uuid
   cell string
@@ -53,6 +54,9 @@ func TestPlans(t *testing.T) {
 	text := strings.Join(got, "\n")
 	if !strings.Contains(text, "C0017 stores.main.plans.Unit.missing") || !strings.Contains(text, "C0018 no store plans the annotation @busy") {
 		t.Errorf("problems:\n%s", text)
+	}
+	if strings.Contains(text, "@nocorrect") {
+		t.Errorf("@nocorrect is the engine's own:\n%s", text)
 	}
 	lines, err := Plans(cfg, models)
 	if err != nil {

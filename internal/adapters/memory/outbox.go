@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -37,7 +38,7 @@ func (e *outboxEntry) sealed() bool {
 // The position is set at commit.
 func (s *Store) outboxEntry(ctx context.Context, seal *pii.Sealer, sp *space, tenant port.Tenant, u *kind.Unit, rows []*pending) (*outboxEntry, error) {
 	a, src := reasonr.NewArena(), u.Arena
-	e := &outboxEntry{unit: kind.CommittedUnit{Tenant: tenant, At: u.Now, Arena: a, Contexts: u.Contexts}}
+	e := &outboxEntry{unit: kind.CommittedUnit{Tenant: tenant, At: u.Now, Arena: a, Contexts: u.Contexts, Trace: u.Trace, By: u.By}}
 	for _, p := range rows {
 		if len(p.events) == 0 {
 			continue
@@ -75,7 +76,40 @@ func (s *Store) outboxEntry(ctx context.Context, seal *pii.Sealer, sp *space, te
 		e.unit.Forget = append(e.unit.Forget, reasonr.Subject{Type: subj.Type, ID: a.Copy(src, subj.ID)})
 	}
 	e.unit.Calls = copyCalls(a, src, u.Work.Calls)
+	e.unit.Call = copyUnitCall(a, src, sp.schema, u.Call, true)
 	return e, nil
+}
+
+// copyUnitCall copies a unit's call into the arena a (compiler plan 0051,
+// G1); strip keeps its personal arguments none: the memory store seals no
+// call.
+func copyUnitCall(a, src *reasonr.Arena, s *reasonr.Schema, uc *kind.UnitCall, strip bool) *kind.UnitCall {
+	if uc == nil {
+		return nil
+	}
+	out := *uc
+	out.ID = a.Copy(src, uc.ID)
+	vals := slices.Clone(src.Elems(uc.Args.Value()))
+	if strip {
+		// The personal arguments by the schema, else those with subjects.
+		if ti := schemaType(s, uc.Entity); ti != nil && int(uc.Method) < len(ti.Methods) {
+			for i, p := range ti.Methods[uc.Method].Params {
+				if p.Personal != nil && i < len(vals) {
+					vals[i] = reasonr.None
+				}
+			}
+		}
+		for _, sub := range uc.Subjects {
+			if sub.Arg < len(vals) {
+				vals[sub.Arg] = reasonr.None
+			}
+		}
+	}
+	for i := range vals {
+		vals[i] = a.Copy(src, vals[i])
+	}
+	out.Args, out.Subjects = a.Record(uc.Args.Type, vals...), nil
+	return &out
 }
 
 // copyCalls copies the fake calls into the arena a. They have no personal
@@ -104,6 +138,7 @@ func (s *Store) openEntry(ctx context.Context, e *outboxEntry) (kind.CommittedUn
 	src, a := e.unit.Arena, reasonr.NewArena()
 	cu := e.unit
 	cu.Arena = a
+	cu.Call = copyUnitCall(a, src, nil, e.unit.Call, false)
 	cu.Entities = nil
 	n := 0
 	for _, ee := range e.unit.Entities {
@@ -168,4 +203,11 @@ func (s *Store) Trim(upto port.Position) {
 	if i > 0 {
 		s.outbox = append(s.outbox[:0:0], s.outbox[i:]...)
 	}
+}
+
+func schemaType(s *reasonr.Schema, t reasonr.TypeRef) *reasonr.TypeInfo {
+	if s == nil {
+		return nil
+	}
+	return s.Type(t)
 }

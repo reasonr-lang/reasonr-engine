@@ -22,6 +22,7 @@ import (
 
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -64,7 +65,11 @@ type Dispatcher struct {
 	Batch    int           // 0 — 100
 	Log      *slog.Logger
 	Metrics  port.Metrics
-	Now      func() time.Time
+	Meter    *obs.Meter // nil — one over Metrics
+	// Tracer makes a span of each delivery of a traced unit, a child of
+	// the call that committed it (compiler plan 0048, §4); nil — none.
+	Tracer *obs.Tracer
+	Now    func() time.Time
 	// Pause is the pause before a retry after a fault; nil — RetryPause.
 	Pause func(attempt int) time.Duration
 	// Retain is how long the outbox keeps an entry every consumer has
@@ -129,13 +134,9 @@ func holder() string {
 // Run processes the stream with every consumer until ctx is cancelled.
 func (d *Dispatcher) Run(ctx context.Context) error {
 	d.defaults()
-	delivered := d.Metrics.Counter("reasonr_dispatch_delivered_total", "Units of work delivered to a consumer.", "consumer")
-	failed := d.Metrics.Counter("reasonr_dispatch_failures_total", "Delivery faults (to be retried).", "consumer")
-	dead := d.Metrics.Counter("reasonr_dispatch_dead_total", "Dead letters.", "consumer")
-	lag := d.Metrics.Gauge("reasonr_dispatch_idle", "1 — the consumer has caught up with the outbox.", "consumer")
 	errs := make(chan error, len(d.Consumers))
 	for _, c := range d.Consumers {
-		w := &worker{d: d, c: c, delivered: delivered, failed: failed, dead: dead, lag: lag}
+		w := &worker{d: d, c: c, meter: d.meter()}
 		go func() { errs <- w.run(ctx) }()
 	}
 	trimmed := make(chan struct{})
@@ -162,7 +163,7 @@ func (d *Dispatcher) trim(ctx context.Context) {
 	if !ok || len(d.Consumers) == 0 {
 		return
 	}
-	trimmed := d.Metrics.Counter("reasonr_outbox_trimmed_total", "Outbox entries deleted after every consumer processed them.")
+	meter := d.meter()
 	defer release(d.Coord, "dispatch:trim", d.Holder, d.Now())
 	for {
 		sleep(ctx, d.TrimEvery)
@@ -183,7 +184,7 @@ func (d *Dispatcher) trim(ctx context.Context) {
 			}
 			continue
 		}
-		trimmed.Add(float64(n))
+		meter.Add(obs.OutboxTrimmedTotal, "", float64(n))
 	}
 }
 
@@ -203,10 +204,38 @@ func (d *Dispatcher) processed(ctx context.Context) (port.Position, error) {
 }
 
 type worker struct {
-	d                       *Dispatcher
-	c                       Consumer
-	delivered, failed, dead port.Counter
-	lag                     port.Gauge
+	d     *Dispatcher
+	c     Consumer
+	meter *obs.Meter
+}
+
+// meter is the dispatcher's meter: Meter, or one over Metrics.
+func (d *Dispatcher) meter() *obs.Meter {
+	if d.Meter != nil {
+		return d.Meter
+	}
+	return obs.New(d.Metrics, obs.Options{})
+}
+
+// queue is the consumer's queue in reasonr_lag_seconds.
+func queue(c Consumer) string {
+	switch c.(type) {
+	case *Projections:
+		return "projections"
+	case *Analytics:
+		return "analytics"
+	}
+	return "effects"
+}
+
+// lag sets the age of the oldest unit the consumer has not handled: the
+// first of a batch read, 0 when it has caught up.
+func (w *worker) lag(units []kind.CommittedUnit) {
+	var age time.Duration
+	if len(units) > 0 && !units[0].At.IsZero() {
+		age = w.d.Now().Sub(units[0].At)
+	}
+	w.meter.Lag(queue(w.c), w.c.Name(), age)
 }
 
 // moved tells a Mover consumer that its cursor has moved.
@@ -245,14 +274,13 @@ func (w *worker) run(ctx context.Context) error {
 				sleep(ctx, time.Second)
 				break
 			}
+			w.lag(units)
 			if len(units) == 0 {
-				w.lag.Set(1, name)
 				wctx, cancel := context.WithDeadline(ctx, deadline)
 				_ = d.Effects.Wait(wctx, cursor)
 				cancel()
 				continue
 			}
-			w.lag.Set(0, name)
 			if bc, ok := w.c.(BatchConsumer); ok && len(units) > 1 {
 				if err := bc.DeliverBatch(ctx, units); err == nil {
 					cursor = units[len(units)-1].Position
@@ -261,14 +289,14 @@ func (w *worker) run(ctx context.Context) error {
 					} else if err == nil {
 						w.moved()
 					}
-					w.delivered.Add(float64(len(units)), name)
+					w.meter.Add(obs.HandledTotal, "", float64(len(units)), name, obs.OK)
 					continue
 				}
 			}
 			for i := range units {
 				u := &units[i]
 				if err := w.deliver(ctx, u, -1); err != nil {
-					w.failed.Add(1, name)
+					w.meter.Add(obs.HandledTotal, "", 1, name, obs.Failed)
 					d.Log.Warn("dispatcher: delivery fault, retrying", "consumer", name, "position", uint64(u.Position),
 						"tenant", string(u.Tenant), "attempt", attempt+1, "error", err)
 					sleep(ctx, d.Pause(attempt))
@@ -285,7 +313,7 @@ func (w *worker) run(ctx context.Context) error {
 				} else {
 					w.moved()
 				}
-				w.delivered.Add(1, name)
+				w.meter.Add(obs.HandledTotal, "", 1, name, obs.OK)
 			}
 			if attempt > 0 {
 				break // after a fault — again from the cursor and with a lease
@@ -310,13 +338,20 @@ func release(coord port.Coordinator, name, holder string, now time.Time) {
 func (w *worker) deliver(ctx context.Context, u *kind.CommittedUnit, only int) error {
 	name := w.c.Name()
 	bury := func(item int, reason string) error {
-		w.dead.Add(1, name)
+		w.meter.Add(obs.DeadTotal, "", 1, name)
 		w.d.Log.Error("dispatcher: dead letter", "consumer", name, "position", uint64(u.Position), "item", item,
 			"tenant", string(u.Tenant), "reason", reason)
 		return w.d.Coord.Bury(ctx, port.DeadLetter{Consumer: name, Position: u.Position, Item: item, Tenant: u.Tenant,
 			Reason: reason, At: w.d.Now()})
 	}
+	var span *obs.Span
+	if u.Trace != "" {
+		ctx, span = w.d.Tracer.Start(obs.FromHeader(ctx, u.Trace), "deliver "+name, obs.SpanConsumer)
+		span.SetAttr("reasonr.tenant", string(u.Tenant))
+		span.SetAttr("reasonr.consumer", name)
+	}
 	err := w.c.Deliver(ctx, u, only, bury)
+	span.End(err)
 	if errors.Is(err, port.ErrPermanent) {
 		return bury(-1, err.Error())
 	}
@@ -360,7 +395,7 @@ func (d *Dispatcher) Retry(ctx context.Context, consumer string) (int, error) {
 		if err := d.Coord.Resurrect(ctx, dl); err != nil {
 			return n, err
 		}
-		w := &worker{d: d, c: c, delivered: ports.Nop{}, failed: ports.Nop{}, dead: ports.Nop{}, lag: ports.Nop{}}
+		w := &worker{d: d, c: c}
 		if err := w.deliver(ctx, &units[0], dl.Item); err != nil {
 			_ = d.Coord.Bury(ctx, dl) // a fault — the letter stays
 			return n, err

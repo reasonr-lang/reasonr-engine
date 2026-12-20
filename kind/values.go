@@ -28,6 +28,14 @@ type Reader interface {
 	Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, q *reasonr.FindSpec) (reasonr.Rows, error)
 }
 
+// StoreStreams is a main store of bounded contexts with stores of their
+// own (compiler plan 0050): each store's effect stream by its number, 0 —
+// the default store's; a position it gives names its store
+// (SplitPosition).
+type StoreStreams interface {
+	StoreStreams() []EffectSource
+}
+
 // UnitStore is the main transactional store: entities, synchronous
 // projections, timers, the outbox, uniqueness, idempotency keys. The only
 // port on the commit path of the stateless engine.
@@ -72,10 +80,30 @@ type Unit struct {
 	// Contexts are the bounded contexts of the process that ran the unit:
 	// their ACL reactions are already in it (RFC §23.2); nil — all of them.
 	Contexts []string
+	// Context is the bounded context whose store the unit commits in when
+	// it changes no record (a rejected command's response by key, a fired
+	// timer): contexts with stores of their own (compiler plan 0050).
+	Context string
+	// Fences are the bounded contexts whose records the unit changes: the
+	// store refuses it while one of them is moved to another store
+	// (port.ContextFence, compiler plan 0050, C5); the contexts' router
+	// names them.
+	Fences []string
 	// Offset is the scenario clock offset (RFC §27.5): Now = the engine
 	// clock + Offset. A timer of the unit keeps its moment by the real clock
 	// (TimerOp.At − Offset) and its offset. 0 outside tests and demos.
 	Offset time.Duration
+	// Trace is the traceparent of the span that committed the unit
+	// (compiler plan 0048, §4): its consumers' deliveries and its external
+	// requests continue the trace; "" — not traced.
+	Trace string
+	// By is who made the unit of work (compiler plan 0049): an actor
+	// (Context.Type:id), "role r", "timer", "migration"; its events'
+	// history names it.
+	By string
+	// Call is the call that made the unit (compiler plan 0051, G1), kept
+	// in the call journal beside its events; nil — not journaled.
+	Call *UnitCall
 }
 
 // CommittedUnit is a committed unit of work in the effect stream: what
@@ -101,7 +129,70 @@ type CommittedUnit struct {
 	// Contexts is Unit.Contexts: the ACL reactions of these bounded contexts
 	// already ran in the unit; nil — of all.
 	Contexts []string
+	// Trace is Unit.Trace: the traceparent of the call that committed it.
+	Trace string
+	// By is Unit.By: who made it.
+	By string
+	// Call is Unit.Call, its personal arguments open and their subjects
+	// named; nil — not journaled.
+	Call *UnitCall
 }
+
+// UnitCall is the call that made a unit of work (compiler plan 0051, G1):
+// what a replay runs again — the command, the fired timer or the event an
+// ACL reacted to, its arguments (prepare's values in the last one), the
+// caller, the clock, the identifiers it issued and the program's hash.
+type UnitCall struct {
+	Kind   string // CallCommand, CallTimer, CallReaction
+	Entity reasonr.TypeRef
+	ID     reasonr.Value
+	Method reasonr.MethodRef // the command, or the event reacted to
+	Args   reasonr.Record
+	// Subjects are the subjects of the personal arguments (of a decoded
+	// unit): the event store seals them with their keys.
+	Subjects []reasonr.ArgSubject
+	// Caller is the caller as By names it, CallerKind its kind (user,
+	// timer, migration, test, fake), Roles its roles, Features the flags on
+	// for it, Zone its time zone.
+	Caller     string
+	CallerKind string
+	Roles      []string
+	Features   []string
+	Zone       string
+	Now        time.Time // the unit's clock, the scenario's offset in it
+	// Idempotency is the retry key; IDs the identifiers the unit issued,
+	// in order, as canonical JSON.
+	Idempotency string
+	IDs         []string
+	Program     string // the hash of the program that ran it
+	// Contexts are the bounded contexts whose ACL reactions ran in the
+	// unit; nil — every one.
+	Contexts []string
+}
+
+// JournaledCall is a call read from the call journal (compiler plan 0051).
+type JournaledCall struct {
+	Position port.Position
+	At       time.Time
+	By       string
+	Call     *UnitCall
+	// Missing are its personal arguments whose values are not here: the
+	// store kept none, or their subject was forgotten.
+	Missing []string
+}
+
+// CallJournal reads the call journal: a unit's call, or an entity's, with
+// the personal arguments open where their keys are kept.
+type CallJournal interface {
+	Calls(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, q port.CallQuery) ([]JournaledCall, error)
+}
+
+// The kinds of a journaled call.
+const (
+	CallCommand  = "command"
+	CallTimer    = "timer"
+	CallReaction = "reaction"
+)
 
 // EntityEvents are the events of one entity in a unit of work.
 type EntityEvents struct {

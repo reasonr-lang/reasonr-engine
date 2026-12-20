@@ -12,6 +12,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -34,6 +35,9 @@ type Bus struct {
 	Feed      port.EventFeed
 	Publisher port.Publisher
 	Coord     port.Coordinator
+	// Store is the number of a bounded context's own store the events are
+	// of (compiler plan 0050); 0 — the default store.
+	Store int
 	// Holder is the instance name in the lease; "" — the host, the process
 	// and a random suffix.
 	Holder   string
@@ -47,11 +51,10 @@ type Bus struct {
 	// Pause is the pause before a retry after a fault; nil — RetryPause.
 	Pause func(attempt int) time.Duration
 
-	once      sync.Once
-	wake      chan struct{}
-	published port.Counter
-	seconds   port.Histogram
-	failures  port.Counter
+	Meter *obs.Meter // nil — one over Metrics
+
+	once sync.Once
+	wake chan struct{}
 }
 
 func (b *Bus) init() {
@@ -78,10 +81,9 @@ func (b *Bus) init() {
 			b.Holder = holder()
 		}
 		b.wake = make(chan struct{}, 1)
-		b.published = b.Metrics.Counter("reasonr_bus_published_total", "Messages published to the bus.", "channel")
-		b.seconds = b.Metrics.Histogram("reasonr_bus_publish_seconds", "Time to publish a batch to the bus.",
-			[]float64{.001, .005, .01, .05, .1, .5, 1, 5, 30}, "kind")
-		b.failures = b.Metrics.Counter("reasonr_bus_failures_total", "Event publishing faults (to be retried).")
+		if b.Meter == nil {
+			b.Meter = obs.New(b.Metrics, obs.Options{})
+		}
 	})
 }
 
@@ -113,7 +115,7 @@ func (b *Bus) Run(ctx context.Context) error {
 			_, moved, err := b.publish(ctx)
 			switch {
 			case err != nil && ctx.Err() == nil:
-				b.failures.Add(1)
+				b.Meter.Add(obs.BusTotal, "", 1, "*", obs.Failed)
 				level := slog.LevelWarn
 				if errors.Is(err, port.ErrPermanent) {
 					level = slog.LevelError
@@ -186,15 +188,20 @@ func (b *Bus) publish(ctx context.Context) (n int, moved bool, err error) {
 	msgs := make([]port.Message, len(evs))
 	for i := range evs {
 		msgs[i] = bus.FromEvent(&evs[i])
+		if b.Store > 0 {
+			// A bounded context's own store's event (compiler plan 0050):
+			// its position names the store, so its id is unique.
+			msgs[i].Position = kind.StorePosition(b.Store, msgs[i].Position)
+		}
 	}
 	if len(msgs) > 0 {
 		start := time.Now()
 		if err := b.Publisher.Publish(ctx, msgs); err != nil {
 			return 0, false, err
 		}
-		b.seconds.Observe(time.Since(start).Seconds(), port.MessageEvent.String())
+		b.Meter.Observe(obs.BusSeconds, "", time.Since(start).Seconds(), port.MessageEvent.String())
 		for i := range msgs {
-			b.published.Add(1, msgs[i].Channel())
+			b.Meter.Add(obs.BusTotal, "", 1, msgs[i].Channel(), "published")
 		}
 	}
 	if err := b.Coord.SetCursor(ctx, BusCursor, next); err != nil {
@@ -207,7 +214,7 @@ func (b *Bus) publish(ctx context.Context) (n int, moved bool, err error) {
 // §13): after commit the kernel passes them to Notify, they are encoded and
 // wait in the process queue; Run publishes them in batches. If the queue
 // is full or the bus answers with an error, the notifications are lost
-// (reasonr_bus_dropped_total).
+// (reasonr_bus_messages_total, outcome dropped).
 type Notifier struct {
 	Publisher port.Publisher
 	Catalog   kind.Catalog
@@ -215,12 +222,21 @@ type Notifier struct {
 	Batch     int // per batch; 0 — 500
 	Log       *slog.Logger
 	Metrics   port.Metrics
+	Meter     *obs.Meter // nil — one over Metrics
 
-	once      sync.Once
-	queue     chan port.Message
-	published port.Counter
-	dropped   port.Counter
-	seconds   port.Histogram
+	once  sync.Once
+	queue chan queued
+}
+
+// queued is a notification waiting for the bus, with its unit's time.
+type queued struct {
+	m  port.Message
+	at time.Time
+}
+
+// dropped counts notifications the bus did not get.
+func (n *Notifier) dropped(count int, topic string) {
+	n.Meter.Add(obs.BusTotal, "", float64(count), topic, "dropped")
 }
 
 func (n *Notifier) init() {
@@ -237,11 +253,10 @@ func (n *Notifier) init() {
 		if n.Metrics == nil {
 			n.Metrics = ports.Nop{}
 		}
-		n.queue = make(chan port.Message, n.Buffer)
-		n.published = n.Metrics.Counter("reasonr_bus_published_total", "Messages published to the bus.", "channel")
-		n.dropped = n.Metrics.Counter("reasonr_bus_dropped_total", "Notifications not published to the bus (no guarantees).")
-		n.seconds = n.Metrics.Histogram("reasonr_bus_publish_seconds", "Time to publish a batch to the bus.",
-			[]float64{.001, .005, .01, .05, .1, .5, 1, 5, 30}, "kind")
+		n.queue = make(chan queued, n.Buffer)
+		if n.Meter == nil {
+			n.Meter = obs.New(n.Metrics, obs.Options{})
+		}
 	})
 }
 
@@ -256,15 +271,15 @@ func (n *Notifier) Notify(tenant port.Tenant, pos port.Position, at time.Time, a
 		msgs, err = bus.NewEncoder(s).Notifications(tenant, pos, at, a, ns)
 	}
 	if err != nil {
-		n.dropped.Add(float64(len(ns)))
+		n.dropped(len(ns), "*")
 		n.Log.Warn("bus: notifications not encoded", "tenant", string(tenant), "position", uint64(pos), "error", err)
 		return
 	}
 	for _, m := range msgs {
 		select {
-		case n.queue <- m:
+		case n.queue <- queued{m, at}:
 		default:
-			n.dropped.Add(1)
+			n.dropped(1, m.Channel())
 		}
 	}
 }
@@ -276,8 +291,8 @@ func (n *Notifier) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case m := <-n.queue:
-			n.send(ctx, m)
+		case q := <-n.queue:
+			n.send(ctx, q)
 		}
 	}
 }
@@ -287,8 +302,8 @@ func (n *Notifier) Flush(ctx context.Context) {
 	n.init()
 	for {
 		select {
-		case m := <-n.queue:
-			n.send(ctx, m)
+		case q := <-n.queue:
+			n.send(ctx, q)
 		default:
 			return
 		}
@@ -296,27 +311,36 @@ func (n *Notifier) Flush(ctx context.Context) {
 }
 
 // send publishes m and everything already waiting in the queue, up to Batch.
-func (n *Notifier) send(ctx context.Context, m port.Message) {
-	msgs := []port.Message{m}
+func (n *Notifier) send(ctx context.Context, q queued) {
+	msgs, ats := []port.Message{q.m}, []time.Time{q.at}
 more:
 	for len(msgs) < n.Batch {
 		select {
-		case m := <-n.queue:
-			msgs = append(msgs, m)
+		case q := <-n.queue:
+			msgs, ats = append(msgs, q.m), append(ats, q.at)
 		default:
 			break more
 		}
 	}
 	start := time.Now()
 	if err := n.Publisher.Publish(ctx, msgs); err != nil {
-		n.dropped.Add(float64(len(msgs)))
+		for i := range msgs {
+			n.dropped(1, msgs[i].Channel())
+		}
 		if ctx.Err() == nil {
 			n.Log.Warn("bus: notifications not published", "count", len(msgs), "error", err)
 		}
 		return
 	}
-	n.seconds.Observe(time.Since(start).Seconds(), port.MessageNotification.String())
+	n.Meter.Observe(obs.BusSeconds, "", time.Since(start).Seconds(), port.MessageNotification.String())
+	now := time.Now()
+	if !ats[0].IsZero() {
+		n.Meter.Lag("notifications", "bus", now.Sub(ats[0]))
+	}
 	for i := range msgs {
-		n.published.Add(1, msgs[i].Channel())
+		n.Meter.Add(obs.BusTotal, "", 1, msgs[i].Channel(), "published")
+		if !ats[i].IsZero() {
+			n.Meter.Observe(obs.NotificationSeconds, port.Tenant(""), max(now.Sub(ats[i]), 0).Seconds(), "bus")
+		}
 	}
 }

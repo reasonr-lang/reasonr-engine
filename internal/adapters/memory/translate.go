@@ -48,6 +48,9 @@ func (s *Store) Translate(t port.Tenant, tr *reasonr.Translator) error {
 		outbox[i] = e
 	}
 	s.outbox = outbox
+	if sp := s.spaces[t]; sp != nil {
+		sp.recount() // the types' numbers and names are the new schema's
+	}
 	return nil
 }
 
@@ -256,7 +259,7 @@ func translateRequest(a, src *reasonr.Arena, rq *reasonr.ExternalRequest, sealed
 func translateEntry(e *outboxEntry, tr *reasonr.Translator) (outboxEntry, error) {
 	u, src := &e.unit, e.unit.Arena
 	a := reasonr.NewArena()
-	out := outboxEntry{unit: kind.CommittedUnit{Arena: a, Tenant: u.Tenant, Position: u.Position, At: u.At, Contexts: u.Contexts, Keys: u.Keys}}
+	out := outboxEntry{unit: kind.CommittedUnit{Arena: a, Tenant: u.Tenant, Position: u.Position, At: u.At, Contexts: u.Contexts, Keys: u.Keys, Trace: u.Trace, By: u.By, Call: u.Call}}
 	n := 0
 	for _, ee := range u.Entities {
 		nt, ok := tr.Type(ee.Type)

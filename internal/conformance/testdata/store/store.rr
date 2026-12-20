@@ -171,6 +171,25 @@ aggregate Memo
     label = memoText
     rank = memoRank
 
+## A text search over two fields in one index (compiler plan 0049): a
+## term's words may begin a word of either.
+aggregate Contact
+  id uuid
+  person string
+  phone string?
+  rank int
+
+  @text
+  index lookup(person, phone)
+
+  command(admin) Note(contactPerson string, contactPhone string?, contactRank int)
+    noted(contactPerson: contactPerson, contactPhone: contactPhone, contactRank: contactRank)
+
+  event noted(contactPerson string, contactPhone string?, contactRank int)
+    person = contactPerson
+    phone = contactPhone
+    rank = contactRank
+
 ## The key of a tally: a day and a kind
 value TallyKey
   day date
@@ -185,5 +204,32 @@ aggregate Tally
   command(admin) Add(n int)
     added(n: n)
 
+  ## Reads the counter, so it is not a blind write.
+  command(admin) Reset()
+    if count != 0
+      reset()
+
   event added(n int)
     count = count + n
+
+  event reset()
+    count = 0
+
+## A hot counter spread over rows (compiler plan 0049): blind writes add to
+## one of them, a read sums them.
+aggregate Hits
+  id uuid
+  @sharded(4) count int
+  label string
+
+  command(admin) Hit(n int)
+    hit(n: n)
+
+  command(admin) Label(text string)
+    labeled(text: text)
+
+  event hit(n int)
+    count = count + n
+
+  event labeled(text string)
+    label = text

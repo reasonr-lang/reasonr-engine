@@ -1,0 +1,45 @@
+package obs
+
+// MemoryDefs are the metrics of an engine kind that keeps the state in
+// memory (compiler plan 0048, §2, O7): it writes them, the rules read them.
+var MemoryDefs = []Def{
+	{Name: "reasonr_memory_bytes", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard", "context", "aggregate", "part"},
+		Help:   "The bytes a node's state takes by bounded context and aggregate: the rows' encoded state and events (part state), their unique index values (part index); the timers and the outbox apart.",
+		ReadBy: "alert ReasonrMemoryForecast, ReasonrMemoryFloor; dashboard Memory"},
+	{Name: "reasonr_memory_rows", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard", "context", "aggregate"},
+		Help: "The rows a node keeps by bounded context and aggregate.", ReadBy: "dashboard Memory (bytes per row, capacity)"},
+	{Name: "reasonr_memory_accounted_bytes", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The accounted bytes of a node's state in all.", ReadBy: "alert ReasonrStateMemoryHigh, ReasonrMemoryForecast, ReasonrMemoryDrift; dashboard Memory"},
+	{Name: "reasonr_memory_limit_bytes", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The memory limit of the node's process (GOMEMLIMIT, else the container's); 0 — none known.", ReadBy: "alert ReasonrStateMemoryHigh, ReasonrMemoryForecast"},
+	{Name: "reasonr_memory_working_set_keys", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The working set's accounting: the keys whose last access it keeps.", ReadBy: "dashboard Memory"},
+	{Name: "reasonr_evictions_total", Kind: Counter, Area: "Memory", Labels: []string{"node", "shard", "outcome"},
+		Help: "Evictions by outcome: done, batch (rows left for the next batch), failed (not written).", ReadBy: "alert ReasonrEvictionFailed; dashboard Memory"},
+	{Name: "reasonr_eviction_every_seconds", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The configured interval of evictions (evict.every).", ReadBy: "alert ReasonrEvictionInterval"},
+	{Name: "reasonr_eviction_seconds", Kind: Histogram, Area: "Memory", Labels: []string{"node", "shard"}, Buckets: CallBuckets, Percentiles: true,
+		Help: "An eviction's run in the business-logic thread: the commands' pause.", ReadBy: "alert ReasonrEvictionPause; dashboard Memory"},
+	{Name: "reasonr_evicted_rows_total", Kind: Counter, Area: "Memory", Labels: []string{"node", "shard", "context", "aggregate"},
+		Help: "Rows evicted by bounded context and aggregate.", ReadBy: "alert ReasonrRehydrations; dashboard Memory"},
+	{Name: "reasonr_evicted_bytes_total", Kind: Counter, Area: "Memory", Labels: []string{"node", "shard", "context", "aggregate"},
+		Help: "Bytes freed by evictions by bounded context and aggregate.", ReadBy: "dashboard Memory"},
+	{Name: "reasonr_eviction_before_bytes", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The accounted bytes before the last eviction: the peak.", ReadBy: "alert ReasonrMemoryPeak; recording rule reasonr:memory_peak_bytes"},
+	{Name: "reasonr_eviction_after_bytes", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The accounted bytes after the last eviction: the floor, the hot set.", ReadBy: "alert ReasonrMemoryFloor; recording rule reasonr:memory_floor_bytes"},
+	{Name: "reasonr_misses_total", Kind: Counter, Area: "Memory", Labels: []string{"node", "shard", "context", "aggregate"},
+		Help: "Working set misses by bounded context and aggregate: each a command repeated after the entity's hydration.", ReadBy: "runbook memory; dashboard Memory"},
+	{Name: "reasonr_hydration_seconds", Kind: Histogram, Area: "Memory", Labels: []string{"node", "shard"}, Buckets: CallBuckets, Percentiles: true,
+		Help: "From a miss to its entity hydrated (the leader's).", ReadBy: "runbook memory; dashboard Memory"},
+	{Name: "reasonr_rehydrations_total", Kind: Counter, Area: "Memory", Labels: []string{"node", "shard", "context", "aggregate"},
+		Help: "Rows hydrated again before the next eviction after the one that evicted them: an eviction too frequent.", ReadBy: "alert ReasonrRehydrations"},
+	{Name: "reasonr_snapshot_bytes", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The last snapshot's size.", ReadBy: "runbook memory (a node's restore time); dashboard Memory"},
+	{Name: "reasonr_snapshot_seconds", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "The last snapshot's duration.", ReadBy: "dashboard Memory"},
+	{Name: "reasonr_snapshot_entries_behind", Kind: Gauge, Area: "Memory", Labels: []string{"node", "shard"},
+		Help: "Journal entries since the last snapshot: what a restored node replays.", ReadBy: "runbook memory; dashboard Memory"},
+}
+
+func init() { Catalog = append(Catalog, MemoryDefs...) }

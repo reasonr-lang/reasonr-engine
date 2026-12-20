@@ -75,7 +75,7 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 		return 0, err
 	}
 	if u.Work != nil {
-		if err := s.fenced(tenant); err != nil {
+		if err := s.fenced(tenant, u.Fences...); err != nil {
 			return 0, err
 		}
 	}
@@ -122,7 +122,7 @@ func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *kind.Unit) (p
 		s.position++
 		pos = s.position
 		for _, p := range rows {
-			if err := sp.apply(u.Arena, p, pos, u.Now); err != nil {
+			if err := sp.apply(u.Arena, p, pos, u.Now, u.By); err != nil {
 				return 0, err
 			}
 		}
@@ -325,7 +325,7 @@ func (s *Store) prepareTimers(ctx context.Context, seal *pii.Sealer, sp *space, 
 }
 
 // apply writes the row state and the entity events.
-func (sp *space) apply(a *reasonr.Arena, p *pending, pos port.Position, at time.Time) error {
+func (sp *space) apply(a *reasonr.Arena, p *pending, pos port.Position, at time.Time, by string) error {
 	tab := sp.rows[p.t]
 	if tab == nil {
 		tab = map[string]*row{}
@@ -336,6 +336,7 @@ func (sp *space) apply(a *reasonr.Arena, p *pending, pos port.Position, at time.
 			sp.unindex(r)
 			r.sealed, r.blind = nil, nil
 			sp.setSubjects(r)
+			sp.unaccount(r)
 		}
 		delete(tab, p.key)
 		return nil
@@ -346,7 +347,7 @@ func (sp *space) apply(a *reasonr.Arena, p *pending, pos port.Position, at time.
 		tab[p.key] = r
 	}
 	for i, ev := range p.events {
-		r.events = append(r.events, storedEvent{Position: pos, At: at, Name: ev.Name, Args: p.evArgs[i], Sealed: p.evSealed[i]})
+		r.events = append(r.events, storedEvent{Position: pos, At: at, Name: ev.Name, Args: p.evArgs[i], Sealed: p.evSealed[i], By: by})
 	}
 	return sp.store(r, a, p.id, p.data, p.version+1, p.sealed, p.blind)
 }
@@ -363,7 +364,9 @@ func (sp *space) store(r *row, src *reasonr.Arena, id reasonr.Value, data []byte
 	r.a, r.id, r.state, r.data, r.version = na, na.Copy(src, id), state.Value(), data, version
 	r.sealed, r.blind = sealed, blind
 	sp.setSubjects(r)
-	return sp.index(r)
+	err = sp.index(r)
+	sp.account(r)
+	return err
 }
 
 // uniqueKey is the key value of the unique index in of the record (state,
@@ -399,6 +402,7 @@ func (sp *space) uniqueKey(a *reasonr.Arena, t reasonr.TypeRef, in *reasonr.Inde
 // index, removing the previous ones.
 func (sp *space) index(r *row) error {
 	sp.unindex(r)
+	sp.hashRow(r)
 	ti := sp.schema.Type(r.t)
 	for ix := range ti.Indexes {
 		in := &ti.Indexes[ix]
@@ -420,6 +424,7 @@ func (sp *space) index(r *row) error {
 
 // unindex removes the values of a row's unique indexes.
 func (sp *space) unindex(r *row) {
+	sp.unhashRow(r)
 	for _, uk := range r.uniq {
 		if sp.uniq[uk] == r.key {
 			delete(sp.uniq, uk)
@@ -497,7 +502,7 @@ func (s *Store) PutEntities(ctx context.Context, tenant port.Tenant, a *reasonr.
 		if err := sp.sealPending(ctx, seal, a, p); err != nil {
 			return err
 		}
-		if err := sp.apply(a, p, 0, time.Time{}); err != nil {
+		if err := sp.apply(a, p, 0, time.Time{}, ""); err != nil {
 			return err
 		}
 	}

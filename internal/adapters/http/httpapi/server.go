@@ -14,6 +14,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,10 +24,12 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
 	"github.com/tycheg/reasonr-engine/internal/codecs"
+	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -54,6 +59,10 @@ type Options struct {
 	// Assistant is the apps' assistant at POST /assistant (compiler plan
 	// 0045, T4); nil — none.
 	Assistant *Assistant
+	// Egress guards what the assistant sends its language model and what
+	// the tools give an agent over MCP (compiler plan 0054); nil — let
+	// through.
+	Egress *egress.Guard
 	// Files keeps uploaded files (compiler plan 0028): POST /api/files and
 	// GET /api/files/{id}; nil — no file routes.
 	Files kind.FileStore
@@ -100,11 +109,14 @@ type Server struct {
 	auth ports.Authenticator
 	log  *slog.Logger
 	opts Options
+	// peers are the proxies to other bounded contexts' processes, by context.
+	peers map[string]*httputil.ReverseProxy
 
 	requests port.Counter
 	latency  port.Histogram
 	apiCalls port.Counter // external API calls by method and version
-	views    views        // schemas as API versions see them
+	meter    *obs.Meter
+	views    views // schemas as API versions see them
 	apiOnce  sync.Once
 	apiMux   *http.ServeMux // /api — for MCP tool calls
 
@@ -131,6 +143,9 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 	s := &Server{x: x, auth: deps.Auth, log: deps.Logger, opts: opts, codecs: map[*reasonr.Schema]*codecs.Values{}, deps: deps}
 	if opts.Live.Changes != nil {
 		s.lives = newLives(opts.Live)
+		if deps.Metrics != nil {
+			s.lives.gauge = obs.GaugeOf(deps.Metrics, obs.LiveSubscribers)
+		}
 	}
 	if s.log == nil {
 		s.log = telemetry.Discard()
@@ -139,9 +154,10 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 	if m == nil {
 		m = ports.Nop{}
 	}
-	s.requests = m.Counter("reasonr_http_requests_total", "HTTP requests by route and response code.", "route", "code")
-	s.latency = m.Histogram("reasonr_http_request_seconds", "HTTP response time.", nil, "route")
-	s.apiCalls = m.Counter("reasonr_api_calls_total", "External API calls by method and client version (RFC §31.3.1).", "method", "version")
+	s.requests = obs.CounterOf(m, obs.HTTPRequestsTotal)
+	s.latency = obs.HistogramOf(m, obs.HTTPRequestSeconds)
+	s.apiCalls = obs.CounterOf(m, obs.APICallsTotal)
+	s.meter = obs.New(m, obs.Options{})
 	s.polls = newPolls(s)
 	return s
 }
@@ -182,6 +198,9 @@ func (s *Server) Handler() http.Handler {
 	if s.opts.LongPoll {
 		mux.HandleFunc("GET /api/poll", s.route("poll", s.poll))
 	}
+	mux.HandleFunc("GET /_operator/telemetry", s.route("operator", s.operatorTelemetry))
+	mux.HandleFunc("POST /_operator/telemetry", s.route("operator", s.operatorTelemetry))
+	mux.HandleFunc("DELETE /_operator/telemetry", s.route("operator", s.operatorTelemetry))
 	mux.HandleFunc("GET /openapi.json", s.route("openapi", s.openapi))
 	mux.HandleFunc("GET /openapi/integrations.json", s.route("openapi", s.integrationsOpenAPI))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
@@ -214,6 +233,9 @@ func (s *Server) Handler() http.Handler {
 			mux.ServeHTTP(w, r)
 		})
 	}
+	if s.deps.Forward != nil {
+		h = forwardWrites(s.deps.Forward, h)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			// A client keeping its connection would come back here: it
@@ -221,6 +243,54 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Connection", "close")
 		}
 		h.ServeHTTP(w, r)
+	})
+}
+
+// forwarded forwards a call of a type whose bounded context another
+// process serves (contexts.<C>.at, compiler plan 0050) to it; false — this
+// process serves it.
+func (s *Server) forwarded(w http.ResponseWriter, r *http.Request, typ string) bool {
+	cx, _, ok := strings.Cut(typ, ".")
+	if !ok || len(s.deps.Peers) == 0 {
+		return false
+	}
+	u := s.deps.Peers[cx]
+	if u == nil {
+		return false
+	}
+	s.mu.Lock()
+	if s.peers == nil {
+		s.peers = map[string]*httputil.ReverseProxy{}
+	}
+	p := s.peers[cx]
+	if p == nil {
+		p = httputil.NewSingleHostReverseProxy(u)
+		p.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+			http.Error(w, "the process of bounded context "+cx+" is unavailable: "+err.Error(), http.StatusServiceUnavailable)
+		}
+		s.peers[cx] = p
+	}
+	s.mu.Unlock()
+	p.ServeHTTP(w, r)
+	return true
+}
+
+// forwardWrites is a gateway's handler (compiler plan 0049, T4): the
+// requests that read — the queries, the live queries, the WebSockets, the
+// screens' data, the files' downloads — are served here, the others (the
+// commands, the uploads, the sign-ins) go to the api role at api.
+func forwardWrites(api *url.URL, local http.Handler) http.Handler {
+	proxy := httputil.NewSingleHostReverseProxy(api)
+	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		http.Error(w, "the gateway's api role is unavailable: "+err.Error(), http.StatusServiceUnavailable)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			local.ServeHTTP(w, r)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
 	})
 }
 
@@ -249,6 +319,7 @@ func (s *Server) codecIn(sc *reasonr.Schema, tenant port.Tenant) *codecs.Values 
 // call is the request state for the log and metrics: the handler fills it.
 type call struct {
 	tenant   port.Tenant
+	method   string // the model's method by full name; "" — not a call of one
 	caller   string
 	acting   string // the caller acting as caller (X-Reasonr-Act-As); "" — none
 	position port.Position
@@ -284,6 +355,14 @@ func (s *Server) route(name string, h func(http.ResponseWriter, *http.Request, *
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		c := &call{}
+		// An app's or an integration service's traceparent: the call continues
+		// its trace (compiler plan 0048, §4).
+		if tp := r.Header.Get("traceparent"); tp != "" {
+			r = r.WithContext(obs.FromHeader(r.Context(), tp))
+		}
+		if app := r.Header.Get("X-Reasonr-App"); app != "" {
+			r = r.WithContext(obs.WithOrigin(r.Context(), app, r.Header.Get("X-Reasonr-Screen")))
+		}
 		if v := r.Header.Get(TimeOffsetHeader); v != "" {
 			// The scenario clock offset (RFC §27.5): authenticate checks the tenant.
 			d, err := ports.ParseOffset(v)
@@ -311,8 +390,12 @@ func (s *Server) route(name string, h func(http.ResponseWriter, *http.Request, *
 		d := time.Since(start)
 		s.requests.Add(1, name, statusText(c.status))
 		s.latency.Observe(d.Seconds(), name)
-		if s.opts.LogRequests || c.incident != "" {
-			attrs := []any{"method", r.Method, "path", r.URL.Path, "status", c.status, "duration", d}
+		ctx := obs.WithCall(r.Context(), c.tenant, c.method)
+		if s.opts.LogRequests || c.incident != "" || s.log.Enabled(ctx, slog.LevelInfo) {
+			attrs := []any{"http", r.Method, "path", r.URL.Path, "status", c.status, "duration", d}
+			if c.method != "" {
+				attrs = append(attrs, "method", c.method)
+			}
 			if c.tenant != "" {
 				attrs = append(attrs, "tenant", string(c.tenant))
 			}
@@ -325,7 +408,7 @@ func (s *Server) route(name string, h func(http.ResponseWriter, *http.Request, *
 			if c.incident != "" {
 				attrs = append(attrs, "incident", c.incident)
 			}
-			s.log.Info("request", attrs...)
+			s.log.InfoContext(ctx, "request", attrs...)
 		}
 	}
 }
@@ -347,7 +430,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, c *call, err error
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	c.incident = hex.EncodeToString(b[:])
-	s.log.Error("execution fault", "incident", c.incident, "method", r.Method, "path", r.URL.Path,
+	obs.Critical(r.Context(), s.log, "execution fault", "incident", c.incident, "method", r.Method, "path", r.URL.Path,
 		"tenant", string(c.tenant), "error", err)
 	writeJSON(w, http.StatusInternalServerError, []byte(`{"status":"failed","error":"internalError","incident":"`+c.incident+`"}`))
 }

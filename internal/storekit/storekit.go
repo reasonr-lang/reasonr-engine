@@ -8,6 +8,8 @@ package storekit
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
+	"strings"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 )
@@ -68,7 +70,24 @@ func SortKeys(s *reasonr.Schema, q *reasonr.FindSpec) ([]reasonr.SortKey, error)
 // identifier id (arena ra); the condition values are in the arena a.
 // Ordering comparisons with none are false, as in SQL.
 func Matches(ra *reasonr.Arena, state, id reasonr.Value, a *reasonr.Arena, where []reasonr.Cond) bool {
+	return MatchesText(ra, state, id, a, where, nil)
+}
+
+// MatchesText is Matches with the text index of the search: a condition
+// matches on the first key of an @text index of several keys searches the
+// words of all of them (compiler plan 0049).
+func MatchesText(ra *reasonr.Arena, state, id reasonr.Value, a *reasonr.Arena, where []reasonr.Cond, text *reasonr.IndexInfo) bool {
 	for _, c := range where {
+		if c.Op == reasonr.OpMatches && text != nil && len(text.Keys) > 1 && slices.Equal(c.Field, text.Keys[0].Field) {
+			paths := make([]reasonr.FieldPath, len(text.Keys))
+			for i, k := range text.Keys {
+				paths[i] = k.Field
+			}
+			if !TextMatches(TextOf(ra, state, id, paths), a.Text(c.Value)) {
+				return false
+			}
+			continue
+		}
 		v := At(ra, state, id, c.Field)
 		switch c.Op {
 		case reasonr.OpEq:
@@ -294,4 +313,53 @@ func Subject(a *reasonr.Arena, state, id reasonr.Value, p *reasonr.Personal) (re
 		t = v.Type
 	}
 	return t, v, true
+}
+
+// TextOf is the text of several string fields, joined by spaces (the
+// words of an @text index of several keys); a field without a value adds none.
+func TextOf(ra *reasonr.Arena, state, id reasonr.Value, paths []reasonr.FieldPath) string {
+	var parts []string
+	for _, p := range paths {
+		if v := At(ra, state, id, p); v.Kind == reasonr.KindString {
+			parts = append(parts, ra.Text(v))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// TextIndex is the @text index a search by words reads: the search's own
+// index when it is one, else the text index whose first key is the
+// condition's field — one of several keys only when no text index has
+// that field alone (compiler plan 0049); nil — none.
+func TextIndex(ti *reasonr.TypeInfo, ref reasonr.IndexRef, where []reasonr.Cond) *reasonr.IndexInfo {
+	if ti == nil {
+		return nil
+	}
+	for i := range ti.Indexes {
+		if ti.Indexes[i].Ref == ref && ti.Indexes[i].Text {
+			return &ti.Indexes[i]
+		}
+	}
+	for _, c := range where {
+		if c.Op != reasonr.OpMatches {
+			continue
+		}
+		var several *reasonr.IndexInfo
+		for i := range ti.Indexes {
+			in := &ti.Indexes[i]
+			if !in.Text || len(in.Keys) == 0 || !slices.Equal(in.Keys[0].Field, c.Field) {
+				continue
+			}
+			if len(in.Keys) == 1 {
+				return in
+			}
+			if several == nil {
+				several = in
+			}
+		}
+		if several != nil {
+			return several
+		}
+	}
+	return nil
 }

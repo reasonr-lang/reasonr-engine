@@ -31,6 +31,7 @@ var (
 	msgUncovered = "UI places not covered: %d"
 	msgMoves     = "transitions not covered: %d"
 	msgMembers   = "model members not covered: %d"
+	msgBranches  = "branch arms not covered: %d of %d"
 	msgNone      = "none"
 	msgOK        = "tests: %d"
 	msgFailed    = "failed: %d of %d"
@@ -182,6 +183,12 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 			fmt.Fprintf(&b, "    %s\n", m)
 		}
 	}
+	if len(rep.UncoveredBranches) > 0 {
+		fmt.Fprintf(&b, msgBranches+"\n", len(rep.UncoveredBranches), rep.Branches)
+		for _, m := range rep.UncoveredBranches {
+			fmt.Fprintf(&b, "    %s\n", m)
+		}
+	}
 	name := rep.Module
 	if rep.Extension != "" {
 		name += " [" + rep.Extension + "]"
@@ -212,6 +219,8 @@ type jsonModel struct {
 	UncoveredMoves []string `json:"uncoveredTransitions,omitempty"`
 	// UncoveredMembers are the members of the model no test touched (--coverage model).
 	UncoveredMembers []string `json:"uncoveredMembers,omitempty"`
+	// UncoveredBranches are the arms of branches no test took (--coverage branches).
+	UncoveredBranches []string `json:"uncoveredBranches,omitempty"`
 }
 
 type jsonTest struct {
@@ -267,7 +276,7 @@ func WriteJSON(w io.Writer, reps []*Report, verbose bool) error {
 	out := jsonOutput{Version: JSONVersion, Models: []jsonModel{}}
 	for _, rep := range reps {
 		jm := jsonModel{Module: rep.Module, Extension: rep.Extension, Failed: rep.Failed(), Tests: []jsonTest{}, Uncovered: rep.Uncovered,
-			UncoveredMoves: rep.UncoveredMoves, UncoveredMembers: rep.UncoveredMembers}
+			UncoveredMoves: rep.UncoveredMoves, UncoveredMembers: rep.UncoveredMembers, UncoveredBranches: rep.UncoveredBranches}
 		jm.Passed = len(rep.Tests) - jm.Failed
 		for i := range rep.Tests {
 			t := &rep.Tests[i]

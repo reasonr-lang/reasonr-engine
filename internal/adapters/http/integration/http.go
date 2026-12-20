@@ -27,7 +27,7 @@ import (
 // {URL}/requests/{System}/{request}, the body is the arguments without
 // timeout in canonical JSON, the headers are Authorization (the engine's
 // JWT), Idempotency-Key, X-Reasonr-Tenant, X-Reasonr-Deadline (the time of
-// the timeout timer), X-Reasonr-Attempt. 2xx means delivered; any other
+// the timeout timer), X-Reasonr-Attempt, traceparent when traced. 2xx means delivered; any other
 // response and a network error are retried by the integrations.retry
 // strategy (RFC §18): the service, not the engine, decides that a retry is
 // useless.
@@ -69,6 +69,9 @@ func (h *HTTP) Send(ctx context.Context, lr *kind.LeasedRequest) error {
 	r.Header.Set("Idempotency-Key", key)
 	r.Header.Set("X-Reasonr-Tenant", string(lr.Tenant))
 	r.Header.Set("X-Reasonr-Attempt", strconv.Itoa(max(lr.Attempts, 1)))
+	if lr.Trace != "" {
+		r.Header.Set("traceparent", lr.Trace) // the answer command continues the trace (compiler plan 0048, §4)
+	}
 	if !lr.Deadline.IsZero() {
 		r.Header.Set("X-Reasonr-Deadline", lr.Deadline.UTC().Format(time.RFC3339Nano))
 	}

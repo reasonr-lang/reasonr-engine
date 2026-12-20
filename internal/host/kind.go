@@ -41,7 +41,7 @@ func (h *hostOf) Config() *kind.Config { return PortConfig(h.cfg) }
 
 // PortConfig is the part of engine.yaml an engine kind reads (port.Config).
 func PortConfig(c *config.Config) *kind.Config {
-	return &kind.Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts,
+	return &kind.Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts, ContextMain: c.ContextMain, ContextStores: c.ContextStores,
 		Tenants: c.Tenants, Limits: kind.Limits(c.Limits), Projections: c.Projections, Events: c.Events, Analytics: c.Analytics,
 		TenantAnalytics: c.TenantAnalytics, TenantMain: c.TenantMain}
 }
@@ -82,18 +82,27 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 	kc := h.kc
 	return kind.KernelConfig{Programs: kc.Programs, Store: kc.Store, Async: kc.Async, Timers: kc.Timers, Hub: kc.Hub, Clock: kc.Clock,
 		UUID: kc.UUID, Retries: kc.Retries, ConsistencyWait: kc.ConsistencyWait, IdempotencyTTL: kc.IdempotencyTTL, Contexts: kc.Contexts, ContextsOf: kc.ContextsOf,
-		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Metrics: kc.Metrics, Features: kc.Features, External: kc.External, Files: kc.Files,
+		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Metrics: kc.Metrics, Tracer: kc.Tracer, Features: kc.Features, External: kc.External, Files: kc.Files,
 		Events: kc.Events, Analytics: kc.Analytics, AnalyticsPage: kc.AnalyticsPage, AnalyticsStream: kc.AnalyticsStream}
 }
 
-func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) { return NewKernel(c) }
+// NewKernel is a kernel by a kind's configuration, with the environment's
+// objectives and fan-out rate (port.Host.NewKernel).
+func (h *hostOf) NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
+	kc := kernelConfig(c)
+	kc.SLO, kc.FanoutRate, kc.ContextMain, kc.ContextPlace = h.cfg.SLO, h.cfg.FanoutRate, h.cfg.ContextMain, h.e.contextPlace()
+	kc.JournalCalls = h.e.calls != nil
+	return kernel.New(kc)
+}
 
 // NewKernel is a kernel by a kind's configuration (port.Host.NewKernel).
-func NewKernel(c kind.KernelConfig) (kind.Kernel, error) {
-	return kernel.New(kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
+func NewKernel(c kind.KernelConfig) (kind.Kernel, error) { return kernel.New(kernelConfig(c)) }
+
+func kernelConfig(c kind.KernelConfig) kernel.Config {
+	return kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
 		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts, ContextsOf: c.ContextsOf,
-		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Features: c.Features, Changes: c.Changes,
-		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream})
+		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Metrics: c.Metrics, Tracer: c.Tracer, Features: c.Features, Changes: c.Changes,
+		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream}
 }
 
 func (h *hostOf) NewMemoryStore(catalog kind.Catalog, o kind.MemoryOptions) kind.MemoryStore {
@@ -120,7 +129,7 @@ func (h *hostOf) LocalKMS(key []byte, rand io.Reader) (port.KMS, error) {
 }
 
 func (h *hostOf) ACL(contexts []string, catalog kind.Catalog, run kind.DeliverFunc) kind.Consumer {
-	return &dispatch.ACL{Contexts: contexts, Catalog: catalog, Run: run}
+	return &dispatch.ACL{Contexts: contexts, Stores: h.cfg.ContextMain, Place: h.e.contextPlace(), Catalog: catalog, Run: run}
 }
 
 func (h *hostOf) ExportEntities(ctx context.Context, src kind.Reader, s *reasonr.Schema, tenant port.Tenant,
@@ -187,7 +196,7 @@ func (h *hostOf) Effects(c kind.EffectsConfig) (*kind.Effects, error) {
 	var sender *dispatch.Sender
 	if old := e.Requests; old != nil && c.Requests != nil {
 		sender = &dispatch.Sender{Queue: c.Requests, Default: old.Default, Systems: old.Systems, Catalog: c.Catalog,
-			Workers: old.Workers, Retry: old.Retry, Log: old.Log, Metrics: old.Metrics}
+			Workers: old.Workers, Retry: old.Retry, Log: old.Log, Metrics: old.Metrics, Tracer: old.Tracer}
 		// The fake transport of test mode also runs the fake calls.
 		transports := []ports.Transport{old.Default}
 		names := make([]string, 0, len(old.Systems))
@@ -213,7 +222,7 @@ func (h *hostOf) Effects(c kind.EffectsConfig) (*kind.Effects, error) {
 		log = e.Log
 	}
 	out.Run = func(coord port.Coordinator) func(ctx context.Context) error {
-		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics}
+		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics, Tracer: h.e.Tracer}
 		return func(ctx context.Context) error {
 			switch {
 			case len(consumers) == 0 && sender == nil:
@@ -235,7 +244,7 @@ func (h *hostOf) Effects(c kind.EffectsConfig) (*kind.Effects, error) {
 		}
 	}
 	out.Retry = func(coord port.Coordinator) func(ctx context.Context, consumer string) (int, error) {
-		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics}
+		d := &dispatch.Dispatcher{Effects: c.Source, Coord: coord, Consumers: consumers, Log: log, Metrics: h.metrics, Tracer: h.e.Tracer}
 		return d.Retry
 	}
 	return out, nil

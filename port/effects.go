@@ -37,6 +37,17 @@ type Publisher interface {
 	Publish(ctx context.Context, msgs []Message) error
 }
 
+// Subscriber is a bus the engine also reads (compiler plan 0050): the
+// events of bounded contexts that run in other processes, with stores of
+// their own, for the ACL reactions of this one's. Subscribe reads the
+// topics as the consumer group group until ctx is done; handle gets each
+// message with its CloudEvents id, in order per key. Delivery is at least
+// once: a message whose handle failed is handed again, and the receiver
+// drops repeats by the id.
+type Subscriber interface {
+	Subscribe(ctx context.Context, group string, topics []string, handle func(ctx context.Context, m *Message, id string) error) error
+}
+
 // TopicBroker is a bus or a request transport that writes to broker topics
 // by a name template (RFC §31.1). The engine derives the topics it needs
 // from the models (stateless.Topics): reasonrd checks them at startup,

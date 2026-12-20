@@ -40,10 +40,13 @@ type Options struct {
 	Select map[string]bool
 	// Coverage are the coverage reports to count (--coverage).
 	Coverage Coverage
+	// Debugger stops the memory driver's runs at the model's lines
+	// (reasonrd debug, compiler plan 0051, G5); nil — none.
+	Debugger reasonr.Debugger
 }
 
 // Coverage are the kinds of test coverage (reasonrd test --coverage ui,
-// transitions,model; branches, the coverage of code, is on the roadmap).
+// transitions, model, branches).
 type Coverage struct {
 	// UI: the places of the apps no step went through (--driver web).
 	UI bool
@@ -53,6 +56,10 @@ type Coverage struct {
 	// Model: the public commands and queries no test calls, the events no
 	// test raises, the errors no test expects (--driver memory).
 	Model bool
+	// Branches: the arms of the model's branches no test took — an if and
+	// its else, a match's arms, a loop entered and skipped, each side of &&
+	// and || (--driver memory, compiler plan 0049).
+	Branches bool
 }
 
 // Driver is a driver of test runs (RFC §27.3).
@@ -91,6 +98,12 @@ type Report struct {
 	// UncoveredMembers are the members of the model no test touched
 	// (--coverage model); nil — not counted.
 	UncoveredMembers []string
+	// UncoveredBranches are the arms of branches no test took, "file:line:
+	// never goes on to line 151 (Type.method)" (--coverage
+	// branches); nil —
+	// not counted. Branches is how many arms were counted.
+	UncoveredBranches []string
+	Branches          int
 }
 
 // Failed returns the number of failed tests.
@@ -179,6 +192,15 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 	if opts.Coverage.Model {
 		touched = newMembers()
 	}
+	if opts.Debugger != nil {
+		mach.SetDebugger(opts.Debugger)
+		defer mach.SetDebugger(nil)
+	}
+	var branches *reasonr.Branches
+	if opts.Coverage.Branches {
+		branches = mach.CoverBranches() // the memory driver's runs mark them
+		branches.Reset()
+	}
 	results := make([]*reasonr.TestResult, len(names))
 	manual := make([]*Manual, len(names))
 	errs := make([]error, len(names))
@@ -262,6 +284,20 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 	}
 	if touched != nil {
 		rep.UncoveredMembers = touched.uncovered(mach.Schema())
+	}
+	if branches != nil {
+		rep.Branches, rep.UncoveredBranches = branches.Total(), []string{}
+		for _, a := range branches.Untaken() {
+			file := a.File
+			if abs := files[file]; abs != "" {
+				file = abs
+			}
+			what := fmt.Sprintf("never goes on to line %d", a.To)
+			if a.To == 0 || a.To == a.Line {
+				what = "an arm of the condition never taken"
+			}
+			rep.UncoveredBranches = append(rep.UncoveredBranches, fmt.Sprintf("%s:%d: %s (%s)", file, a.Line, what, a.Func))
+		}
 	}
 	return rep, nil
 }

@@ -71,7 +71,7 @@ func (k kernelEngine) Advance(ctx context.Context, t port.Tenant, d, offset time
 		return nil
 	}
 	target := api.Clock.Now(t).Add(offset + d)
-	for {
+	for !peerCall(ctx) { // a peer's clock only moves: the primary fires the timers of the store they share
 		ts, err := api.Timers.Lease(ctx, port.LeaseRequest{Tenant: t, Now: target, Limit: 1, TTL: kernel.TimerLease, Scenario: scenario})
 		if err != nil {
 			return err
@@ -106,3 +106,9 @@ type timerError struct{ err error }
 
 func (e *timerError) Error() string { return "timer command: " + e.err.Error() }
 func (e *timerError) Unwrap() error { return e.err }
+
+type peerKey struct{}
+
+// peerCall reports whether a test API call came from the primary process
+// (Peers, compiler plan 0050).
+func peerCall(ctx context.Context) bool { return ctx.Value(peerKey{}) != nil }

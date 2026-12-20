@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
+	"strconv"
+	"strings"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/internal/storekit"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -21,18 +25,29 @@ import (
 // without running the command. After commit, notifications to other actors
 // go to the hub, notifications to the initiator to the response. The kernel
 // sets the call time. The caller releases the response (Release).
-func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (*kind.CommandResult, error) {
+func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (res *kind.CommandResult, err error) {
 	interp, err := k.cfg.Programs.Interpreter(req.Tenant)
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
+	method := methodName(interp.Schema(), req.Call.Entity, req.Call.Command)
+	ctx, span := k.cfg.Tracer.Start(obs.WithCall(ctx, req.Tenant, method), method, obs.SpanServer)
+	defer func() {
+		codes, d := resultCodes(interp.Schema(), res), time.Since(start)
+		k.meter.Command(req.Tenant, method, codes, err, d)
+		k.logCall(ctx, "command", req.Tenant, method, codes, err, d)
+		k.slow(ctx, span, interp.Schema(), req.Tenant, req.Call.Entity, req.Call.Command, method, k.cfg.SLO.Command, d)
+		endCall(ctx, span, req.Tenant, codes, err)
+	}()
 	if err := k.local(interp.Schema(), req.Call.Entity); err != nil {
 		return nil, err
 	}
 	call := req.Call
 	call.Caller.Tenant = string(req.Tenant)
 	call.Now = k.clock.Now(req.Tenant).Add(port.Offset(ctx))
-	call.Contexts = k.contexts()
+	call.Contexts = k.group(interp.Schema(), contextOf(interp.Schema(), call.Entity))
+	ctx = kind.WithContext(ctx, contextOf(interp.Schema(), call.Entity))
 	k.features(req.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	if req.Idempotency != "" {
 		if res, err := k.remembered(ctx, req.Tenant, req.Idempotency, call.Now); res != nil || err != nil {
@@ -49,6 +64,9 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (*kind.C
 			return nil, err
 		}
 	}
+	if err := k.callerOf(ctx, interp, req.Tenant, &call.Caller, call.Arena, call.Entity, call.Command); err != nil {
+		return nil, err
+	}
 	if ok, err := k.permitted(ctx, interp, req.Tenant, call.Caller, call.Arena, call.Now, call.Entity, call.Command); err != nil {
 		return nil, err
 	} else if !ok {
@@ -61,30 +79,166 @@ func (k *Kernel) Command(ctx context.Context, req *kind.CommandRequest) (*kind.C
 		return res, err
 	}
 	if !req.Prepared {
-		if res, err := k.prepare(ctx, interp, req.Tenant, &call); res != nil || err != nil {
+		if res, err := k.prepareTimed(ctx, interp, req.Tenant, &call); res != nil || err != nil {
 			return res, err
 		}
 		if f := kind.AfterPrepare(ctx); f != nil {
 			f() // a test holds the command between its checks and its unit of work
 		}
 	}
+	return k.execute(ctx, interp, req.Tenant, call, req.Idempotency, reasonr.None)
+}
+
+// slow marks a call over its objective — its @slo, else the default of its
+// kind (plan 0048, §3, §4): warn logs it, and its trace is kept.
+func (k *Kernel) slow(ctx context.Context, span *obs.Span, s *reasonr.Schema, tenant port.Tenant, t reasonr.TypeRef, m reasonr.MethodRef,
+	method string, def, d time.Duration) {
+	limit := def
+	if ti := s.Type(t); ti != nil && int(m) < len(ti.Methods) {
+		limit = obs.Objective{SLO: ti.Methods[m].SLO}.Limit(def)
+	}
+	if limit <= 0 || d <= limit {
+		return
+	}
+	span.Slow()
+	ctx = obs.WithCall(ctx, tenant, method)
+	if k.log.Enabled(ctx, obs.LevelWarn) {
+		k.log.LogAttrs(ctx, obs.LevelWarn, "slow call", append(obs.LogAttrs(ctx), slog.String("tenant", string(tenant)),
+			slog.String("method", method), slog.Duration("duration", d), slog.Duration("objective", limit))...)
+	}
+}
+
+// endCall ends a call's span with its tenant, origin and outcome.
+func endCall(ctx context.Context, span *obs.Span, tenant port.Tenant, codes []string, err error) {
+	if span == nil {
+		return
+	}
+	span.SetAttr("reasonr.tenant", string(tenant))
+	if o := obs.OriginOf(ctx); o.App != "" {
+		span.SetAttr("reasonr.app", o.App)
+		span.SetAttr("reasonr.screen", o.Screen)
+	}
+	span.SetAttr("reasonr.outcome", obs.Outcome(codes, err))
+	if len(codes) > 0 {
+		span.SetAttr("reasonr.errors", strings.Join(codes, ","))
+	}
+	span.End(err)
+}
+
+// logCall logs a call (plan 0048, §3): at error when it was rejected or
+// failed, with its codes, otherwise at info; only names, the outcome and
+// the duration, never an argument.
+func (k *Kernel) logCall(ctx context.Context, what string, tenant port.Tenant, method string, codes []string, err error, d time.Duration) {
+	ctx = obs.WithCall(ctx, tenant, method)
+	o := obs.Outcome(codes, err)
+	level := obs.LevelInfo
+	if o != obs.OK {
+		level = obs.LevelError
+	}
+	if !k.log.Enabled(ctx, level) {
+		return
+	}
+	attrs := append(obs.LogAttrs(ctx), slog.String("tenant", string(tenant)), slog.String("method", method), slog.String("outcome", o),
+		slog.Duration("duration", d))
+	if len(codes) > 0 {
+		attrs = append(attrs, slog.Any("errors", codes))
+	}
+	if err != nil {
+		attrs = append(attrs, slog.String("code", obs.ErrorCode(err)), slog.String("error", err.Error()))
+	}
+	k.log.LogAttrs(ctx, level, what, attrs...)
+}
+
+// logUnit logs at debug what a unit of work does, by name: the entities'
+// events, the timers, the notifications and the requests.
+func (k *Kernel) logUnit(ctx context.Context, tenant port.Tenant, s *reasonr.Schema, call reasonr.CommandCall, w *reasonr.UnitOfWork) {
+	method := methodName(s, call.Entity, call.Command)
+	ctx = obs.WithCall(ctx, tenant, method)
+	if w == nil || !k.log.Enabled(ctx, obs.LevelDebug) {
+		return
+	}
+	var events []string
+	for i := range w.Entities {
+		ec := &w.Entities[i]
+		for j := range ec.Events {
+			events = append(events, methodName(s, ec.Type, ec.Events[j].Name))
+		}
+	}
+	var notes, reqs []string
+	for _, n := range w.Notifications {
+		notes = append(notes, methodName(s, n.Owner, n.Name))
+	}
+	for _, r := range w.Requests {
+		reqs = append(reqs, methodName(s, r.System, r.Request))
+	}
+	k.log.LogAttrs(ctx, obs.LevelDebug, "unit of work", slog.String("tenant", string(tenant)), slog.String("method", method),
+		slog.Int("entities", len(w.Entities)), slog.Any("events", events), slog.Int("timers", len(w.Timers)),
+		slog.Any("notifications", notes), slog.Any("requests", reqs))
+}
+
+// prepareTimed runs prepare and counts its duration apart.
+func (k *Kernel) prepareTimed(ctx context.Context, interp reasonr.Interpreter, tenant port.Tenant, call *reasonr.CommandCall) (*kind.CommandResult, error) {
 	start := time.Now()
-	res, err := k.execute(ctx, interp, req.Tenant, call, req.Idempotency, reasonr.None)
-	k.duration.Observe(time.Since(start).Seconds())
-	k.commands.Add(1, outcome(res, err))
+	var span *obs.Span
+	if hasPrepare(interp.Schema(), call.Entity, call.Command) {
+		ctx, span = k.cfg.Tracer.Start(ctx, "prepare", obs.SpanInternal)
+	}
+	res, err := k.prepare(ctx, interp, tenant, call)
+	span.End(err)
+	if k.meter != nil {
+		if s := interp.Schema(); hasPrepare(s, call.Entity, call.Command) {
+			k.meter.Observe(obs.PrepareSeconds, tenant, time.Since(start).Seconds(), methodName(s, call.Entity, call.Command))
+		}
+	}
 	return res, err
 }
 
-func outcome(res *kind.CommandResult, err error) string {
+func hasPrepare(s *reasonr.Schema, t reasonr.TypeRef, m reasonr.MethodRef) bool {
+	ti := s.Type(t)
+	return ti != nil && int(m) < len(ti.Methods) && ti.Methods[m].Prepare != ""
+}
+
+// methodName is a method's full name, the label of its metrics.
+func methodName(s *reasonr.Schema, t reasonr.TypeRef, m reasonr.MethodRef) string {
+	if ti := s.Type(t); ti != nil && int(m) < len(ti.Methods) {
+		return ti.Name + "." + ti.Methods[m].Name
+	}
+	return "?"
+}
+
+// resultCodes are the codes of a command's business errors: a model's
+// qualified by the type that declared it (Booking.Ride.noDriver), a
+// built-in one by its name (forbidden, invalidArgument).
+func resultCodes(s *reasonr.Schema, res *kind.CommandResult) []string {
+	if res == nil {
+		return nil
+	}
+	return errorCodes(s, res.Errors)
+}
+
+func errorCodes(s *reasonr.Schema, errs []reasonr.BusinessError) []string {
+	if len(errs) == 0 {
+		return nil
+	}
+	codes := make([]string, len(errs))
+	for i, e := range errs {
+		codes[i] = e.Name
+		if ti := s.Type(e.Owner); e.Owner != 0 && ti != nil {
+			codes[i] = ti.Name + "." + e.Name
+		}
+	}
+	return codes
+}
+
+// outcome is a timer's outcome for its metric.
+func outcome(s *reasonr.Schema, res *kind.CommandResult, err error) string {
 	switch {
 	case err != nil:
-		return "failed"
+		return obs.Failed
 	case res == nil:
 		return "skipped"
-	case len(res.Errors) > 0:
-		return "rejected"
 	}
-	return "accepted"
+	return obs.Outcome(resultCodes(s, res), nil)
 }
 
 // remembered returns the response stored by key, or nil.
@@ -110,7 +264,12 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 				return nil, err
 			}
 		}
-		out, err := k.run(ctx, interp, call, e)
+		if k.cfg.JournalCalls {
+			e.issued = &idLog{}
+		}
+		rctx, rspan := k.cfg.Tracer.Start(ctx, "run", obs.SpanInternal)
+		out, err := k.run(rctx, interp, call, e)
+		rspan.End(err)
 		if err != nil {
 			return nil, err
 		}
@@ -119,6 +278,9 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			// with the counter loaded.
 			out.Release()
 			e.blind = nil
+			if e.issued != nil {
+				e.issued = &idLog{}
+			}
 			if out, err = k.run(ctx, interp, call, e); err != nil {
 				return nil, err
 			}
@@ -126,17 +288,49 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		if len(out.Errors) > 0 {
 			return k.reject(ctx, tenant, call, key, fired, out)
 		}
+		k.pace(s, tenant, out.Work, call.Now)
+		if err := k.sealFiles(ctx, s, tenant, call, out); err != nil {
+			out.Release()
+			return nil, err
+		}
 		if k.cfg.BeforeCommit != nil {
 			k.cfg.BeforeCommit(out.Work)
 		}
+		k.logUnit(ctx, tenant, s, call, out.Work)
 		res := &kind.CommandResult{Arena: out.Arena, Outcome: out, ID: reasonr.None}
 		if ti := s.Type(call.Entity); ti != nil && int(call.Command) < len(ti.Methods) && ti.Methods[call.Command].Create {
 			res.ID = call.ID // the issued identifier goes to the response and to the response by retry key
 		}
 		res.Notifications = k.address(out, call.Caller, call.Arena)
 		u := k.unit(s, call.Now, out, key, fired, res)
+		u.Contexts, u.Context = call.Contexts, kind.ContextOf(ctx)
 		u.Offset = port.Offset(ctx)
-		pos, err := k.cfg.Store.Commit(ctx, tenant, u)
+		u.By = By(s, call.Caller, call.Arena)
+		if op := kind.OperatorOf(ctx); op != "" {
+			u.By += kind.ByOperator + op
+		}
+		if u.Call = k.journal(interp, call, key, fired, e.issued); u.Call != nil {
+			// The unit's values lie in its arena, the call's in the call's.
+			u.Call.ID, u.Call.Args = u.Arena.Copy(call.Arena, call.ID), u.Arena.Copy(call.Arena, call.Args.Value()).Record()
+		}
+		cctx, cspan := k.cfg.Tracer.Start(ctx, "commit", obs.SpanInternal)
+		u.Trace = obs.TraceParentOf(cctx)
+		if u.Trace == "" {
+			u.Trace = obs.RemoteOf(ctx) // not recorded here, passed on
+		}
+		if cspan != nil && out.Work != nil {
+			cspan.SetAttr("reasonr.entities", strconv.Itoa(len(out.Work.Entities)))
+			cspan.SetAttr("reasonr.requests", strconv.Itoa(len(out.Work.Requests)))
+		}
+		start := time.Now()
+		pos, err := k.cfg.Store.Commit(cctx, tenant, u)
+		k.meter.Dependency("main", "commit", start, err)
+		if errors.Is(err, port.ErrConflict) {
+			cspan.SetAttr("reasonr.conflict", "true")
+			cspan.End(nil)
+		} else {
+			cspan.End(err)
+		}
 		if err == nil && k.cfg.OnRequests != nil && out.Work != nil && len(out.Work.Requests) > 0 {
 			k.cfg.OnRequests()
 		}
@@ -146,7 +340,10 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			out.SetErrors([]reasonr.BusinessError{uniqueError(s, out.Arena, uv)})
 			return k.reject(ctx, tenant, call, key, fired, out)
 		case errors.Is(err, port.ErrConflict):
-			k.conflicts.Add(1)
+			method := methodName(s, call.Entity, call.Command)
+			k.meter.Add(obs.ConflictsTotal, tenant, 1, method)
+			k.log.Log(obs.WithCall(ctx, tenant, method), obs.LevelWarn, "command repeated on a version conflict",
+				"tenant", string(tenant), "method", method, "attempt", attempt+1)
 			out.Release()
 			continue
 		case errors.Is(err, port.ErrDuplicateKey):
@@ -194,7 +391,7 @@ func (k *Kernel) reject(ctx context.Context, tenant port.Tenant, call reasonr.Co
 	if key == "" && fired.Kind == reasonr.KindNone {
 		return res, nil
 	}
-	u := &kind.Unit{Arena: out.Arena, Now: call.Now, FiredTimer: fired}
+	u := &kind.Unit{Arena: out.Arena, Now: call.Now, FiredTimer: fired, Context: kind.ContextOf(ctx)}
 	if key != "" {
 		u.Idempotency, u.Result, u.Expires = key, res, call.Now.Add(k.cfg.IdempotencyTTL)
 	}
@@ -262,6 +459,17 @@ func (k *Kernel) address(out *reasonr.Outcome, caller reasonr.Caller, src *reaso
 // error does not cancel the committed command: notifications are delivered
 // at most once (RFC §13).
 func (k *Kernel) publish(ctx context.Context, tenant port.Tenant, pos port.Position, at time.Time, out *reasonr.Outcome, caller reasonr.Caller, src *reasonr.Arena) {
+	if k.meter != nil && len(out.Work.Notifications) > 0 {
+		s, _ := k.cfg.Programs.Schema(tenant)
+		for _, n := range out.Work.Notifications {
+			name := notificationName(s, n)
+			k.meter.Add(obs.NotificationsTotal, tenant, 1, name, "app", "sent")
+			if n.To.Kind != reasonr.KindNone && toCaller(out.Arena, n.To, caller, src) {
+				// The caller's own go in the response.
+				k.meter.Add(obs.NotificationsTotal, tenant, 1, name, "app", "delivered")
+			}
+		}
+	}
 	if k.cfg.Notify != nil && len(out.Work.Notifications) > 0 {
 		k.cfg.Notify(tenant, pos, at, out.Arena, out.Work.Notifications)
 	}
@@ -284,6 +492,15 @@ func (k *Kernel) publish(ctx context.Context, tenant port.Tenant, pos port.Posit
 	if err := k.cfg.Hub.Publish(ctx, tenant, out.Arena, others); err != nil {
 		k.log.Warn("notifications not passed to the hub", "tenant", string(tenant), "error", err)
 	}
+}
+
+// notificationName is a notification's full name for its metrics;
+// "" for the engine's change signals.
+func notificationName(s *reasonr.Schema, n reasonr.Notification) string {
+	if s == nil || n.Owner == 0 {
+		return ""
+	}
+	return methodName(s, n.Owner, n.Name)
 }
 
 // forgotten tells other instances through the hub about the subjects the
@@ -356,8 +573,14 @@ func (k *Kernel) Deliver(ctx context.Context, tenant port.Tenant, a *reasonr.Are
 	if err != nil {
 		return nil, err
 	}
+	contexts := k.contexts()
+	if cx := kind.ContextOf(ctx); cx != "" {
+		// An ACL consumer of contexts with stores of their own delivers to
+		// the reactions of one store's (plan 0050).
+		contexts = k.group(interp.Schema(), cx)
+	}
 	call := reasonr.CommandCall{
-		Entity: t, ID: id, Command: ev, Args: args, Arena: a, Event: true, Contexts: k.contexts(),
+		Entity: t, ID: id, Command: ev, Args: args, Arena: a, Event: true, Contexts: contexts,
 		Caller: reasonr.Caller{Kind: reasonr.CallerMigration, Subject: reasonr.None, Tenant: string(tenant)},
 		Now:    k.clock.Now(tenant),
 	}
@@ -415,4 +638,38 @@ func (k *Kernel) changed(ctx context.Context, tenant port.Tenant, s *reasonr.Sch
 	if err := k.cfg.Hub.Publish(ctx, tenant, a, []reasonr.Notification{n}); err != nil {
 		k.log.Warn("the change signal not passed to the hub", "tenant", string(tenant), "error", err)
 	}
+}
+
+// By names the maker of a unit of work for its history (compiler plan
+// 0049): an actor as Context.Type:id, else its roles ("role admin"), else
+// a timer, a migration or an ACL's reaction, the test runner, a fake.
+func By(s *reasonr.Schema, c reasonr.Caller, a *reasonr.Arena) string {
+	if c.Subject.Kind == reasonr.KindID && a != nil {
+		if ti := s.Type(c.Subject.Type); ti != nil {
+			return ti.Name + ":" + idText(a, c.Subject)
+		}
+	}
+	if len(c.Roles) > 0 {
+		return "role " + strings.Join(c.Roles, ",")
+	}
+	switch c.Kind {
+	case reasonr.CallerTimer:
+		return "timer"
+	case reasonr.CallerMigration:
+		return "migration"
+	case reasonr.CallerTest:
+		return "test"
+	case reasonr.CallerFake:
+		return "fake"
+	}
+	return ""
+}
+
+// idText is an identifier's text: a uuid's, a string's, a number's.
+func idText(a *reasonr.Arena, id reasonr.Value) string {
+	f := a.Format(id)
+	if i := strings.IndexByte(f, '('); i >= 0 && strings.HasSuffix(f, ")") {
+		f = f[i+1 : len(f)-1]
+	}
+	return strings.Trim(f, `"`)
 }

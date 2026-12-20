@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	"github.com/tycheg/reasonr-engine/internal/config"
 	"github.com/tycheg/reasonr-engine/internal/dispatch"
+	"github.com/tycheg/reasonr-engine/internal/egress"
 	"github.com/tycheg/reasonr-engine/internal/features"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/hub"
@@ -39,12 +41,15 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/testhold"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
-// Roles are the host's process roles: api (the ingress) and dispatch (the
-// bus from the event store); the engine kind adds its own (Engine.Roles).
-var Roles = []string{"api", "dispatch"}
+// Roles are the host's process roles: api (the ingress), gateway (the
+// ingress of reads, live queries and WebSockets, its writes forwarded to
+// the api role, compiler plan 0049) and dispatch (the bus from the event
+// store); the engine kind adds its own (Engine.Roles).
+var Roles = []string{"api", "gateway", "dispatch"}
 
 // Engine is a built engine.
 type Engine struct {
@@ -56,9 +61,34 @@ type Engine struct {
 	// name: a tenant's analytics move to one of them.
 	AnalyticsStores map[string]kind.Analytics
 	kind            kind.Engine // the engine kind opened on this host
-	kindName        string
-	host            *hostOf
-	Programs        *kernel.Programs
+	// served are the bounded contexts this process serves (nil — all): the
+	// ACL consumer's name.
+	served []string
+	events bool // the effect streams write an event store (events:)
+	// calls is the call journal beside the event store (compiler plan
+	// 0051, G1), kept for callsRetention; nil — none.
+	calls          callJournal
+	callsRetention time.Duration
+	// usageOff and usageWindow are telemetry.usage (plan 0051, G6).
+	usageOff    bool
+	usageWindow time.Duration
+	// remote are the bounded contexts of other processes whose events come
+	// from the bus (contexts.<C>.bus); busIn reads it, by busTemplate
+	// (plan 0050, C2). contextMain is contexts.<C>.main.
+	remote      []string
+	busIn       port.Subscriber
+	busTemplate string
+	contextMain map[string]string
+	peers       []string // the contexts of other processes this one forwards to
+	// GatewayAPI is the api role's address a gateway forwards its writes to
+	// (gateway.api); nil — none set.
+	GatewayAPI *url.URL
+	// projections are the stores of the projections kept apart from the
+	// main store, by name: the census of files reads them.
+	projections map[string]kind.ProjectionStore
+	kindName    string
+	host        *hostOf
+	Programs    *kernel.Programs
 	// Store is the main store as the kernel sees it: state:'s, or with
 	// tenants placed apart the store of each tenant (MainStores).
 	Store kind.UnitStore
@@ -67,6 +97,7 @@ type Engine struct {
 	state      kind.UnitStore
 	mainStores []kind.MainStore
 	router     *tenantMain
+	contexts   *contextMain // routes by bounded context (nil — one main store for all)
 	coords     map[kind.UnitStore]port.Coordinator
 	Timers     kind.TimerSource // nil — the main store cannot keep timers
 	Listeners  []ports.Listener
@@ -86,6 +117,12 @@ type Engine struct {
 	// probes of an orchestrator; "" — no HTTP ingress.
 	HealthAddr string
 	Prometheus *telemetry.Prometheus
+	process    *obs.Process // nil — no metrics
+	// Switches are the run-time switches of the logs and the traces; nil — none.
+	Switches *obs.Switches
+	// Tracer makes the spans of the calls (telemetry.traces); nil — none.
+	Tracer *obs.Tracer
+	otlp   *obs.OTLP
 	// Requests are the transports of external requests and the send
 	// settings: the effect stream of a kind sends with them (Host.Effects);
 	// nil — the main store does not keep external requests.
@@ -177,6 +214,10 @@ type Options struct {
 	Models map[string]reasonr.Interpreter
 	// UI holds the model interfaces for the app API; nil — none.
 	UI ports.UICatalog
+	// Switches are the logs' and traces' run-time switches the logger
+	// follows (compiler plan 0048, §5): Build gives them the main store;
+	// nil — none.
+	Switches *obs.Switches
 }
 
 // Build builds the engine from the configuration for the tenant programs.
@@ -213,17 +254,24 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if cfg.Metrics != nil {
 		switch t := config.Type(cfg.Metrics); t {
 		case "prometheus":
-			if err := cfg.Metrics.Only("type", "listen"); err != nil {
+			if err := cfg.Metrics.Only("type", "listen", "tenants"); err != nil {
 				return nil, err
 			}
 			e.Prometheus = telemetry.NewPrometheus()
 			e.MetricsAddr, _ = cfg.Metrics.String("listen", "")
 			metrics = e.Prometheus
+			if tenants, err := cfg.Metrics.Bool("tenants", false); err != nil {
+				return nil, err
+			} else if tenants {
+				metrics = obs.WithTenants(metrics) // D5: opt-in per environment
+			}
+			e.process = obs.NewProcess(metrics, e.ready)
+			e.Prometheus.OnScrape(e.process.Collect)
 		default:
 			return nil, fmt.Errorf("metrics %q are not in the build (prometheus); OTLP is the adapters/otel module", t)
 		}
 	}
-	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: metrics, Delivery: cfg.Delivery, Test: opts.Test, Demo: cfg.Demo, Issuers: issuers(cfg),
+	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: metrics, Delivery: cfg.Delivery, Test: opts.Test, Demo: cfg.Demo, TenantThemes: cfg.TenantThemes, Issuers: issuers(cfg),
 		Workers: cfg.RequestWorkers, UI: opts.UI, Ready: e.ready}
 	switch {
 	case cfg.Crypto.KMS != nil:
@@ -235,6 +283,11 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		deps.KMS = pii.NewMemoryKMS()
 	}
 	e.KMS = deps.KMS
+	if g, err := BuildEgress(cfg.Egress, deps, opts.Test); err != nil {
+		return nil, err
+	} else {
+		deps.Egress = g
+	}
 	if signer, err := BuildSigner(cfg.IntegrationsAuth, opts.Test); err != nil {
 		return nil, err
 	} else if signer != nil {
@@ -296,9 +349,93 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		e.closer(e.router)
 		e.Store = e.router
 	}
+	if len(cfg.ContextMain) > 0 || len(cfg.ContextStores) > 0 {
+		// Bounded contexts with main stores of their own (compiler plan
+		// 0050): a call routed by its type's context, each store with its
+		// own effect stream, timers and keys; context_stores are those a
+		// context moves to.
+		named := map[string]kind.UnitStore{}
+		var own []string
+		for cx, name := range cfg.ContextMain {
+			if name != cfg.State {
+				own = append(own, cx)
+			}
+		}
+		slices.Sort(own)
+		add := func(what, name string) error {
+			if _, ok := named[name]; ok || name == cfg.State {
+				return nil
+			}
+			st, ok := stores[name].(kind.UnitStore)
+			if !ok {
+				return fmt.Errorf("%s: store %q cannot be a main store (no UnitStore)", what, name)
+			}
+			named[name] = st
+			if !isMain[name] {
+				isMain[name] = true
+				e.mainStores = append(e.mainStores, kind.MainStore{Name: name, Store: st})
+			}
+			return nil
+		}
+		for _, cx := range own {
+			if err := add("contexts."+cx+".main", cfg.ContextMain[cx]); err != nil {
+				_ = e.Close()
+				return nil, err
+			}
+			if err := ownStoreContext(programs, cx); err != nil {
+				_ = e.Close()
+				return nil, err
+			}
+		}
+		for _, name := range cfg.ContextStores {
+			if err := add("context_stores", name); err != nil {
+				_ = e.Close()
+				return nil, err
+			}
+		}
+		if len(named) > 0 {
+			e.contexts = newContextMain(e.Store, cfg.State, named, cfg.ContextMain, programs, log)
+			e.closer(e.contexts)
+			e.Store = e.contexts
+			logSplitReactions(log, programs, cfg.ContextMain)
+		}
+	}
+	if len(cfg.ContextsOff) > 0 {
+		// contexts as a map: every context but those of serve: false.
+		cfg.Contexts = servedContexts(programs, cfg.ContextMain, cfg.ContextsOff)
+	}
+	e.served, e.events = cfg.Contexts, cfg.Events != ""
+	e.usageOff, e.usageWindow = cfg.UsageOff, cfg.UsageWindow
+	if j, ok := stores[cfg.Events].(callJournal); ok && cfg.Events != "" && !cfg.CallsOff {
+		e.calls, e.callsRetention = j, cfg.CallsRetention
+	}
+	e.remote, e.contextMain = cfg.ContextsBus, cfg.ContextMain
+	for cx, at := range cfg.ContextPeers {
+		u, _ := url.Parse(at) // checked by the configuration
+		if e.Edge.Peers == nil {
+			e.Edge.Peers = map[string]*url.URL{}
+		}
+		e.Edge.Peers[cx] = u
+		e.peers = append(e.peers, cx)
+	}
 	for i := range e.mainStores {
 		e.mainStores[i].Coordinator = e.coordinatorOf(e.mainStores[i].Store)
 	}
+	if sw := opts.Switches; sw != nil {
+		// The switches live in the environment's main store: a restart keeps them.
+		if ts, ok := rows.As[port.TelemetryStore](stores[cfg.State]); ok {
+			sw.Store, sw.Log = ts, log
+			if err := sw.Load(context.Background()); err != nil {
+				log.Warn("telemetry switches not read", "error", err)
+			}
+		}
+		e.Switches = sw
+	}
+	if err := e.buildTracer(cfg, log); err != nil {
+		_ = e.Close()
+		return nil, err
+	}
+	var keyring *pii.Keyring
 	if sh, ok := main.(pii.Shared); ok { // RFC §31.2: one set of keys for every store
 		ring := sh.Keyring()
 		if e.router != nil && deps.KMS != nil {
@@ -311,6 +448,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 				o.UseKeyring(ring)
 			}
 		}
+		keyring = ring
 	}
 	e.Timers, _ = e.Store.(kind.TimerSource)
 	deps.State = main
@@ -335,13 +473,35 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	default:
 		deps.Files = files.NewMemory()
 	}
+	if keyring != nil {
+		// The files of sensitive fields sealed with their subject's key (plan 0049).
+		deps.Files = files.Sealing{FileStore: deps.Files, Ring: keyring}
+	}
 	if opts.Test {
 		deps.Files = files.Test{FileStore: deps.Files} // the tests' files pass without content
 	}
 	e.Files = deps.Files
+	switch {
+	case cfg.Gateway != "":
+		e.GatewayAPI, _ = url.Parse(cfg.Gateway) // checked by the configuration
+	case os.Getenv("REASONR_GATEWAY_API") != "":
+		// The deployment's: every process reads one engine.yaml.
+		if u, err := url.Parse(os.Getenv("REASONR_GATEWAY_API")); err == nil && u.Host != "" {
+			e.GatewayAPI = u
+		}
+	}
 	async, byStore, err := placeProjections(cfg, programs, stores)
 	if err != nil {
 		return nil, err
+	}
+	e.projections = async
+	for name := range async {
+		// A context's own store keeps its projections in its units of work:
+		// an asynchronous one's applied positions would mix two streams.
+		if cx, _, ok := strings.Cut(name, "."); ok && cfg.ContextMain[cx] != "" && cfg.ContextMain[cx] != cfg.State {
+			_ = e.Close()
+			return nil, fmt.Errorf("projections.%s: %s has a main store of its own (contexts.%s.main), whose projections stay in it", name, cx, cx)
+		}
 	}
 	if err := e.buildDispatcher(cfg, programs, stores, byStore, deps, opts.Clock); err != nil {
 		_ = e.Close()
@@ -377,6 +537,20 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		hub = test.Hub
 		test.Timers = e.Timers
 		test.Effects, _ = main.(kind.EffectSource)
+		if cm, ok := e.Store.(*contextMain); ok {
+			test.Effects = cm // every store's outbox (plan 0050)
+		}
+		for _, at := range cfg.ContextPeers {
+			if !slices.Contains(test.Peers, at) {
+				test.Peers = append(test.Peers, at)
+			}
+		}
+		slices.Sort(test.Peers)
+		if _, ok := e.Store.(*contextMain); ok || cfg.Contexts != nil {
+			// Reactions in other units of work: across stores, or of the
+			// contexts of other processes on one store (plan 0050).
+			test.Settle = e.settle
+		}
 		test.Store = e.Store
 		for _, st := range stores {
 			if d, ok := st.(testapi.Dropper); ok {
@@ -449,7 +623,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		Programs: programs, Store: e.Store, Async: async, Timers: e.Timers, Hub: hub, Clock: opts.Clock,
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
 		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
-		Logger: log, Metrics: metrics, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
+		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, ContextMain: cfg.ContextMain, ContextPlace: e.contextPlace(), JournalCalls: e.calls != nil, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
 		Files: deps.Files, FileLinks: deps.FileLinks, Changes: changes,
 	}
 	if e.Requests != nil {
@@ -504,13 +678,16 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		if u, ok := e.Analytics.(interface{ UseReader(kind.Reader) }); ok {
 			u.UseReader(e.Store)
 		}
-		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.tenantCoordinator}
+		kc.Analytics = analyticsLog{store: e.Analytics, coord: e.positionCoordinator}
 	}
 	if h, ok := stores[cfg.Events].(kind.History); ok && cfg.Events != "" {
 		if e.router != nil {
 			h = e.router // the events are in each tenant's main store
 		}
-		kc.Events = eventLog{store: h, coord: e.tenantCoordinator}
+		if cm, ok := e.Store.(*contextMain); ok && cfg.Events == cfg.State {
+			h = cm // a context's own store keeps its events (plan 0050)
+		}
+		kc.Events = eventLog{store: h, coord: e.positionCoordinator}
 		e.History = h
 	} else {
 		e.History = e.Store
@@ -545,7 +722,15 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	actAs := &auth.Impersonation{Catalog: programs, Roles: cfg.Impersonation, Any: opts.Test}
-	e.Edge = ports.EdgeDeps{Auth: chain, ActAs: actAs, Logger: log, Metrics: metrics, Tracer: ports.Nop{}}
+	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: chain, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
+		Tracer: e.Tracer, Switches: e.Switches}
+	for cx, at := range cfg.ContextPeers {
+		u, _ := url.Parse(at) // checked by the configuration
+		if e.Edge.Peers == nil {
+			e.Edge.Peers = map[string]*url.URL{}
+		}
+		e.Edge.Peers[cx] = u
+	}
 	return e, nil
 }
 
@@ -650,7 +835,7 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 		// Without integrations the sender works too: it drops the requests
 		// of systems without a transport (C0004 warns about it).
 		e.Requests = &dispatch.Sender{Queue: queue, Systems: map[string]ports.Transport{}, Catalog: programs, Clock: clock,
-			Workers: cfg.RequestWorkers, Retry: dispatch.RetryPolicy(cfg.RequestRetry), Log: e.Log, Metrics: deps.Metrics}
+			Workers: cfg.RequestWorkers, Retry: dispatch.RetryPolicy(cfg.RequestRetry), Log: e.Log, Metrics: deps.Metrics, Tracer: e.Tracer}
 		for name, n := range cfg.Integrations {
 			f, err := registry.Integration(config.Type(n))
 			if err != nil {
@@ -682,9 +867,11 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 		e.closer(pub)
 		// The adapter gets ready messages: the topic and the CloudEvents attributes.
 		broker = pub
+		e.busIn, _ = pub.(port.Subscriber)
 		ready := &bus.Ready{Publisher: pub}
 		if tb, ok := pub.(port.TopicBroker); ok {
 			ready.Template = tb.TopicTemplate()
+			e.busTemplate = ready.Template
 		}
 		pub = ready
 		if cfg.BusCodec != "" && cfg.BusCodec != "json" {
@@ -711,7 +898,8 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 	}
 	e.Bus = &dispatch.Bus{Feed: feed, Publisher: pub, Coord: e.coordinator(), Log: e.Log, Metrics: deps.Metrics}
 	e.busWake = e.Bus.Wake
-	if e.router != nil {
+	cm, contexts := e.Store.(*contextMain)
+	if e.router != nil || contexts {
 		// Each main store's own events, by its own positions and cursor.
 		e.busWakes = map[kind.UnitStore]func(){e.state: e.Bus.Wake}
 		for _, ms := range e.mainStores[1:] {
@@ -720,6 +908,9 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 				return fmt.Errorf("bus: the main store %q cannot give events to the bus (port.EventFeed)", ms.Name)
 			}
 			b := &dispatch.Bus{Feed: feed, Publisher: pub, Coord: ms.Coordinator, Log: e.Log, Metrics: deps.Metrics}
+			if contexts {
+				b.Store = cm.index[ms.Store] // a context's own store: its positions name it
+			}
 			e.buses = append(e.buses, b)
 			e.busWakes[ms.Store] = b.Wake
 		}
@@ -766,14 +957,29 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 		for _, l := range e.Listeners {
 			start("api", func(ctx context.Context) error { return l.Serve(ctx, x, e.Edge) })
 		}
-		if e.MetricsAddr != "" && e.Prometheus != nil {
-			start("metrics", e.serveMetrics)
-		}
 		if e.Files != nil {
 			start("files", e.sweepFiles)
 		}
+	} else if slices.Contains(roles, "gateway") {
+		if e.GatewayAPI == nil {
+			return errors.New("the gateway role: set gateway.api (or REASONR_GATEWAY_API) — the address of the api role its writes go to")
+		}
+		x := e.Executor
+		if x == nil {
+			return fmt.Errorf("the gateway role: the engine kind %q gives no executor", e.kindName)
+		}
+		edge := e.Edge
+		edge.Forward = e.GatewayAPI
+		for _, l := range e.Listeners {
+			start("gateway", func(ctx context.Context) error { return l.Serve(ctx, unavailableRetry{x}, edge) })
+		}
 	} else if e.HealthAddr != "" {
 		start("health", e.serveHealth)
+	}
+	// The metrics' own address serves every process, whatever its roles:
+	// the monitoring scrapes the dispatch's and the timers' too (compiler plan 0048).
+	if e.MetricsAddr != "" && e.Prometheus != nil {
+		start("metrics", e.serveMetrics)
 	}
 	if e.kind != nil {
 		for _, kr := range e.kind.Roles() {
@@ -782,10 +988,28 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 			}
 		}
 	}
+	if slices.Contains(roles, "dispatch") && e.calls != nil {
+		start("calls", e.sweepCalls)
+	}
+	if e.usageStore() != nil && (slices.Contains(roles, "api") || slices.Contains(roles, "dispatch") || slices.Contains(roles, "timers")) {
+		start("usage", e.flushUsage)
+	}
 	if slices.Contains(roles, "dispatch") && e.Bus != nil {
 		start("bus", e.Bus.Run)
 		for _, b := range e.buses {
 			start("bus", b.Run)
+		}
+		if len(e.remote) > 0 {
+			// The ACL reactions to the events of contexts of other
+			// processes, from the bus (compiler plan 0050, C2).
+			k, ok := e.Executor.(kind.Kernel)
+			switch {
+			case e.busIn == nil:
+				return fmt.Errorf("contexts: the events of %s come from the bus, which this bus cannot read", strings.Join(e.remote, ", "))
+			case !ok:
+				return fmt.Errorf("contexts: the engine kind %q runs no ACL reactions from the bus", e.kindName)
+			}
+			start("acl-bus", func(ctx context.Context) error { return e.receiveACL(ctx, k) })
 		}
 	}
 	if e.Notifier != nil {
@@ -793,6 +1017,15 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 	}
 	if e.Features != nil && e.Features.Store != nil {
 		start("features", e.Features.Run)
+	}
+	if e.Switches != nil && e.Switches.Store != nil {
+		start("telemetry", e.Switches.Run)
+	}
+	if e.otlp != nil {
+		start("traces", e.otlp.Run)
+	}
+	if e.process != nil {
+		e.process.Up(roles)
 	}
 	e.Log.Info("engine started", "roles", roles, "tenants", len(e.Programs.Tenants()))
 	var first error
@@ -811,7 +1044,7 @@ func (e *Engine) Run(ctx context.Context, roles []string) error {
 // the tenant's main store's stream.
 type eventLog struct {
 	store kind.History
-	coord func(port.Tenant) port.Coordinator
+	coord func(port.Tenant, port.Position) (port.Coordinator, port.Position)
 }
 
 func (l eventLog) History(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value, size int, cursor string) ([]reasonr.HistoryEntry, string, error) {
@@ -819,15 +1052,16 @@ func (l eventLog) History(ctx context.Context, tenant port.Tenant, a *reasonr.Ar
 }
 
 func (l eventLog) Reached(ctx context.Context, t port.Tenant, after port.Position) (bool, error) {
-	pos, err := l.coord(t).Cursor(ctx, dispatch.EventsConsumer)
-	return pos >= after, err
+	coord, at := l.coord(t, after)
+	pos, err := coord.Cursor(ctx, dispatch.EventsConsumer)
+	return pos >= at, err
 }
 
 // analyticsLog is the analytics store a kernel reads, its rows reached by
 // the analytics consumer's cursor (compiler plan 0047).
 type analyticsLog struct {
 	store kind.Analytics
-	coord func(port.Tenant) port.Coordinator
+	coord func(port.Tenant, port.Position) (port.Coordinator, port.Position)
 }
 
 func (l analyticsLog) Aggregate(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, s *reasonr.AggSpec) (reasonr.AggRows, error) {
@@ -839,8 +1073,9 @@ func (l analyticsLog) AggregateStream(ctx context.Context, tenant port.Tenant, a
 }
 
 func (l analyticsLog) Reached(ctx context.Context, t port.Tenant, after port.Position) (bool, error) {
-	pos, err := l.coord(t).Cursor(ctx, kind.AnalyticsConsumer)
-	return pos >= after, err
+	coord, at := l.coord(t, after)
+	pos, err := coord.Cursor(ctx, kind.AnalyticsConsumer)
+	return pos >= at, err
 }
 
 // coordinator is the coordinator of the main store's effect stream and the
@@ -869,6 +1104,23 @@ func (e *Engine) coordinatorOf(st kind.UnitStore) port.Coordinator {
 		e.coords[st] = memory.NewCoordinator()
 	}
 	return e.coords[st]
+}
+
+// positionCoordinator is the coordinator of the stream a position is of:
+// a bounded context's own store's by its number (compiler plan 0050),
+// else the tenant's main store's; and the stream's own position.
+func (e *Engine) positionCoordinator(t port.Tenant, after port.Position) (port.Coordinator, port.Position) {
+	if cm, ok := e.Store.(*contextMain); ok {
+		if i, raw := kind.SplitPosition(after); i > 0 {
+			st := cm.storeAt(i)
+			for _, ms := range e.mainStores {
+				if ms.Store == st {
+					return ms.Coordinator, raw
+				}
+			}
+		}
+	}
+	return e.tenantCoordinator(t), after
 }
 
 // tenantCoordinator is the coordinator of a tenant's main store's stream:
@@ -931,15 +1183,27 @@ func (e *Engine) Roles() []string {
 }
 
 // sweepFiles deletes, every hour, the uploads no command took within a
-// day of the upload (compiler plan 0028).
+// day of the upload (compiler plan 0028), and the files no row has
+// referenced for a day: a census counts the rows' references every
+// CensusEvery (plan 0049).
 func (e *Engine) sweepFiles(ctx context.Context) error {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	var counted time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
+			if time.Since(counted) >= CensusEvery {
+				counted = time.Now()
+				switch n, err := e.censusFiles(ctx); {
+				case err != nil:
+					e.Log.Warn("files: counting the files the rows reference", "err", err)
+				case n > 0:
+					e.Log.Info("files: released the files no row references", "files", n)
+				}
+			}
 			n, err := e.Files.Sweep(ctx, time.Now().Add(-FileKeep))
 			switch {
 			case err != nil:
@@ -951,7 +1215,43 @@ func (e *Engine) sweepFiles(ctx context.Context) error {
 	}
 }
 
-// FileKeep is how long an upload no command took is kept.
+// callJournal is an event store that keeps the call journal.
+type callJournal interface {
+	kind.CallJournal
+	DropCalls(ctx context.Context, before time.Time) (int64, error)
+}
+
+// CallJournal is the call journal (compiler plan 0051, G1); nil — none.
+func (e *Engine) CallJournal() kind.CallJournal {
+	if e.calls == nil {
+		return nil
+	}
+	return e.calls
+}
+
+// sweepCalls deletes, every hour, the journaled calls older than the
+// journal's retention (telemetry.calls.retention).
+func (e *Engine) sweepCalls(ctx context.Context) error {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			n, err := e.calls.DropCalls(ctx, time.Now().Add(-e.callsRetention))
+			switch {
+			case err != nil:
+				e.Log.Warn("calls: dropping the calls past the journal's retention", "err", err)
+			case n > 0:
+				e.Log.Info("calls: dropped the calls past the journal's retention", "calls", n)
+			}
+		}
+	}
+}
+
+// FileKeep is how long an upload no command took is kept, and a file no
+// row references any more.
 const FileKeep = 24 * time.Hour
 
 func (e *Engine) serveMetrics(ctx context.Context) error {
@@ -1021,4 +1321,234 @@ func issuers(cfg *config.Config) []string {
 		}
 	}
 	return out
+}
+
+// TraceSample is the share of calls traced by default, telemetry.traces.sample
+// ("5%", 0.05; 0 — off, D8).
+func TraceSample(cfg *config.Config) (float64, error) {
+	if cfg.Traces == nil {
+		return 0, nil
+	}
+	v, err := cfg.Traces.String("sample", "0")
+	if err != nil {
+		return 0, err
+	}
+	f, err := obs.ParseSample(v)
+	if err != nil {
+		return 0, fmt.Errorf("telemetry.traces: %w", err)
+	}
+	return f, nil
+}
+
+// buildTracer builds the tracer by telemetry.traces: OTLP over HTTP to a
+// collector; without it, none.
+func (e *Engine) buildTracer(cfg *config.Config, log *slog.Logger) error {
+	n := cfg.Traces
+	if n == nil {
+		return nil
+	}
+	if err := n.Only("type", "endpoint", "endpoint_env", "sample", "service"); err != nil {
+		return err
+	}
+	if t := config.Type(n); t != "otlp" {
+		return fmt.Errorf("telemetry.traces: type %q (otlp)", t)
+	}
+	if _, err := TraceSample(cfg); err != nil {
+		return err
+	}
+	endpoint, err := n.String("endpoint", "")
+	if err != nil {
+		return err
+	}
+	if env, _ := n.String("endpoint_env", ""); env != "" {
+		endpoint = os.Getenv(env)
+	}
+	if endpoint == "" {
+		return errors.New("telemetry.traces: endpoint (http://collector:4318) or endpoint_env is required")
+	}
+	service, _ := n.String("service", "reasonrd")
+	e.otlp = &obs.OTLP{Endpoint: endpoint, Service: service, Log: log}
+	e.Tracer = &obs.Tracer{Switches: e.Switches, Export: e.otlp.Export, Service: service}
+	return nil
+}
+
+// ownStoreContext checks that a bounded context may have a main store of
+// its own: it keeps no sensitive data, whose subjects' keys stay in the
+// tenant's store for now (compiler plan 0050).
+func ownStoreContext(programs *kernel.Programs, cx string) error {
+	for _, t := range programs.Tenants() {
+		s, err := programs.Schema(t)
+		if err != nil {
+			return err
+		}
+		for i := range s.Types {
+			ti := &s.Types[i]
+			if !strings.HasPrefix(ti.Name, cx+".") {
+				continue
+			}
+			sensitive := false
+			for j := range ti.Fields {
+				sensitive = sensitive || ti.Fields[j].Personal != nil
+			}
+			for j := range ti.Methods {
+				for k := range ti.Methods[j].Params {
+					sensitive = sensitive || ti.Methods[j].Params[k].Personal != nil
+				}
+			}
+			if sensitive {
+				return fmt.Errorf("contexts.%s.main: %s keeps sensitive data, whose keys stay in the tenant's main store: a context with a store of its own keeps none yet", cx, ti.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// servedContexts are the models' bounded contexts but those off.
+func servedContexts(programs *kernel.Programs, named map[string]string, off []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(c string) {
+		if c != "" && !seen[c] && !slices.Contains(off, c) {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for _, t := range programs.Tenants() {
+		s, err := programs.Schema(t)
+		if err != nil {
+			continue
+		}
+		for i := range s.Types {
+			if cx, _, ok := strings.Cut(s.Types[i].Name, "."); ok {
+				add(cx)
+			}
+		}
+	}
+	for c := range named {
+		add(c)
+	}
+	slices.Sort(out)
+	if out == nil {
+		out = []string{}
+	}
+	return out
+}
+
+// settle waits until the ACL consumer of every main store's effect stream
+// has delivered every unit (bounded contexts with stores of their own,
+// compiler plan 0050): a test's next step sees the reactions that crossed
+// between stores. moved — some were waited for.
+func (e *Engine) settle(ctx context.Context) (moved bool, err error) {
+	// The ACL reactions, and what their units write in another store's
+	// stream: its events and analytics rows.
+	names := []string{(&dispatch.ACL{Contexts: e.served}).Name()}
+	// And the other processes' on a store they share: each serves the
+	// contexts that name its address.
+	byAt := map[string][]string{}
+	for _, cx := range e.peers {
+		at := e.Edge.Peers[cx].String()
+		byAt[at] = append(byAt[at], cx)
+	}
+	for _, cs := range byAt {
+		slices.Sort(cs)
+		names = append(names, (&dispatch.ACL{Contexts: cs}).Name())
+	}
+	if e.events {
+		names = append(names, dispatch.EventsConsumer)
+	}
+	if e.Analytics != nil {
+		names = append(names, kind.AnalyticsConsumer)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		pending := false
+		for _, ms := range e.mainStores {
+			src, ok := ms.Store.(kind.EffectSource)
+			if !ok || ms.Coordinator == nil {
+				continue
+			}
+			for _, name := range names {
+				cursor, err := ms.Coordinator.Cursor(ctx, name)
+				if err != nil {
+					return moved, err
+				}
+				units, err := src.Read(ctx, cursor, 1)
+				if err != nil {
+					return moved, err
+				}
+				pending = pending || len(units) > 0
+			}
+		}
+		if !pending {
+			return moved, nil
+		}
+		moved = true
+		if time.Now().After(deadline) {
+			return moved, errors.New("the ACL reactions across the stores are not delivered within 10s")
+		}
+		select {
+		case <-ctx.Done():
+			return moved, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// logSplitReactions logs the ACL reactions that a bounded context's own
+// store makes asynchronous (compiler plan 0050): they ran in the unit of
+// work of the event and now run in their own, delivered from the effect
+// stream — the model must withstand the moment between.
+func logSplitReactions(log *slog.Logger, programs *kernel.Programs, stores map[string]string) {
+	seen := map[string]bool{}
+	for _, t := range programs.Tenants() {
+		s, err := programs.Schema(t)
+		if err != nil {
+			continue
+		}
+		for i := range s.Types {
+			ti := &s.Types[i]
+			from, _, ok := strings.Cut(ti.Name, ".")
+			if !ok {
+				continue
+			}
+			for j := range ti.Methods {
+				for _, to := range ti.Methods[j].ACL {
+					key := ti.Name + "." + ti.Methods[j].Name + "→" + to
+					if stores[from] != stores[to] && !seen[key] {
+						seen[key] = true
+						log.Info("an ACL reaction runs in its own unit of work: the contexts' main stores differ",
+							"event", ti.Name+"."+ti.Methods[j].Name, "reaction", to, "from", cmp.Or(stores[from], "state"), "to", cmp.Or(stores[to], "state"))
+					}
+				}
+			}
+		}
+	}
+}
+
+// BuildEgress is the guard of what goes to external models (compiler plan
+// 0054): the policy of egress, its recognizer; without egress, mask — but
+// in test mode, where the tests read what the agents read.
+func BuildEgress(eg *config.Egress, deps registry.Deps, test bool) (*egress.Guard, error) {
+	if eg == nil {
+		if test {
+			return nil, nil
+		}
+		eg = &config.Egress{Mode: egress.Mask, Threshold: 0.35}
+	}
+	g := &egress.Guard{Mode: eg.Mode, Kinds: eg.Kinds, Threshold: eg.Threshold, Log: deps.Logger}
+	if deps.Metrics != nil {
+		c := deps.Metrics.Counter("reasonr_egress_masked_total", "values masked on their way to external models, by way and kind (compiler plan 0054)", "via", "kind")
+		g.Count = func(via, kind string, n int) { c.Add(float64(n), via, kind) }
+	}
+	if n := eg.Recognizer; n != nil {
+		typ := config.Type(n)
+		f, err := registry.Recognizer(typ)
+		if err != nil {
+			return nil, fmt.Errorf("egress.recognizer: %w", err)
+		}
+		if g.Recognizer, err = f(n, deps); err != nil {
+			return nil, fmt.Errorf("egress.recognizer: %w", err)
+		}
+	}
+	return g, nil
 }

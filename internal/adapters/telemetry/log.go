@@ -4,27 +4,40 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strings"
+	"os"
+	"strconv"
+
+	"github.com/tycheg/reasonr-engine/kind/obs"
 )
 
 // Logger returns a logger in the format format (text, json) with the level
-// level (debug, info, warn, error) writing to w.
+// level (debug, info, warn, error, critical, fatal; "" — obs.DefaultLevel)
+// writing to w. Every line names its process: the host and the process id.
 func Logger(w io.Writer, format, level string) (*slog.Logger, error) {
-	var lv slog.Level
 	if level == "" {
-		level = "info"
+		level = obs.DefaultLevel
 	}
-	if err := lv.UnmarshalText([]byte(strings.ToUpper(level))); err != nil {
-		return nil, fmt.Errorf("telemetry: unknown log level %q", level)
+	lv, err := obs.ParseLevel(level)
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: %w", err)
 	}
-	opts := &slog.HandlerOptions{Level: lv}
+	opts := &slog.HandlerOptions{Level: lv, ReplaceAttr: obs.ReplaceLevel}
+	var h slog.Handler
 	switch format {
 	case "", "text":
-		return slog.New(slog.NewTextHandler(w, opts)), nil
+		h = slog.NewTextHandler(w, opts)
 	case "json":
-		return slog.New(slog.NewJSONHandler(w, opts)), nil
+		h = slog.NewJSONHandler(w, opts)
+	default:
+		return nil, fmt.Errorf("telemetry: unknown log format %q (text, json)", format)
 	}
-	return nil, fmt.Errorf("telemetry: unknown log format %q (text, json)", format)
+	return slog.New(h).With("process", Process()), nil
+}
+
+// Process names this process in the logs: the host and the process id.
+func Process() string {
+	host, _ := os.Hostname()
+	return host + "/" + strconv.Itoa(os.Getpid())
 }
 
 // Discard is a logger that writes nothing.

@@ -105,8 +105,10 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request, c *call) {
 				continue
 			}
 			if ws.write(opText, b) != nil {
+				s.delivered(tenant, sc, d.Notification, "failed")
 				return
 			}
+			s.delivered(tenant, sc, d.Notification, "delivered")
 		case f := <-control:
 			switch f.op {
 			case opPing:

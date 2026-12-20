@@ -20,6 +20,7 @@ type request struct {
 	index    int       // the request number in the unit of work
 	at       time.Time // the time of the unit of work
 	rq       reasonr.ExternalRequest
+	trace    string            // the traceparent of the call that sent it
 	sealed   []storekit.Sealed // the ciphertexts of personal arguments
 	timer    [16]byte          // the deadline timer; zero — none
 	next     time.Time         // not selected earlier: a lease or a retry pause
@@ -36,7 +37,7 @@ func (s *Store) enqueue(sp *space, e *outboxEntry) {
 	a := e.unit.Arena
 	for i, rq := range e.unit.Requests {
 		ti := sp.schema.Type(rq.System)
-		r := &request{a: a, position: e.unit.Position, index: i, at: e.unit.At, rq: rq, sealed: e.requests[i]}
+		r := &request{a: a, position: e.unit.Position, index: i, at: e.unit.At, rq: rq, sealed: e.requests[i], trace: e.unit.Trace}
 		if t := ti.Methods[rq.Request].Timeout(a, rq.Args); t.Kind != reasonr.KindNone {
 			r.timer = t.UUID()
 		}
@@ -83,7 +84,8 @@ func (s *Store) LeaseRequests(ctx context.Context, now time.Time, limit int, ttl
 		r, sp := d.r, s.spaces[d.tenant]
 		r.next = now.Add(ttl)
 		r.attempts++
-		lr := kind.LeasedRequest{LeasedRequest: port.LeasedRequest{Tenant: d.tenant, Position: r.position, At: r.at, Attempts: r.attempts}, Request: r.rq, Arena: r.a}
+		lr := kind.LeasedRequest{LeasedRequest: port.LeasedRequest{Tenant: d.tenant, Position: r.position, At: r.at, Attempts: r.attempts, Trace: r.trace},
+			Request: r.rq, Arena: r.a}
 		if r.timer != ([16]byte{}) {
 			if t := sp.timers[r.timer]; t != nil {
 				lr.Deadline = t.at

@@ -230,6 +230,89 @@ type listing struct {
 	NextContinuationToken string `xml:"NextContinuationToken"`
 }
 
+func (s *S3) sealedFor(ctx context.Context, tenant port.Tenant, id string) (*port.SubjectRef, error) {
+	key, err := s.key(tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.meta(ctx, key)
+	return m.Sealed, err
+}
+
+func (s *S3) replace(ctx context.Context, tenant port.Tenant, id string, data []byte, subj port.SubjectRef) error {
+	key, err := s.key(tenant, id)
+	if err != nil {
+		return err
+	}
+	m, err := s.meta(ctx, key)
+	if err != nil {
+		return err
+	}
+	resp, err := s.do(ctx, http.MethodPut, key, nil, data, http.Header{"Content-Type": {"application/octet-stream"}}, http.StatusOK)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	m.Sealed = &subj
+	return s.putMeta(ctx, key, m)
+}
+
+// Census releases the tenant's taken files no row references and takes
+// again the released ones a row references (kind.FileCensus).
+func (s *S3) Census(ctx context.Context, tenant port.Tenant, refs map[string]bool) (int, error) {
+	if _, err := s.key(tenant, strings.Repeat("0", 32)); err != nil {
+		return 0, err
+	}
+	n := 0
+	token := ""
+	for {
+		q := url.Values{"list-type": {"2"}, "prefix": {string(tenant) + "/"}}
+		if token != "" {
+			q.Set("continuation-token", token)
+		}
+		resp, err := s.do(ctx, http.MethodGet, "", q, nil, nil, http.StatusOK)
+		if err != nil {
+			return n, err
+		}
+		var page listing
+		err = xml.NewDecoder(resp.Body).Decode(&page)
+		resp.Body.Close()
+		if err != nil {
+			return n, fmt.Errorf("files: s3 list: %w", err)
+		}
+		for _, c := range page.Contents {
+			key, ok := strings.CutSuffix(c.Key, ".json")
+			if !ok {
+				continue
+			}
+			_, id, ok := strings.Cut(key, "/")
+			if !ok || !validID(id) {
+				continue
+			}
+			m, err := s.meta(ctx, key)
+			if err != nil {
+				continue
+			}
+			switch {
+			case m.Attached && !refs[id]:
+				m.Attached, m.At = false, time.Now().UTC()
+				n++
+			case !m.Attached && refs[id]:
+				m.Attached = true
+			default:
+				continue
+			}
+			if err := s.putMeta(ctx, key, m); err != nil {
+				return n, err
+			}
+		}
+		if !page.IsTruncated || page.NextContinuationToken == "" {
+			return n, nil
+		}
+		token = page.NextContinuationToken
+	}
+}
+
 // Sweep removes the uploads of every tenant no command took that were
 // stored before the time.
 func (s *S3) Sweep(ctx context.Context, before time.Time) (int, error) {

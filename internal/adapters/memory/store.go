@@ -35,25 +35,30 @@ type Store struct {
 
 	mu     sync.Mutex
 	spaces map[port.Tenant]*space
+	plans  port.Plans // stores.<name>.plans: the hash plan's indexes (hashplan.go)
 
 	// analytics are the tenants' analytics rows (compiler plan 0047).
 	analyticsOnce sync.Once
 	analytics     *Analytics
 	position      port.Position
-	outbox        []outboxEntry        // values in their own arenas, personal ones as ciphertexts
-	wake          chan struct{}        // closes on a new outbox entry
-	timerSeq      uint64               // the timer scheduling order
-	events        *Events              // the event store, when Store is an EventStore
-	forgets       []port.Forgotten     // the forget journal, when Store is a port.ForgetLog
-	features      []port.FeatureRule   // the feature flag rollout (port.FeatureStore)
-	flagLog       []port.FeatureChange // the rollout change journal
+	outbox        []outboxEntry          // values in their own arenas, personal ones as ciphertexts
+	wake          chan struct{}          // closes on a new outbox entry
+	timerSeq      uint64                 // the timer scheduling order
+	events        *Events                // the event store, when Store is an EventStore
+	forgets       []port.Forgotten       // the forget journal, when Store is a port.ForgetLog
+	features      []port.FeatureRule     // the feature flag rollout (port.FeatureStore)
+	flagLog       []port.FeatureChange   // the rollout change journal
+	switches      []port.TelemetrySwitch // the logs' and traces' run-time switches (port.TelemetryStore)
+	switchLog     []port.TelemetryChange // their journal
 
 	archMu  sync.Mutex
 	archive map[port.Tenant][]archived // the imported history (kind.HistoryImporter)
 
 	// fences are the tenants this main store holds or that left it, by the
 	// store each went to (compiler plan 0047, A8).
-	fences map[port.Tenant]string
+	fences     map[port.Tenant]string
+	usage      map[usageKey][]byte // the usage bits (plan 0051)
+	usageUnits map[string][]byte
 }
 
 var (
@@ -105,6 +110,13 @@ type space struct {
 	// without walking the tenant (RFC §20).
 	bySubject map[port.SubjectRef]map[*row]bool
 	blindKeys map[reasonr.TypeRef][]reasonr.FieldPath // the personal index keys of a type
+	// usage is the accounting of the rows by type (compiler plan 0048, O7):
+	// kept on every write and removal, recounted at each snapshot.
+	usage map[reasonr.TypeRef]*kind.MemoryUsage
+	// plans, hashed and buckets are the hash plan's (hashplan.go).
+	plans   port.Plans
+	hashed  map[reasonr.TypeRef][]*reasonr.IndexInfo
+	buckets map[hashKey]map[string]*row
 }
 
 // row is an entity or a projection row: the canonical encoding of the
@@ -124,6 +136,9 @@ type row struct {
 	sealed   []storekit.Sealed
 	blind    []blindKey
 	subjects []port.SubjectRef
+	size     int64     // the accounted bytes of its state and events
+	isize    int64     // of its unique index values
+	hashed   []hashKey // its buckets of hash-planned indexes
 }
 
 // blindKey is the blind value of the personal index key path of a row and
@@ -152,6 +167,7 @@ type storedEvent struct {
 	Name     reasonr.MethodRef
 	Args     []byte
 	Sealed   []storekit.Sealed
+	By       string // who made its unit of work
 }
 
 // kit returns the row for storekit comparisons.
@@ -174,6 +190,7 @@ func (s *Store) space(t port.Tenant) (*space, error) {
 		bySubject: map[port.SubjectRef]map[*row]bool{}, blindKeys: map[reasonr.TypeRef][]reasonr.FieldPath{},
 	}
 	sp.json = codecs.JSONOf(schema, codecs.Options{SealedPersonal: true})
+	sp.plans = s.plans
 	s.spaces[t] = sp
 	return sp, nil
 }
@@ -217,6 +234,24 @@ func (s *Store) Append(ctx context.Context, units []kind.CommittedUnit) error {
 	}
 	s.events.append(out, sealed)
 	return nil
+}
+
+var _ kind.CallJournal = (*Store)(nil)
+
+// Calls reads the journaled calls (kind.CallJournal, compiler plan 0051).
+func (s *Store) Calls(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, q port.CallQuery) ([]kind.JournaledCall, error) {
+	s.mu.Lock()
+	sp, err := s.space(tenant)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.events.calls(tenant, a, q, sp.schema)
+}
+
+// DropCalls forgets the calls of the units before the moment.
+func (s *Store) DropCalls(ctx context.Context, before time.Time) (int64, error) {
+	return s.events.DropCalls(ctx, before)
 }
 
 // ReadEvents reads the event store (port.EventFeed). The events of a tenant
@@ -303,7 +338,7 @@ func (s *Store) NextSequence(_ context.Context, tenant port.Tenant, t reasonr.Ty
 	if err != nil {
 		return 0, err
 	}
-	if err := s.fenced(tenant); err != nil {
+	if err := s.fenced(tenant, s.typeContext(tenant, t)); err != nil {
 		return 0, err
 	}
 	sp.seqs[t] += int64(n)
@@ -383,9 +418,17 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 	if err != nil {
 		return reasonr.Rows{}, err
 	}
+	text := storekit.TextIndex(sp.schema.Type(q.Type), q.Index, q.Where)
 	var found []*row
-	for _, r := range sp.rows[q.Type] {
-		if storekit.Matches(r.a, r.state, r.id, a, where) && blindMatch(r.blind, blind) {
+	candidates := sp.rows[q.Type]
+	if hc, ok := sp.hashCandidates(a, q, where); ok {
+		candidates = make(map[string]*row, len(hc))
+		for _, r := range hc {
+			candidates[r.key] = r
+		}
+	}
+	for _, r := range candidates {
+		if storekit.MatchesText(r.a, r.state, r.id, a, where, text) && blindMatch(r.blind, blind) {
 			found = append(found, r)
 		}
 	}
@@ -428,4 +471,98 @@ func (s *Store) Find(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 	}
 	out.Records = a.End(reasonr.KindList, 0, m)
 	return out, nil
+}
+
+// footprint is a row's accounted bytes: its encoded state, its key, its
+// events' encoded arguments; and its unique index values apart (D10).
+func footprint(r *row) (state, index int64) {
+	state = int64(len(r.data) + len(r.key))
+	for i := range r.events {
+		state += int64(len(r.events[i].Args)) + 16
+	}
+	for _, u := range r.uniq {
+		index += int64(len(u.key)) + 8
+	}
+	return state, index
+}
+
+// account brings a row's accounting up to date after a write.
+func (sp *space) account(r *row) {
+	u := sp.usageOf(r.t)
+	state, index := footprint(r)
+	if r.size == 0 && r.isize == 0 {
+		u.Rows++
+	}
+	u.Bytes += state - r.size
+	u.IndexBytes += index - r.isize
+	r.size, r.isize = state, index
+}
+
+// unaccount removes a row from the accounting.
+func (sp *space) unaccount(r *row) {
+	if r.size == 0 && r.isize == 0 {
+		return
+	}
+	u := sp.usageOf(r.t)
+	u.Rows--
+	u.Bytes -= r.size
+	u.IndexBytes -= r.isize
+	r.size, r.isize = 0, 0
+}
+
+func (sp *space) usageOf(t reasonr.TypeRef) *kind.MemoryUsage {
+	if sp.usage == nil {
+		sp.usage = map[reasonr.TypeRef]*kind.MemoryUsage{}
+	}
+	u := sp.usage[t]
+	if u == nil {
+		u = &kind.MemoryUsage{}
+		if ti := sp.schema.Type(t); ti != nil {
+			u.Type = ti.Name
+		}
+		sp.usage[t] = u
+	}
+	return u
+}
+
+// recount counts the rows again exactly (each snapshot, which walks the state anyway).
+func (sp *space) recount() {
+	sp.usage = nil
+	for _, tab := range sp.rows {
+		for _, r := range tab {
+			r.size, r.isize = 0, 0
+			sp.account(r)
+		}
+	}
+}
+
+// Usage is the memory the store's rows take, by tenant and type, with
+// the timers and the outbox's units (kind.MemoryStore).
+func (s *Store) Usage() []kind.MemoryUsage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []kind.MemoryUsage
+	for t, sp := range s.spaces {
+		for _, u := range sp.usage {
+			if u.Rows == 0 && u.Bytes == 0 {
+				continue
+			}
+			v := *u
+			v.Tenant = t
+			out = append(out, v)
+		}
+		if n := len(sp.timers); n > 0 {
+			out = append(out, kind.MemoryUsage{Tenant: t, Type: kind.UsageTimers, Rows: int64(n), Bytes: int64(n) * 256})
+		}
+	}
+	if n := len(s.outbox); n > 0 {
+		out = append(out, kind.MemoryUsage{Type: kind.UsageOutbox, Rows: int64(n), Bytes: int64(n) * 512})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Tenant != out[j].Tenant {
+			return out[i].Tenant < out[j].Tenant
+		}
+		return out[i].Type < out[j].Type
+	})
+	return out
 }

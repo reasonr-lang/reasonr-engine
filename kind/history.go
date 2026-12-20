@@ -92,7 +92,7 @@ func HistoryPage(recs []port.EventRecord, size int) ([]reasonr.HistoryEntry, str
 		if err != nil {
 			return nil, "", fmt.Errorf("history: %s.%s: %w", r.Type, r.Name, err)
 		}
-		out[i] = reasonr.HistoryEntry{Event: r.Name, At: r.At, Args: args}
+		out[i] = reasonr.HistoryEntry{Event: r.Name, At: r.At, Args: args, By: r.By}
 	}
 	return out, next, nil
 }
@@ -133,4 +133,23 @@ func historyArgs(data []byte) ([]reasonr.HistoryArg, error) {
 		out = append(out, reasonr.HistoryArg{Name: name, Value: v})
 	}
 	return out, nil
+}
+
+// UnitEvent is an event read for a replay (compiler plan 0051, G2): its
+// unit's position, its number, the event with its personal arguments open
+// where their keys are kept, and Missing — the personal arguments it had
+// that are not here (no key, a forgotten subject).
+type UnitEvent struct {
+	Position port.Position
+	Seq      int
+	Event    reasonr.Event
+	Missing  []string
+}
+
+// EventReader reads an entity's events oldest first, those of the units
+// before a position (0 — every one), for a replay to fold its state.
+// open: false — the personal arguments stay sealed, as a package without
+// the keys has them.
+type EventReader interface {
+	EntityEvents(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value, before port.Position, open bool) ([]UnitEvent, error)
 }

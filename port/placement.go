@@ -21,6 +21,12 @@ type TenantMoved struct {
 }
 
 func (e *TenantMoved) Error() string {
+	if c, ok := FencedContext(e.Tenant); ok {
+		if e.To == "" {
+			return "bounded context " + c + " is being moved to another main store"
+		}
+		return "bounded context " + c + " moved to the main store " + e.To
+	}
 	if e.To == "" {
 		return "tenant " + string(e.Tenant) + " is being moved to another main store"
 	}
@@ -33,6 +39,21 @@ func (e *TenantMoved) Unwrap() error {
 		return ErrUnavailable
 	}
 	return nil
+}
+
+// ContextFence is the fence of a bounded context moved between main stores
+// (reasonrd context move, compiler plan 0050, C5): a fence of every tenant's
+// units of the context, kept with the tenants' — a store refuses them as
+// TenantMoved{Tenant: ContextFence(c)}.
+func ContextFence(c string) Tenant { return Tenant("@" + c) }
+
+// FencedContext is the bounded context of a context's fence; ok is false
+// for a tenant's.
+func FencedContext(t Tenant) (string, bool) {
+	if len(t) > 1 && t[0] == '@' {
+		return string(t[1:]), true
+	}
+	return "", false
 }
 
 // MovedTo is the store a tenant went to by err; "" — err is not a move.
@@ -76,4 +97,13 @@ type KeyTransfer interface {
 	// PutKeys keeps a tenant's key (unless it has one) and its subject
 	// keys: a newer version or a tombstone replaces the kept one.
 	PutKeys(ctx context.Context, tenant Tenant, tenantKey []byte, subjects []WrappedKey) error
+}
+
+// ContextDrop is a main store bounded contexts move from (reasonrd context
+// move --drop-old, compiler plan 0050, C5).
+type ContextDrop interface {
+	// DropContext deletes the rows the store keeps for a tenant's bounded
+	// context — its entities, projections, timers, counters and events —
+	// but its fence.
+	DropContext(ctx context.Context, tenant Tenant, cx string) error
 }

@@ -3,9 +3,11 @@ package ports
 import (
 	"context"
 	"log/slog"
+	"net/url"
 
 	"github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -25,7 +27,18 @@ type EdgeDeps struct {
 	ActAs   Impersonator
 	Logger  *slog.Logger
 	Metrics port.Metrics
-	Tracer  Tracer
+	// Tracer makes the calls' spans (compiler plan 0048, §4); nil — none.
+	Tracer *obs.Tracer
+	// Switches are the logs' and traces' run-time switches the operator
+	// API changes (compiler plan 0048, §5); nil — none.
+	Switches *obs.Switches
+	// Forward, on a gateway (compiler plan 0049), is the api role's address
+	// the requests that write go to: the gateway serves the reads, the live
+	// queries and the WebSockets; nil — this process serves everything.
+	Forward *url.URL
+	// Peers are the processes of the bounded contexts this one does not
+	// serve (contexts.<C>.at, compiler plan 0050): their calls go there.
+	Peers map[string]*url.URL
 }
 
 // Credentials are what the caller proves itself with.

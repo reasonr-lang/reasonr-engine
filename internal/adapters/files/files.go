@@ -53,6 +53,7 @@ type memFile struct {
 	owner    string
 	at       time.Time
 	attached bool
+	sealed   *port.SubjectRef
 }
 
 // NewMemory returns an empty store.
@@ -128,6 +129,50 @@ func (m *Memory) Attach(_ context.Context, tenant port.Tenant, ids []string) err
 	return nil
 }
 
+func (m *Memory) sealedFor(_ context.Context, tenant port.Tenant, id string) (*port.SubjectRef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mf, ok := m.files[tenant][id]
+	if !ok {
+		return nil, kind.ErrNoFile
+	}
+	return mf.sealed, nil
+}
+
+func (m *Memory) replace(_ context.Context, tenant port.Tenant, id string, data []byte, subj port.SubjectRef) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mf, ok := m.files[tenant][id]
+	if !ok {
+		return kind.ErrNoFile
+	}
+	mf.data, mf.sealed = data, &subj
+	m.files[tenant][id] = mf
+	return nil
+}
+
+// Census releases the taken files no row references and takes again the
+// released ones a row references (kind.FileCensus): a released file is
+// swept FileKeep after its release.
+func (m *Memory) Census(_ context.Context, tenant port.Tenant, refs map[string]bool) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, mf := range m.files[tenant] {
+		switch {
+		case mf.attached && !refs[id]:
+			mf.attached, mf.at = false, time.Now()
+			n++
+		case !mf.attached && refs[id]:
+			mf.attached = true
+		default:
+			continue
+		}
+		m.files[tenant][id] = mf
+	}
+	return n, nil
+}
+
 func (m *Memory) Sweep(_ context.Context, before time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -154,6 +199,9 @@ type dirMeta struct {
 	Owner    string    `json:"owner,omitempty"`
 	At       time.Time `json:"at,omitzero"`
 	Attached bool      `json:"attached,omitempty"`
+	// Sealed is the subject whose key the content is sealed with (plan
+	// 0049); nil — in the clear.
+	Sealed *port.SubjectRef `json:"sealed,omitempty"`
 }
 
 var _ kind.FileStore = (*Dir)(nil)
@@ -256,6 +304,71 @@ func (d *Dir) Attach(_ context.Context, tenant port.Tenant, ids []string) error 
 		}
 	}
 	return nil
+}
+
+func (d *Dir) sealedFor(_ context.Context, tenant port.Tenant, id string) (*port.SubjectRef, error) {
+	m, err := d.meta(tenant, id)
+	return m.Sealed, err
+}
+
+func (d *Dir) replace(_ context.Context, tenant port.Tenant, id string, data []byte, subj port.SubjectRef) error {
+	m, err := d.meta(tenant, id)
+	if err != nil {
+		return err
+	}
+	p, _ := d.path(tenant, id)
+	tmp := p + ".sealing"
+	if err := os.WriteFile(tmp, data, 0o640); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	m.Sealed = &subj
+	meta, _ := json.Marshal(m)
+	return os.WriteFile(p+".json", meta, 0o640)
+}
+
+// Census releases the taken files no row references and takes again the
+// released ones a row references (kind.FileCensus).
+func (d *Dir) Census(_ context.Context, tenant port.Tenant, refs map[string]bool) (int, error) {
+	dir, err := d.path(tenant, strings.Repeat("0", 32))
+	if err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(filepath.Dir(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !validID(id) {
+			continue
+		}
+		m, err := d.meta(tenant, id)
+		if err != nil {
+			continue
+		}
+		switch {
+		case m.Attached && !refs[id]:
+			m.Attached, m.At = false, time.Now().UTC()
+			n++
+		case !m.Attached && refs[id]:
+			m.Attached = true
+		default:
+			continue
+		}
+		data, _ := json.Marshal(m)
+		p, _ := d.path(tenant, id)
+		if err := os.WriteFile(p+".json", data, 0o640); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 // Sweep removes the files of every tenant directory that no command took

@@ -167,6 +167,28 @@ type RowWrite struct {
 	// Key is the canonical JSON of the id: asynchronous projections keep
 	// deletion marks by it.
 	Key string
+	// Increments, for a blind write (compiler plan 0032; a store with
+	// Capabilities.Increments): the store adds each to the stored row with
+	// no version check and writes the version + 1; a row that does not
+	// exist is written as Row (the defaults with the increments) with
+	// version 1.
+	Increments []Increment
+	// Ensure: the row is written only if it does not exist, and an existing
+	// one is left as it is, unlocked (the row of a sharded counter, compiler
+	// plan 0049, whose increments go to rows of their own).
+	Ensure bool
+}
+
+// Increment is a counted field of a blind write: Delta added to the
+// state's Field and, when the field is an index key, to its Column.
+type Increment struct {
+	Field  string     // the field's name in the state
+	Column string     // the key column; "" — not a key
+	Kind   ColumnKind // ColInt, ColFloat or ColNumeric
+	Delta  Scalar     // int64, float64 or the digits of a decimal
+	// Small: a 32-bit int, whose sum must fit; a sum that does not fails
+	// the commit.
+	Small bool
 }
 
 // RowDelete deletes a projection row.
@@ -194,6 +216,8 @@ type RequestRecord struct {
 	System, Request string
 	Args, Sealed    []byte
 	Timer           *[16]byte // the deadline timer; nil — none
+	// Trace is the traceparent of the call that sent the request; "" — none.
+	Trace string
 }
 
 // UnitRecord is a unit of work prepared for a store.
@@ -222,7 +246,11 @@ type UnitRecord struct {
 	// in the transaction (version 1, or the next one over a tombstone of
 	// the previous version); a key written by now in another way is
 	// ErrConflict.
-	NewKeys     []WrappedKey
+	NewKeys []WrappedKey
+	// Fences are the bounded contexts whose records the unit changes
+	// (compiler plan 0050, C5): while one is fenced (ContextFence) the
+	// store refuses the unit as it refuses a fenced tenant's.
+	Fences      []string
 	Idempotency string // the retry key; Result gives its response until Expires
 	// Result encodes the response with the unit's position (0 — no work);
 	// nil — no response is stored.
@@ -350,6 +378,46 @@ type EventRecord struct {
 	Args     []byte // canonical JSON, personal ones null
 	Sealed   []byte
 	At       time.Time
+	// By is who made the event's unit of work (compiler plan 0049); "" —
+	// not kept.
+	By string
+}
+
+// CallRecord is a unit of work's call in the call journal (compiler plan
+// 0051, G1): the command, the fired timer or the event an ACL reacted to,
+// by its type, its entity's id and its method; its arguments as canonical
+// JSON, personal ones null and sealed beside them; Meta the rest of it as
+// JSON — the caller, the clock, the identifiers issued, the program.
+type CallRecord struct {
+	Tenant   Tenant
+	Position Position
+	Kind     string
+	Type     string
+	ID       []byte
+	Method   string
+	Args     []byte
+	Sealed   []byte
+	At       time.Time
+	By       string
+	Meta     []byte
+}
+
+// CallQuery selects journaled calls: the one of a unit (Position), or an
+// entity's (Type and ID), newest first, up to Limit (0 — 100).
+type CallQuery struct {
+	Position Position
+	Type     string
+	ID       []byte
+	Limit    int
+}
+
+// CallLog is the call journal, kept beside the event store.
+type CallLog interface {
+	AppendCalls(ctx context.Context, calls []CallRecord) error
+	ReadCalls(ctx context.Context, tenant Tenant, q CallQuery) ([]CallRecord, error)
+	// DropCalls deletes the calls of the units before the moment (the
+	// journal's retention): how many.
+	DropCalls(ctx context.Context, before time.Time) (int64, error)
 }
 
 // EventLog is the event store; it gives the bus its events (EventFeed).
@@ -501,4 +569,28 @@ type HistoryArchive interface {
 	// ArchivedEvents passes a tenant's archive to fn in the order of the
 	// numbers.
 	ArchivedEvents(ctx context.Context, tenant Tenant, fn func(EventRecord) error) error
+}
+
+// UsageStore keeps which parts of each program ran (compiler plan 0051,
+// G6): per program (its hash), its units' names once, and per period — a
+// day, or a month past the window — the bits of the units that ran,
+// OR-ed by every process's flush.
+type UsageStore interface {
+	// PutUsageBits ORs bits into the program's row of the day; units are the
+	// program's units' names as JSON, kept the first time.
+	PutUsageBits(ctx context.Context, program string, day time.Time, units []byte, bits []byte) error
+	// UsageBits are the rows of the periods from since on, and the programs'
+	// units.
+	UsageBits(ctx context.Context, since time.Time) ([]UsageRow, map[string][]byte, error)
+	// MergeUsageBits merges the days before the moment into their months.
+	MergeUsageBits(ctx context.Context, before time.Time) error
+}
+
+// UsageRow is a program's bits of a period: Day is its first day, Month
+// whether it is a month's.
+type UsageRow struct {
+	Program string
+	Day     time.Time
+	Month   bool
+	Bits    []byte
 }

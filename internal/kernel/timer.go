@@ -8,6 +8,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -37,16 +38,25 @@ func (k *Kernel) Fire(ctx context.Context, t *kind.LeasedTimer) (*kind.CommandRe
 	}
 	call := reasonr.CommandCall{
 		Entity: t.Entity, ID: t.EntityID, Command: t.Command, Args: t.Args, Arena: t.Arena,
-		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: now, Contexts: k.contexts(),
+		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: now,
+		Contexts: k.group(interp.Schema(), contextOf(interp.Schema(), t.Entity)),
 	}
+	ctx = kind.WithContext(ctx, contextOf(interp.Schema(), t.Entity))
 	k.features(t.Tenant, interp.Schema(), &call.Caller, call.Arena)
+	timerName := k.commandName(interp.Schema(), t)
+	ctx, span := k.cfg.Tracer.Start(obs.WithCall(ctx, t.Tenant, timerName), "timer "+timerName, obs.SpanInternal)
+	defer func() { span.End(nil) }()
 	if !t.Prepared {
-		if res, err := k.prepare(ctx, interp, t.Tenant, &call); res != nil || err != nil {
+		if res, err := k.prepareTimed(ctx, interp, t.Tenant, &call); res != nil || err != nil {
 			return res, err
 		}
 	}
 	res, err := k.execute(ctx, interp, t.Tenant, call, "", t.ID)
-	k.timers.Add(1, outcome(res, err))
+	name := k.commandName(interp.Schema(), t)
+	k.meter.Add(obs.TimersTotal, t.Tenant, 1, name, outcome(interp.Schema(), res, err))
+	if t.Attempts <= 1 {
+		k.meter.Observe(obs.TimerLateSeconds, t.Tenant, max(now.Sub(t.At), 0).Seconds(), name)
+	}
 	if err == nil {
 		if res != nil && len(res.Errors) > 0 {
 			k.log.Info("timer command rejected", "tenant", string(t.Tenant), "command", k.commandName(interp.Schema(), t),
@@ -57,9 +67,8 @@ func (k *Kernel) Fire(ctx context.Context, t *kind.LeasedTimer) (*kind.CommandRe
 	if ctx.Err() != nil {
 		return nil, err
 	}
-	name := k.commandName(interp.Schema(), t)
 	if t.Attempts >= k.cfg.TimerAttempts {
-		k.timers.Add(1, "dead")
+		k.meter.Add(obs.TimersTotal, t.Tenant, 1, name, "dead")
 		k.log.Error("timer dead", "tenant", string(t.Tenant), "command", name, "attempts", t.Attempts, "error", err)
 		if derr := k.cfg.Timers.Dead(ctx, t, err.Error()); derr != nil {
 			return nil, errors.Join(err, derr)
@@ -96,7 +105,8 @@ func (k *Kernel) PrepareTimer(ctx context.Context, t *kind.LeasedTimer) (*kind.C
 	ctx = port.WithOffset(ctx, t.Offset)
 	call := reasonr.CommandCall{
 		Entity: t.Entity, ID: t.EntityID, Command: t.Command, Args: t.Args, Arena: t.Arena,
-		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: k.clock.Now(t.Tenant).Add(t.Offset), Contexts: k.contexts(),
+		Caller: reasonr.Caller{Kind: reasonr.CallerTimer, Tenant: string(t.Tenant)}, Now: k.clock.Now(t.Tenant).Add(t.Offset),
+		Contexts: k.group(interp.Schema(), contextOf(interp.Schema(), t.Entity)),
 	}
 	k.features(t.Tenant, interp.Schema(), &call.Caller, call.Arena)
 	if res, err := k.prepare(ctx, interp, t.Tenant, &call); res != nil || err != nil {
@@ -128,7 +138,7 @@ func forgottenArg(s *reasonr.Schema, t *kind.LeasedTimer) string {
 // its personal argument is forgotten (RFC §20). It is an incident: the
 // model does not get a command it was waiting for.
 func (k *Kernel) dropForgotten(ctx context.Context, s *reasonr.Schema, t *kind.LeasedTimer, now time.Time, param string) error {
-	k.timers.Add(1, "forgotten")
+	k.meter.Add(obs.TimersTotal, t.Tenant, 1, k.commandName(s, t), "forgotten")
 	k.log.Error("timer deleted: the subject of a personal argument is forgotten", "tenant", string(t.Tenant),
 		"command", k.commandName(s, t), "param", param)
 	_, err := k.cfg.Store.Commit(ctx, t.Tenant, &kind.Unit{Arena: t.Arena, Now: now, FiredTimer: t.ID})

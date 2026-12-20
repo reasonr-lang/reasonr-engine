@@ -136,11 +136,15 @@ func TestKindRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := e.Roles(); !slices.Equal(got, []string{"api", "dispatch", "timers"}) {
+	if got := e.Roles(); !slices.Equal(got, []string{"api", "gateway", "dispatch", "timers"}) {
 		t.Fatalf("roles %v", got)
 	}
 	if err := e.Run(context.Background(), []string{"nope"}); err == nil {
 		t.Fatal("an unknown role is accepted")
+	}
+	// A gateway needs the api role's address (plan 0049).
+	if err := e.Run(context.Background(), []string{"gateway"}); err == nil || !strings.Contains(err.Error(), "gateway.api") {
+		t.Fatalf("a gateway without gateway.api: %v", err)
 	}
 	// Without the api role the process serves only its health, at the
 	// HTTP ingress's address, for an orchestrator's probes.

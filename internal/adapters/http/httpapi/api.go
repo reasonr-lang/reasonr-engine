@@ -208,6 +208,12 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	ti, mi := method(sc, r.PathValue("type"), r.PathValue("method"), reasonr.MethodCommand)
+	if mi != nil {
+		c.method = ti.Name + "." + mi.Name
+		if s.forwarded(w, r, ti.Name) {
+			return
+		}
+	}
 	if mi == nil || ti.ID == reasonr.IDNone {
 		http.NotFound(w, r)
 		return
@@ -462,6 +468,12 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	ti, mi := method(sc, r.PathValue("type"), r.PathValue("method"), reasonr.MethodQuery)
+	if mi != nil && s.forwarded(w, r, ti.Name) {
+		return
+	}
+	if mi != nil {
+		c.method = ti.Name + "." + mi.Name
+	}
 	if mi == nil || mi.Result == nil {
 		http.NotFound(w, r)
 		return
@@ -533,7 +545,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 // JSON in the parameter; PageRequest from the size and cursor parameters. A
 // repeated or unknown parameter is a rule violation.
 func queryArgs(params []reasonr.FieldInfo, q url.Values) (body []byte, path, rule string) {
-	known := map[string]bool{"after": true, "access_token": true, "format": true} // format: a stream's (compiler plan 0047)
+	known := map[string]bool{"after": true, "access_token": true, "format": true, "diffs": true} // format: a stream's (compiler plan 0047); diffs: a live query's (plan 0049)
 	b := []byte{'{'}
 	n := 0
 	add := func(name string, raw []byte) {

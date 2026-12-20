@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/bus"
 	"github.com/tycheg/reasonr-engine/internal/ports"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -96,10 +98,13 @@ type Sender struct {
 	Log     *slog.Logger
 	Metrics port.Metrics
 
-	once    sync.Once
-	wake    chan struct{}
-	total   port.Counter
-	latency port.Histogram
+	Meter *obs.Meter // nil — one over Metrics
+	// Tracer makes a span of each attempt of a traced request, a child of
+	// the call that sent it; its traceparent goes with the request.
+	Tracer *obs.Tracer
+
+	once sync.Once
+	wake chan struct{}
 }
 
 func (s *Sender) init() {
@@ -127,10 +132,9 @@ func (s *Sender) init() {
 			s.Metrics = ports.Nop{}
 		}
 		s.wake = make(chan struct{}, 1)
-		s.total = s.Metrics.Counter("reasonr_requests_total",
-			"External request delivery attempt outcomes: delivered, retry, expired, forgotten, dropped.", "system", "outcome")
-		s.latency = s.Metrics.Histogram("reasonr_request_delivery_seconds", "Time from committing the unit of work to delivering the request.",
-			[]float64{.01, .05, .1, .2, .5, 1, 5, 30, 60, 300, 3600}, "system")
+		if s.Meter == nil {
+			s.Meter = obs.New(s.Metrics, obs.Options{})
+		}
 	})
 }
 
@@ -170,6 +174,7 @@ func (s *Sender) Run(ctx context.Context) error {
 		if err != nil && ctx.Err() == nil {
 			s.Log.Warn("external requests: the lease is not acquired", "error", err)
 		}
+		s.lag(rs)
 		for range n - len(rs) {
 			<-slots
 		}
@@ -220,27 +225,39 @@ func (s *Sender) SendDue(ctx context.Context) (int, error) {
 	return n, ctx.Err()
 }
 
+// lag sets the age of the oldest request leased for an attempt, 0 when
+// none was ready: a request waits for its retry, so the age counts from
+// its commit.
+func (s *Sender) lag(rs []kind.LeasedRequest) {
+	var age time.Duration
+	for i := range rs {
+		age = max(age, s.Clock.Now(rs[i].Tenant).Sub(rs[i].At))
+	}
+	s.Meter.Lag("requests", "sender", age)
+}
+
 // deliver makes one delivery attempt of a leased request.
 func (s *Sender) deliver(ctx context.Context, r *kind.LeasedRequest) {
 	sch, err := s.Catalog.Schema(r.Tenant)
 	if err != nil {
-		s.retry(ctx, r, "?", err)
+		s.retry(ctx, r, call{"?", "?"}, err)
 		return
 	}
 	ti := sch.Type(r.Request.System)
 	if ti == nil || int(r.Request.Request) >= len(ti.Methods) {
-		s.drop(ctx, r, "?", fmt.Sprintf("the tenant's model has no external system %d", r.Request.System))
+		s.drop(ctx, r, call{"?", "?"}, fmt.Sprintf("the tenant's model has no external system %d", r.Request.System))
 		return
 	}
 	mi := &ti.Methods[r.Request.Request]
+	c := call{ti.Name, mi.Name}
 	if r.TimerGone {
-		s.done(ctx, r, ti.Name, "expired")
+		s.done(ctx, r, c, "expired")
 		return
 	}
 	if param := forgottenParam(mi.Params, r.Arena, r.Request.Args); param != "" {
 		s.Log.Warn("external request not sent: the subject of a personal argument is forgotten", "tenant", string(r.Tenant),
 			"position", uint64(r.Position), "request", ti.Name+"."+mi.Name, "param", param)
-		s.done(ctx, r, ti.Name, "forgotten")
+		s.done(ctx, r, c, "forgotten")
 		return
 	}
 	t := s.Systems[ti.Short()]
@@ -249,51 +266,80 @@ func (s *Sender) deliver(ctx context.Context, r *kind.LeasedRequest) {
 	}
 	if t == nil { // reasonrd check warns about it at startup (C0004)
 		s.Log.Debug("the external system has no transport (integrations): the request is dropped", "tenant", string(r.Tenant), "system", ti.Name)
-		s.done(ctx, r, ti.Name, "dropped")
+		s.done(ctx, r, c, "dropped")
 		return
+	}
+	var span *obs.Span
+	if r.Trace != "" {
+		var sctx context.Context
+		sctx, span = s.Tracer.Start(obs.FromHeader(ctx, r.Trace), "request "+c.system+"."+c.method, obs.SpanClient)
+		if span != nil {
+			span.SetAttr("reasonr.tenant", string(r.Tenant))
+			span.SetAttr("reasonr.attempt", strconv.Itoa(r.Attempts))
+			r.Trace = obs.TraceParentOf(sctx) // the system answers in this span
+		}
 	}
 	if err := ready(sch, ti, mi, t, r); err != nil {
-		s.drop(ctx, r, ti.Name, err.Error())
+		span.End(err)
+		s.drop(ctx, r, c, err.Error())
 		return
 	}
+	start := time.Now()
 	err = t.Send(ctx, r)
+	span.End(err)
+	if ctx.Err() == nil {
+		d := time.Since(start)
+		s.Meter.Observe(obs.RequestSeconds, r.Tenant, d.Seconds(), c.system, c.method)
+		lctx := obs.WithCall(ctx, r.Tenant, c.system+"."+c.method)
+		if s.Log.Enabled(lctx, slog.LevelInfo) {
+			outcome := obs.OK
+			if err != nil {
+				outcome = obs.Failed
+			}
+			s.Log.LogAttrs(lctx, slog.LevelInfo, "external request", slog.String("tenant", string(r.Tenant)),
+				slog.String("system", c.system), slog.String("method", c.method), slog.String("outcome", outcome),
+				slog.Int("attempt", r.Attempts), slog.Duration("duration", d))
+		}
+	}
 	switch {
 	case ctx.Err() != nil:
 		// Stopping: the lease expires, and another instance sends the request.
 	case err == nil:
-		s.latency.Observe(s.Clock.Now(r.Tenant).Sub(r.At).Seconds(), ti.Name)
-		s.done(ctx, r, ti.Name, "delivered")
+		s.done(ctx, r, c, "delivered")
 	case errors.Is(err, port.ErrPermanent):
-		s.drop(ctx, r, ti.Name, err.Error())
+		s.drop(ctx, r, c, err.Error())
 	case r.Deadline.IsZero() && s.Clock.Now(r.Tenant).Sub(r.At) >= s.Retry.MaxElapsed:
-		s.drop(ctx, r, ti.Name, fmt.Sprintf("retries are exhausted (integrations.retry.max_elapsed %s): %v", s.Retry.MaxElapsed, err))
+		s.drop(ctx, r, c, fmt.Sprintf("retries are exhausted (integrations.retry.max_elapsed %s): %v", s.Retry.MaxElapsed, err))
 	default:
-		s.retry(ctx, r, ti.Name, err)
+		s.retry(ctx, r, c, err)
 	}
 }
 
-func (s *Sender) done(ctx context.Context, r *kind.LeasedRequest, system, outcome string) {
-	s.total.Add(1, system, outcome)
+// call names a request in its metrics: the system and the method.
+type call struct{ system, method string }
+
+func (s *Sender) done(ctx context.Context, r *kind.LeasedRequest, c call, outcome string) {
+	s.Meter.Add(obs.RequestsTotal, r.Tenant, 1, c.system, c.method, outcome)
 	if err := s.Queue.RequestDone(ctx, r); err != nil {
 		s.Log.Warn("external requests: the request is not deleted", "tenant", string(r.Tenant), "error", err)
 	}
 }
 
-func (s *Sender) retry(ctx context.Context, r *kind.LeasedRequest, system string, cause error) {
-	s.total.Add(1, system, "retry")
+func (s *Sender) retry(ctx context.Context, r *kind.LeasedRequest, c call, cause error) {
+	s.Meter.Add(obs.RequestsTotal, r.Tenant, 1, c.system, c.method, "retry")
 	at := s.Now().Add(s.Retry.Pause(r.Attempts))
 	s.Log.Warn("external request not delivered, retrying", "tenant", string(r.Tenant), "position", uint64(r.Position),
-		"system", system, "attempt", r.Attempts, "retry", at, "error", cause)
+		"system", c.system, "request", c.method, "attempt", r.Attempts, "retry", at, "error", cause)
 	if err := s.Queue.RetryRequest(ctx, r, at, cause.Error()); err != nil {
 		s.Log.Warn("external requests: the retry is not written", "tenant", string(r.Tenant), "error", err)
 	}
 }
 
 // drop drops a request that is no longer sent.
-func (s *Sender) drop(ctx context.Context, r *kind.LeasedRequest, system, reason string) {
-	s.Log.Warn("external request dropped", "tenant", string(r.Tenant), "position", uint64(r.Position), "system", system,
-		"attempt", r.Attempts, "reason", reason)
-	s.done(ctx, r, system, "dropped")
+func (s *Sender) drop(ctx context.Context, r *kind.LeasedRequest, c call, reason string) {
+	s.Log.Warn("external request dropped", "tenant", string(r.Tenant), "position", uint64(r.Position), "system", c.system,
+		"request", c.method, "attempt", r.Attempts, "reason", reason)
+	s.done(ctx, r, c, "dropped")
 }
 
 // forgottenParam returns the name of a non-optional personal parameter

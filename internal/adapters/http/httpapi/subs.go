@@ -9,6 +9,7 @@ import (
 	reasonr "github.com/tycheg/reasonr-compiler"
 
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -98,4 +99,15 @@ func (m *merged) Close() error {
 		}
 	})
 	return nil
+}
+
+// delivered counts a notification that reached, or failed to reach, its
+// subscriber in the app; the change signals are not counted.
+func (s *Server) delivered(t port.Tenant, sc *reasonr.Schema, n reasonr.Notification, outcome string) {
+	if n.Owner == 0 || sc == nil {
+		return
+	}
+	if ti := sc.Type(n.Owner); ti != nil && int(n.Name) < len(ti.Methods) {
+		s.meter.Add(obs.NotificationsTotal, t, 1, ti.Name+"."+ti.Methods[n.Name].Name, "app", outcome)
+	}
 }

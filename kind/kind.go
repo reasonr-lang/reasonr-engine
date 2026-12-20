@@ -9,6 +9,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/config"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -32,6 +33,14 @@ type Config struct {
 	Bus *port.Node
 	// Contexts are the bounded contexts this process serves; nil — all.
 	Contexts []string
+	// ContextMain names the bounded contexts with main stores of their
+	// own (compiler plan 0050): their events reach the other stores'
+	// contexts' ACL reactions through the effect stream.
+	ContextMain map[string]string
+	// ContextStores are the main stores bounded contexts move to
+	// (context_stores, plan 0050, C5): the contexts' units cross the
+	// stores, as ContextMain's.
+	ContextStores []string
 	// Tenants are the permanent data tenants by name: the model (base or
 	// an extension).
 	Tenants map[string]string
@@ -78,7 +87,7 @@ func (c *Config) Projection(name string) (store, key string, explicit bool) {
 
 // configOf is the view of a loaded engine.yaml.
 func configOf(c *config.Config) *Config {
-	return &Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts,
+	return &Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts, ContextMain: c.ContextMain, ContextStores: c.ContextStores,
 		Tenants: c.Tenants, Limits: Limits(c.Limits), Projections: c.Projections}
 }
 
@@ -272,9 +281,11 @@ type KernelConfig struct {
 	// OnRequests is called after a unit with external requests.
 	OnRequests func()
 	// Notify gets the notifications of each committed unit (the bus).
-	Notify   func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
-	Logger   *slog.Logger
-	Metrics  port.Metrics
+	Notify  func(tenant port.Tenant, pos port.Position, at time.Time, a *reasonr.Arena, ns []reasonr.Notification)
+	Logger  *slog.Logger
+	Metrics port.Metrics
+	// Tracer makes the calls' spans (compiler plan 0048, §4); nil — none.
+	Tracer   *obs.Tracer
 	Features FeatureSource
 	// External answers external queries (compiler plan 0026); nil — they
 	// fail with unavailable(system).
@@ -374,6 +385,9 @@ type MemoryStore interface {
 	Restore(r io.Reader) error
 	// Digest is the hash of the state (comparing copies of one state).
 	Digest() uint64
+	// Usage is the memory the rows take by tenant and type (compiler plan
+	// 0048, O7): kept on every write and eviction, recounted at snapshots.
+	Usage() []MemoryUsage
 	// Due reports whether a timer of a tenant not skipped has fired by now.
 	Due(now time.Time, skip func(port.Tenant) bool) bool
 	// RowKey, Has, UniqueKey and Evict serve the working set: the key of a
@@ -383,6 +397,11 @@ type MemoryStore interface {
 	Has(tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) (bool, error)
 	UniqueKey(tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, in *reasonr.IndexInfo, state, id reasonr.Value) (key string, taken, ok bool, err error)
 	Evict(ctx context.Context, tenant port.Tenant, evict func(t reasonr.TypeRef, key string, last port.Position) bool) map[reasonr.TypeRef][]string
+	// EvictBatch evicts at most limit of the rows evict chooses, in the
+	// order of their types and keys, so that every copy of one state evicts
+	// the same rows (an eviction in batches, compiler plan 0048, D13); more
+	// reports whether chosen rows remain.
+	EvictBatch(ctx context.Context, tenant port.Tenant, limit int, evict func(t reasonr.TypeRef, key string, last port.Position) bool) (removed map[reasonr.TypeRef][]string, more bool)
 	DropTenant(ctx context.Context, t port.Tenant) error
 	// Translate re-encodes a tenant's state from the schema numbers of
 	// tr.From() into those of the program its catalog gives it now: a kind
@@ -463,3 +482,20 @@ type TestEngine interface {
 	// the response of each.
 	Advance(ctx context.Context, t port.Tenant, d, offset time.Duration, scenario bool, each func(*CommandResult) error) error
 }
+
+// MemoryUsage is what a type's rows of a tenant take in an in-memory
+// store: their count, the bytes of their encoded state and events, and
+// of their unique index values apart (compiler plan 0048, D10).
+type MemoryUsage struct {
+	Tenant     port.Tenant
+	Type       string // the type by full name, or UsageTimers, UsageOutbox
+	Rows       int64
+	Bytes      int64
+	IndexBytes int64
+}
+
+// The usages that are not a type's rows.
+const (
+	UsageTimers = "(timers)"
+	UsageOutbox = "(outbox)"
+)

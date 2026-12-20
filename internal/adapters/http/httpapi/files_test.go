@@ -123,6 +123,67 @@ func TestFiles(t *testing.T) {
 	}
 }
 
+// TestFileLimits: an upload for a parameter or a field (?for=…) takes its
+// @file limits — the kind by the header and by the content, the largest
+// size — and the command checks the stored file by them (plan 0049).
+func TestFileLimits(t *testing.T) {
+	m, err := reasonr.Build(testmodels.Dir("files"), reasonr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	programs := kernel.NewPrograms()
+	programs.Set(port.DefaultTenant, m)
+	store := memory.NewStore(programs)
+	fs := files.NewMemory()
+	k, err := kernel.New(kernel.Config{Programs: programs, Store: store, Timers: store, Clock: memory.NewClock(memory.DefaultNow), Files: fs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httpapi.New(k, ports.EdgeDeps{Auth: auth.Chain{"Test": auth.Test{Catalog: programs}}}, httpapi.Options{AllPublic: true, Files: fs})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	do := func(method, path, ctype, body string) (int, string) {
+		t.Helper()
+		r, _ := http.NewRequestWithContext(context.Background(), method, srv.URL+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Test role=admin")
+		r.Header.Set("Content-Type", ctype)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	png := "\x89PNG\r\n\x1a\n" + strings.Repeat("x", 100)
+	if code, body := do("POST", "/api/files?name=a.png&for=Driver.SetAvatar.picture", "image/png", png); code != http.StatusCreated {
+		t.Fatalf("an image for the parameter: %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/files?name=a.pdf&for=Driver.SetAvatar.picture", "application/pdf", "%PDF-1.7 x"); code != http.StatusUnsupportedMediaType {
+		t.Fatalf("a pdf for an image: %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/files?name=a.png&for=Driver.avatar", "image/png", "%PDF-1.7 x"); code != http.StatusUnsupportedMediaType {
+		t.Fatalf("a pdf claimed an image: %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/files?name=big.png&for=Driver.SetAvatar.picture", "image/png", png+strings.Repeat("x", 1<<20)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("over the parameter's max: %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/files?name=a.png&for=Driver.nothing", "image/png", png); code != http.StatusBadRequest {
+		t.Fatalf("for names no file: %d %s", code, body)
+	}
+	// Uploaded without for, the command checks the stored file.
+	code, body := do("POST", "/api/files?name=a.pdf", "application/pdf", "%PDF-1.7 x")
+	if code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", code, body)
+	}
+	var up struct{ File string }
+	_ = json.Unmarshal([]byte(body), &up)
+	d1 := "00000000-0000-0000-0000-0000000000d1"
+	if code, body := do("POST", "/api/Driver/"+d1+"/SetAvatar", "application/json", `{"picture":`+strconvQuote(up.File)+`}`); !strings.Contains(body, "invalidArgument") || !strings.Contains(body, "limits") {
+		t.Fatalf("a pdf as an avatar: %d %s", code, body)
+	}
+}
+
 func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"github.com/tycheg/reasonr-engine/internal/filelink"
 	"github.com/tycheg/reasonr-engine/internal/testwatch"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -67,6 +68,15 @@ type Options struct {
 	// Map is the tile source of Map primitives (ingress.ui.map, plan 0033);
 	// nil — OpenStreetMap's tiles (DefaultMap).
 	Map *reasonr.MapTiles
+	// Themes are the brands (ingress.ui.themes, compiler plan 0053, U3) by
+	// name; Theme the app's ("" — every app's) when its tenant names none
+	// in TenantThemes (tenants.<t>.theme), by tenant and app.
+	Themes map[string]*reasonr.Theme
+	// PushKey is the VAPID public key the browsers subscribe with
+	// (ingress.ui.push_key, compiler plan 0053, U4); the manifest carries it.
+	PushKey      string
+	Theme        map[string]string
+	TenantThemes map[string]map[string]string
 	// MaxBody is the largest request body; 0 — 1 MB.
 	MaxBody int64
 	// Now is the clock for layout expressions; nil — time.Now.
@@ -90,9 +100,10 @@ type OIDC struct {
 
 // Server is the app API over an executor.
 type Server struct {
-	receipts port.Counter // UI receipts (F16); nil without metrics
-	x        kind.Executor
-	auth     ports.Authenticator
+	receipts  port.Counter   // UI receipts (F16); nil without metrics
+	firstData port.Histogram // the screens' time to their first data (compiler plan 0048, O4)
+	x         kind.Executor
+	auth      ports.Authenticator
 	// impersonator lets a caller act as an actor; nil — no one may.
 	impersonator ports.Impersonator
 	log          *slog.Logger
@@ -122,8 +133,8 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 		s.log = telemetry.Discard()
 	}
 	if deps.Metrics != nil {
-		s.receipts = deps.Metrics.Counter("reasonr_ui_receipts_total",
-			"What reached the users of the apps: errors and notifications shown, screens opened", "app", "kind", "name")
+		s.receipts = obs.CounterOf(deps.Metrics, obs.ScreensTotal)
+		s.firstData = obs.HistogramOf(deps.Metrics, obs.ScreenSeconds)
 	}
 	return s
 }
@@ -190,6 +201,10 @@ func (s *Server) withApp(h func(w http.ResponseWriter, r *http.Request, q *req))
 		a := reasonr.GetArena()
 		defer reasonr.PutArena(a)
 		q := &req{a: a}
+		// The runtime's traceparent and the app's screen go with the call's
+		// span (compiler plan 0048, §4).
+		ctx := obs.FromHeader(r.Context(), r.Header.Get("traceparent"))
+		r = r.WithContext(obs.WithOrigin(ctx, r.PathValue("app"), r.PathValue("screen")))
 		hdr := r.Header.Get("Authorization")
 		if hdr == "" || s.auth == nil {
 			unauthorized(w, "no credentials")
@@ -331,6 +346,15 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	m.Receipts = s.opts.Receipts
 	m.Map = cmp.Or(s.opts.Map, DefaultMap)
+	m.PushKey = s.opts.PushKey
+	if th := s.theme(q.tenant, q.app.Name); th != nil {
+		m.Theme = th
+		if th.MapStyle != "" {
+			mt := *m.Map
+			mt.Tiles, mt.Style, mt.StyleDark = "", th.MapStyle, cmp.Or(th.MapStyleDark, th.MapStyle)
+			m.Map = &mt
+		}
+	}
 	m.Permissions, m.PermissionGroups = q.sc.Permissions, q.sc.PermissionGroups // for PermissionTree (plan 0029)
 	m.Scopes = grantable(q.sc.Scopes)                                           // for ScopeInput
 	for i, f := range q.sc.Features {
@@ -358,6 +382,20 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, data)
+}
+
+// theme is the brand of a tenant's app: the tenant's for the app, for its
+// every app, then the configuration's for the app, for every app; nil —
+// the catalog's own look.
+func (s *Server) theme(t port.Tenant, app string) *reasonr.Theme {
+	for _, choice := range []map[string]string{s.opts.TenantThemes[string(t)], s.opts.Theme} {
+		for _, key := range []string{app, ""} {
+			if name, ok := choice[key]; ok {
+				return s.opts.Themes[name]
+			}
+		}
+	}
+	return nil
 }
 
 func platform(r *http.Request) string {
@@ -458,7 +496,10 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, q *req) {
 		return
 	}
 	var body struct {
-		Receipts []struct{ Kind, Name string } `json:"receipts"`
+		Receipts []struct {
+			Kind, Name string
+			Ms         *float64 // a screen's time to its first data
+		} `json:"receipts"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || len(body.Receipts) > 100 {
 		http.Error(w, "a batch of at most 100 receipts is expected", http.StatusBadRequest)
@@ -467,13 +508,19 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, q *req) {
 	for _, rc := range body.Receipts {
 		known := false
 		switch rc.Kind {
-		case "screen":
+		case "screen", "failed":
 			known = contains(q.app.Screens, rc.Name)
+		case "crash":
+			known = rc.Name == "app" || contains(q.app.Screens, rc.Name)
 		case "error", "notification":
 			known = rc.Name != "" && len(rc.Name) <= 64
 		}
-		if known && s.receipts != nil {
-			s.receipts.Add(1, q.app.Name, rc.Kind, rc.Name)
+		if !known || s.receipts == nil {
+			continue // a name the app does not have is not counted: the labels stay the model's
+		}
+		s.receipts.Add(1, q.app.Name, rc.Kind, rc.Name)
+		if rc.Kind == "screen" && rc.Ms != nil && *rc.Ms >= 0 && s.firstData != nil {
+			s.firstData.Observe(*rc.Ms/1000, q.app.Name, rc.Name)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

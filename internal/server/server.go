@@ -24,6 +24,8 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,6 +51,7 @@ import (
 	"github.com/tycheg/reasonr-engine/internal/registry"
 	"github.com/tycheg/reasonr-engine/internal/servertest"
 	"github.com/tycheg/reasonr-engine/kind"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -135,12 +138,30 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return analyticsCommand(ctx, args, stdout, stderr)
 	case "tenant":
 		return tenantCommand(ctx, args, stdout, stderr)
+	case "context":
+		return contextCommand(ctx, args, stdout, stderr)
+	case "replay":
+		return replayCommand(ctx, args, stdout, stderr)
+	case "entity":
+		return entityCommand(ctx, args, stdout, stderr)
+	case "query":
+		return queryCommand(ctx, args, stdout, stderr)
+	case "call":
+		return callCommand(ctx, args, stdout, stderr)
+	case "debug":
+		return debugCommand(ctx, args, os.Stdin, stdout, stderr)
+	case "usage":
+		return usageCommand(ctx, args, stdout, stderr)
+	case "telemetry":
+		return telemetryCommand(ctx, args, stdout, stderr)
+	case "push":
+		return pushCommand(args, stdout, stderr)
 	}
 	if run := registry.Commands()[cmd]; run != nil {
 		return run(ctx, args, stdout, stderr)
 	}
 	names := append([]string{"serve", "dev", "migrate", "test", "check", "openapi", "topics",
-		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move"}, commandNames()...)
+		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move", "context move", "replay", "entity correct", "query", "call", "debug", "usage report", "push keys"}, commandNames()...)
 	fmt.Fprintf(stderr, "reasonrd: unknown command %q (%s)\n", cmd, strings.Join(names, ", "))
 	return 2
 }
@@ -165,10 +186,14 @@ type common struct {
 	adjust   func(*config.Config) error
 	cfg      *config.Config
 	log      *slog.Logger
-	models   []*modelInfo
-	module   *reasonr.Module
-	programs *kernel.Programs
-	engine   *host.Engine
+	switches *obs.Switches // the logs' run-time switches the logger follows
+	// models only: the configuration's checks against the deployment
+	// (reasonrd telemetry rules, dashboards) are not run.
+	modelsOnly bool
+	models     []*modelInfo
+	module     *reasonr.Module
+	programs   *kernel.Programs
+	engine     *host.Engine
 	// snap is the snapshot of the model files the engine was built from
 	// (reasonrd dev).
 	snap string
@@ -231,10 +256,27 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 		}
 	}
 	var err error
-	if c.log, err = telemetry.Logger(stderr, c.cfg.Logs.Format, c.cfg.Logs.Level); err != nil {
+	level := c.cfg.Logs.Level
+	if level == "" && test {
+		level = "info" // a model's author reads the engine's work in dev
+	}
+	if level != "" {
+		if _, err := obs.ParseLevel(level); err != nil {
+			fmt.Fprintf(stderr, "reasonrd: telemetry.logs.level: %v\n", err)
+			return 2
+		}
+	}
+	sample, err := host.TraceSample(c.cfg)
+	if err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
 	}
+	c.switches = obs.NewSwitches(nil, level, sample)
+	if c.log, err = obs.NewLogger(stderr, c.cfg.Logs.Format, c.switches); err != nil {
+		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
+		return 2
+	}
+	c.log = c.log.With("process", telemetry.Process())
 	if c.module, c.programs, c.models, err = loadModels(*c.modelDir, c.cfg.Tenants, test, realSystems(c.cfg), stderr); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 1
@@ -242,6 +284,9 @@ func (c *common) load(args []string, stderr io.Writer, test bool) int {
 	models := map[string]*reasonr.Model{}
 	for _, mi := range c.models {
 		models[mi.name] = mi.model
+	}
+	if c.modelsOnly {
+		return 0
 	}
 	problems := check.Check(c.cfg, models, check.Options{Test: test})
 	for _, p := range problems {
@@ -271,7 +316,7 @@ func (c *common) build(ctx context.Context, stderr io.Writer, test bool) int {
 		c.addTestModels(models, stderr)
 	}
 	var err error
-	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Test: test, Models: models, UI: c.uiCatalog()}); err != nil {
+	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Test: test, Models: models, UI: c.uiCatalog(), Switches: c.switches}); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
 	}
@@ -479,8 +524,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer, ready func(*hos
 	if *roles != "" {
 		run = strings.Split(*roles, ",")
 	}
+	c.log.Info("engine starting", "roles", run, "config", c.configHash())
 	if err := c.engine.Run(ctx, run); err != nil && !errors.Is(err, context.Canceled) {
-		c.log.Error("the engine stopped with an error", "error", err)
+		obs.Fatal(ctx, c.log, "the engine stopped with an error", "error", err)
 		return 1
 	}
 	c.log.Info("engine stopped")
@@ -719,6 +765,20 @@ func loadModels(dir string, tenants map[string]string, test bool, real []string,
 
 // loadConfig reads engine.yaml and checks that its engine kind is linked
 // into this binary.
+// configHash is the first bytes of the configuration file's SHA-256, so
+// the logs tell which configuration a process runs; "" — none.
+func (c *common) configHash() string {
+	if *c.cfgPath == "" {
+		return ""
+	}
+	b, err := os.ReadFile(*c.cfgPath)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
+}
+
 func loadConfig(path string) (*config.Config, error) {
 	cfg, err := config.Load(path)
 	if err != nil {

@@ -23,6 +23,9 @@ type keyCol struct {
 	path reasonr.FieldPath
 	port.Column
 	typ reasonr.Type
+	// more are the other fields of a words column over several (an @text
+	// index of several keys, compiler plan 0049): its words are theirs too.
+	more []reasonr.FieldPath
 }
 
 // table is the layout of an entity or projection type.
@@ -31,6 +34,11 @@ type table struct {
 	port   port.Table
 	keys   []keyCol
 	byPath map[string]int // the key column by path
+	// shards is the table of the sharded counters' rows (shards.go), their
+	// fields and how many rows each entity's are spread over; nil — none.
+	shards  *port.Table
+	sharded []reasonr.FieldRef
+	nShards int
 }
 
 // model is a schema with its codecs and table layouts.
@@ -75,6 +83,9 @@ func (m *model) layout(name string) (*port.Layout, error) {
 	for _, t := range m.tables {
 		if t != nil {
 			l.Tables = append(l.Tables, t.port)
+			if t.shards != nil {
+				l.Tables = append(l.Tables, *t.shards)
+			}
 		}
 	}
 	return l, nil
@@ -155,8 +166,11 @@ func layout(s *reasonr.Schema, ti *reasonr.TypeInfo) (*table, error) {
 	}
 	for _, in := range ti.Indexes {
 		ix := port.Index{Name: Snake(in.Name), Unique: in.Unique, Source: in.Name, Marks: in.Marks}
-		if in.Text && len(in.Keys) == 1 {
+		if in.Text {
 			col, err := t.wordsColumn(s, in.Keys[0].Field)
+			if len(in.Keys) > 1 {
+				col, err = t.wordsOver(s, in)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("rows: index %s.%s: %w", ti.Name, in.Name, err)
 			}
@@ -177,6 +191,9 @@ func layout(s *reasonr.Schema, ti *reasonr.TypeInfo) (*table, error) {
 	t.port.Keys = make([]port.Column, len(t.keys))
 	for i := range t.keys {
 		t.port.Keys[i] = t.keys[i].Column
+	}
+	if ti.Kind != reasonr.TypeProjection {
+		t.shards, t.sharded, t.nShards = shardsOf(s, ti)
 	}
 	return t, nil
 }
@@ -222,6 +239,44 @@ func (t *table) wordsColumn(s *reasonr.Schema, path reasonr.FieldPath) (string, 
 	t.keys = append(t.keys, keyCol{path: path, typ: typ, Column: port.Column{Name: "w_" + strings.Join(names, "__"), Kind: port.ColWords}})
 	t.byPath[key] = len(t.keys) - 1
 	return t.keys[len(t.keys)-1].Name, nil
+}
+
+// wordsOver adds the words column of an @text index of several keys: the
+// words of all its fields in one column, which a search by the index reads.
+func (t *table) wordsOver(s *reasonr.Schema, in reasonr.IndexInfo) (string, error) {
+	key := "words index " + in.Name
+	if i, ok := t.byPath[key]; ok {
+		return t.keys[i].Name, nil
+	}
+	var more []reasonr.FieldPath
+	for i, k := range in.Keys {
+		typ, _, err := fieldPath(s, t.ti, k.Field)
+		if err != nil {
+			return "", err
+		}
+		if typ.Kind != reasonr.KindString || t.ti.Fields[k.Field[0]].Personal != nil {
+			return "", fmt.Errorf("a text index is over string fields that are not personal")
+		}
+		if i > 0 {
+			more = append(more, k.Field)
+		}
+	}
+	first := in.Keys[0].Field
+	typ, _, _ := fieldPath(s, t.ti, first)
+	t.keys = append(t.keys, keyCol{path: first, more: more, typ: typ, Column: port.Column{Name: "w_" + Snake(in.Name), Kind: port.ColWords}})
+	t.byPath[key] = len(t.keys) - 1
+	return t.keys[len(t.keys)-1].Name, nil
+}
+
+// wordsOf is the words column a search of an index reads: the index's own
+// for several keys, else the field's.
+func (t *table) wordsOf(in *reasonr.IndexInfo, path reasonr.FieldPath) (string, bool) {
+	if in != nil && in.Text && len(in.Keys) > 1 {
+		if i, ok := t.byPath["words index "+in.Name]; ok {
+			return t.keys[i].Name, true
+		}
+	}
+	return t.words(path)
 }
 
 // words returns the words column of a path, if an @text index has one.

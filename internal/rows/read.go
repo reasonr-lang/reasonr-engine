@@ -37,6 +37,9 @@ func (s *Store) Load(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 	if err != nil {
 		return reasonr.Record{}, 0, false, err
 	}
+	if err := s.sumShards(ctx, s.db, tenant, m, tb, a, rows); err != nil {
+		return reasonr.Record{}, 0, false, err
+	}
 	return rows[0].State.Record(), r.Version, true, nil
 }
 
@@ -107,6 +110,9 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 	if err != nil {
 		return reasonr.Rows{}, err
 	}
+	if err := s.sumShards(ctx, db, tenant, m, tb, a, rows); err != nil {
+		return reasonr.Rows{}, err
+	}
 	all := make([]storekit.Row, len(rows))
 	for i := range rows {
 		all[i] = rows[i].Row
@@ -115,7 +121,7 @@ func find(ctx context.Context, s *Store, db port.RowReader, tenant port.Tenant, 
 		// Conditions on personal fields go over the decrypted values.
 		matched := all[:0]
 		for _, r := range all {
-			if storekit.Matches(a, r.State, r.ID, a, q.Where) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
+			if storekit.MatchesText(a, r.State, r.ID, a, q.Where, storekit.TextIndex(tb.ti, q.Index, q.Where)) && (cursor == nil || storekit.AfterCursor(r, keys, a, cursor) > 0) {
 				matched = append(matched, r)
 			}
 		}
@@ -168,7 +174,7 @@ func (m *model) query(tb *table, a *reasonr.Arena, q *reasonr.FindSpec, where []
 		if c.Op == reasonr.OpMatches {
 			// Text search: the store searches its words column, or the
 			// rows are matched here (storekit.Matches).
-			col, ok := tb.words(c.Field)
+			col, ok := tb.wordsOf(storekit.TextIndex(tb.ti, q.Index, q.Where), c.Field)
 			if !matches || !ok {
 				return nil, false, nil
 			}

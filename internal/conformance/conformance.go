@@ -17,10 +17,13 @@
 package conformance
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,6 +147,43 @@ type fixture struct {
 	a      *reasonr.Arena // the call arena
 	tenant port.Tenant
 	hook   func(*reasonr.UnitOfWork)
+	logs   *logBuffer // the kernel's logs at debug, every level
+}
+
+// logBuffer keeps the kernel's log lines.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// noneLogged: no marker appears in any log line of the kernel at any
+// level (compiler plan 0048, O2): the logs carry names, never values.
+func (f *fixture) noneLogged(markers ...string) {
+	f.t.Helper()
+	if f.t.Skipped() {
+		return
+	}
+	logs := f.logs.String()
+	if logs == "" {
+		f.t.Errorf("the kernel logged nothing at debug")
+	}
+	for _, m := range markers {
+		if strings.Contains(logs, m) {
+			f.t.Errorf("a sensitive value %q is in the logs", m)
+		}
+	}
 }
 
 // options are the settings of the check's kernel.
@@ -162,11 +202,13 @@ func newFixture(t *testing.T, f Factory, o options) *fixture {
 	programs := kernel.NewPrograms()
 	programs.Set(T1, m)
 	programs.Set(T2, m)
-	fx := &fixture{t: t, m: m, s: m.Schema(), st: f(t, programs), p: programs, clock: &clock{now: Start}, a: reasonr.NewArena(), tenant: T1}
+	fx := &fixture{t: t, m: m, s: m.Schema(), st: f(t, programs), p: programs, clock: &clock{now: Start}, a: reasonr.NewArena(), tenant: T1,
+		logs: &logBuffer{}}
 	var ids uint64
 	var mu sync.Mutex
 	k, err := kernel.New(kernel.Config{
 		Programs: programs, Store: fx.st.Unit, Timers: fx.st.Timers, Hub: o.hub, Clock: fx.clock, Async: o.async,
+		Logger: slog.New(slog.NewJSONHandler(fx.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		UUID: func() [16]byte {
 			mu.Lock()
 			defer mu.Unlock()

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
+	"github.com/tycheg/reasonr-engine/kind/obs"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -62,6 +63,7 @@ type Sessions struct {
 	Client *http.Client // nil — http.DefaultClient
 	Now    func() time.Time
 	Log    *slog.Logger
+	Meter  *obs.Meter // sign-ins and sessions; nil — not counted
 	// OnSignIn runs after each sign-in with the access token and its
 	// claims (SignedIn: the model learns the profile); its error is only
 	// logged. nil — nothing.
@@ -231,6 +233,7 @@ func (s *Sessions) callback(w http.ResponseWriter, r *http.Request) {
 	s.clearCookie(w, loginCookie, "/auth/")
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
+		s.signIn(l.Tenant, obs.Failed)
 		http.Error(w, "the identity provider refused: "+e+" "+q.Get("error_description"), http.StatusUnauthorized)
 		return
 	}
@@ -246,14 +249,17 @@ func (s *Sessions) callback(w http.ResponseWriter, r *http.Request) {
 	tok, err := s.exchange(r.Context(), p, l.App, url.Values{"grant_type": {"authorization_code"}, "code": {q.Get("code")},
 		"redirect_uri": {s.redirectURI()}, "code_verifier": {l.Verifier}})
 	if err != nil {
+		s.signIn(l.Tenant, obs.Failed)
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
 	st, err := s.accept(r.Context(), p, l.App, tok, l.Nonce)
 	if err != nil {
+		s.signIn(l.Tenant, obs.Failed)
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
+	s.signIn(l.Tenant, obs.OK)
 	if s.OnSignIn != nil {
 		claims, _, _ := s.OIDC.Verify(r.Context(), tok.Access)
 		if err := s.OnSignIn(r.Context(), tok.Access, claims); err != nil {
@@ -488,7 +494,13 @@ func (s *Sessions) refresh(ctx context.Context, st *state) (*state, string, erro
 	if err != nil {
 		return nil, "", err
 	}
+	s.Meter.Add(obs.SessionsTotal, port.Tenant(st.Tenant), 1, "refreshed")
 	return next, t.Access, nil
+}
+
+// signIn counts a sign-in through the identity provider.
+func (s *Sessions) signIn(tenant, outcome string) {
+	s.Meter.Add(obs.SignInsTotal, port.Tenant(tenant), 1, "provider", outcome)
 }
 
 // me is GET /auth/me: who the session is, for the runtime; 401 without one.
@@ -499,6 +511,7 @@ func (s *Sessions) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.token(r.Context(), w, &st); err != nil {
+		s.Meter.Add(obs.SessionsTotal, port.Tenant(st.Tenant), 1, "expired")
 		s.clearCookie(w, SessionCookie, "/")
 		http.Error(w, "the session has ended", http.StatusUnauthorized)
 		return
@@ -522,6 +535,7 @@ func (s *Sessions) logout(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	delete(s.tokens, hash(st.Refresh))
 	s.mu.Unlock()
+	s.Meter.Add(obs.SessionsTotal, port.Tenant(st.Tenant), 1, "revoked")
 	p, err := s.OIDC.Issuers.Provider(r.Context(), s.OIDC.Issuers.Issuer(port.Tenant(st.Tenant)))
 	if err != nil || p.EndSession == "" {
 		http.Redirect(w, r, to, http.StatusFound)

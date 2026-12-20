@@ -2,6 +2,10 @@
 # returns it; a test makes a file without content.
 role admin
 
+value Licence
+  number string
+  photo file
+
 value DocView
   name string
   media string
@@ -13,6 +17,10 @@ aggregate Driver
   id uuid
   license file?
   photos list<file>
+  @file(kind: image, max: 2MB) avatar file?
+  # A sensitive file (plan 0049): sealed with the driver's key, forgotten with it.
+  @sensitive idPhoto file?
+  @sensitive licence Licence?
 
   command(admin) Upload(doc file)
     if doc.size > 10000000
@@ -28,6 +36,35 @@ aggregate Driver
 
   event photosAdded(more list<file>)
     photos = more
+
+  # @file limits (plan 0049): the parameter's, checked with the arguments,
+  # and the field's, checked by the state the event makes.
+  command(admin) SetAvatar(@file(kind: image, max: 1MB) picture file)
+    avatarSet(picture: picture)
+
+  command(admin) SetAvatarAny(picture file)
+    avatarSet(picture: picture)
+
+  event avatarSet(picture file)
+    avatar = picture
+
+  command(admin) SetIDPhoto(@sensitive photo file)
+    idPhotoSet(photo: photo)
+
+  event idPhotoSet(@sensitive photo file?)
+    idPhoto = photo
+
+  command(admin) SetLicence(number string, @sensitive photo file)
+    licenceSet(newLicence: Licence(number: number, photo: photo))
+
+  event licenceSet(@sensitive newLicence Licence?)
+    licence = newLicence
+
+  command(admin) Forget()
+    forget(id)
+    forgotten()
+
+  event forgotten()
 
   error tooLarge
 
