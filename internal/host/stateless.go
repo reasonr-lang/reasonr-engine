@@ -43,6 +43,7 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/rows"
 	"github.com/reasonr-lang/reasonr-engine/internal/testapi"
 	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
 	"github.com/reasonr-lang/reasonr-engine/port"
 )
@@ -588,6 +589,13 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 		test.Holds = testhold.New()
 		test.Watch = testwatch.New()
+		test.Training = func(ctx context.Context, model, scenario string) (port.Tenant, error) {
+			m, ok := opts.Models[model].(*reasonr.Model)
+			if !ok {
+				return "", fmt.Errorf("no model %q here to train in", model)
+			}
+			return trainingTenant(ctx, "http://"+ownAddr(e.HealthAddr), model, m, scenario)
+		}
 		deps.TestAPI = test.Handler()
 		deps.Holds = test.Holds
 		deps.Watch = test.Watch
@@ -1675,4 +1683,50 @@ func BuildEgress(eg *config.Egress, deps registry.Deps, test bool) (*egress.Guar
 		}
 	}
 	return g, nil
+}
+
+// trainingTenant is a tour's training tenant (compiler plan 0059, R3): an
+// ephemeral one of the model model (base or an extension) the api driver
+// makes on the server base, filled by the demo scenario — the one named,
+// else the model's first; a model with none leaves it empty.
+func trainingTenant(ctx context.Context, base, model string, m *reasonr.Model, scenario string) (port.Tenant, error) {
+	d, err := testrun.NewHTTPDriver(ctx, base, model, m.Schema())
+	if err != nil {
+		return "", err
+	}
+	if scenario == "" {
+		var demos []string
+		for _, sc := range m.Scenarios() {
+			if sc.Kind == reasonr.ScenarioDemo {
+				demos = append(demos, sc.Name)
+			}
+		}
+		slices.Sort(demos)
+		if len(demos) > 0 {
+			scenario = demos[0]
+		}
+	}
+	if scenario != "" {
+		res, err := m.RunScenario(ctx, scenario, d, reasonr.TestOptions{})
+		if err != nil {
+			return "", fmt.Errorf("the demo %q: %w", scenario, err)
+		}
+		if len(res.Failures) > 0 {
+			f := res.Failures[0]
+			return "", fmt.Errorf("the demo %q: %s:%d: %s", scenario, f.File, f.Line, testrun.Message(&f))
+		}
+	}
+	return port.Tenant(d.Tenant()), nil
+}
+
+// ownAddr is the address this process reaches its own listener at.
+func ownAddr(addr string) string {
+	host, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, p)
 }

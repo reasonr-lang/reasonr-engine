@@ -175,6 +175,11 @@ type API struct {
 	// Watch keeps the commands people send through the apps' places, for
 	// the manual test driver (plan 0036).
 	Watch *testwatch.Journal
+	// Training fills a new ephemeral tenant of the model model (base or an
+	// extension) with a demo scenario ("" — the model's first, none — an
+	// empty tenant) for a tour whose steps act (compiler plan 0059, R3):
+	// POST /_test/training. nil — none.
+	Training func(ctx context.Context, model, scenario string) (port.Tenant, error)
 
 	mu      sync.Mutex
 	tenants map[port.Tenant]*ephemeral
@@ -182,6 +187,8 @@ type API struct {
 
 type ephemeral struct {
 	mu sync.Mutex
+	// model is the tenant's: base or an extension.
+	model string
 	// streams are the cursors of each main store's outbox by its number
 	// (0 — the default store; bounded contexts with stores of their own,
 	// compiler plan 0050, have theirs).
@@ -254,6 +261,7 @@ func (api *API) Handler() http.Handler {
 	mux.HandleFunc("POST /_test/{tenant}/holds/{name}/release", api.releaseHold)
 	mux.HandleFunc("GET /_test/{tenant}/commands", api.commands)
 	mux.HandleFunc("POST /_test/{tenant}/targets", api.target)
+	mux.HandleFunc("POST /_test/training", api.training)
 	return mux
 }
 
@@ -364,7 +372,7 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	// A new tenant's units are all after the outboxes' last ones now: its
 	// reads start there, not at the first unit the outbox still keeps (an
 	// hour of every tenant's under load, which each new tenant read again).
-	e := &ephemeral{a: reasonr.NewArena()}
+	e := &ephemeral{a: reasonr.NewArena(), model: model}
 	type lastPosition interface {
 		LastPosition(context.Context) (port.Position, error)
 	}
@@ -401,6 +409,35 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, map[string]string{"tenant": string(tenant)})
+}
+
+// training makes a tour's training tenant: {"scenario": "…", "from": "…"}
+// → {"tenant": "…"}, of the model of the tenant the person is in (from).
+func (api *API) training(w http.ResponseWriter, r *http.Request) {
+	if api.Training == nil {
+		fail(w, http.StatusNotFound, "no training tenants here")
+		return
+	}
+	var req struct {
+		Scenario string `json:"scenario"`
+		From     string `json:"from"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, "body: %v", err)
+		return
+	}
+	model := "base"
+	api.mu.Lock()
+	if e := api.tenants[port.Tenant(req.From)]; e != nil && e.model != "" {
+		model = e.model
+	}
+	api.mu.Unlock()
+	t, err := api.Training(r.Context(), model, req.Scenario)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "the training tenant: %v", err)
+		return
+	}
+	reply(w, map[string]string{"tenant": string(t)})
 }
 
 func (api *API) tenant(w http.ResponseWriter, r *http.Request) (port.Tenant, *ephemeral, bool) {
