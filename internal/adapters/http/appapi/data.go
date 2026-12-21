@@ -550,7 +550,9 @@ func (l *loader) args(n *reasonr.UINode, mi *reasonr.MethodInfo, r *row) (reason
 			return reasonr.Record{}, false
 		}
 		v, ok := l.value(a, r)
-		if !ok {
+		if !ok || v.Kind == reasonr.KindNone && !p.Type.Optional {
+			// No value, or none for a parameter that takes none: the node
+			// waits for it (a card beside a list, no row opened yet).
 			return reasonr.Record{}, false
 		}
 		b, err := l.q.codec.Append(nil, l.q.a, p.Type, v)
