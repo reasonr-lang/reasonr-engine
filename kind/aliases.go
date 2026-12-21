@@ -250,22 +250,27 @@ const (
 )
 
 // ChangeOf reads a change signal: the position and the changed types.
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func ChangeOf(tenant port.Tenant, a *reasonr.Arena, n reasonr.Notification) (port.ChangeBatch, bool) {
 	return kindcore.ChangeOf(tenant, a, n)
 }
 
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func DecodeConfig(data []byte) (*Config, error) { return kindcore.DecodeConfig(data) }
 
 // LoadConfig reads engine.yaml; DecodeConfig decodes its text.
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func LoadConfig(path string) (*Config, error) { return kindcore.LoadConfig(path) }
 
 // ProjectionsConsumer is the effect stream consumer that writes the
 // asynchronous projections of a store: its cursor is the position up to
 // which they are applied, for every tenant.
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func ProjectionsConsumer(store string) string { return kindcore.ProjectionsConsumer(store) }
 
 // StoredType reports whether a type is stored as rows: aggregates and
 // actors (inner entities live in the document of their aggregate).
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func StoredType(ti *reasonr.TypeInfo) bool { return kindcore.StoredType(ti) }
 
 // EntityCache is the engine's cache of entity records by identifier
@@ -279,6 +284,7 @@ type EntityCache = entitycache.Cache
 func NewEntityCache(limit int64) *EntityCache { return entitycache.New(limit) }
 
 // EntityCacheKey is the key of a record in an entity cache.
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func EntityCacheKey(tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) string {
 	return entitycache.Key(tenant, a, t, id)
 }
