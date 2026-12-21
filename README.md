@@ -1,5 +1,7 @@
 # ReasonR engine
 
+[![CI](https://github.com/reasonr-lang/reasonr-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/reasonr-lang/reasonr-engine/actions/workflows/ci.yml) [![coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Freasonr-lang%2Freasonr-site%2Fstatus%2Freasonr-engine%2Fcoverage.json)](https://reasonr.dev/status/) [![tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Freasonr-lang%2Freasonr-site%2Fstatus%2Freasonr-engine%2Ftests.json)](https://reasonr.dev/status/) [![release](https://img.shields.io/github/v/tag/reasonr-lang/reasonr-engine?filter=v*&label=release)](https://github.com/reasonr-lang/reasonr-engine/tags) [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) [![Go reference](https://pkg.go.dev/badge/github.com/reasonr-lang/reasonr-engine.svg)](https://pkg.go.dev/github.com/reasonr-lang/reasonr-engine)
+
 The engine runs ReasonR models (see the [compiler](https://github.com/reasonr-lang/reasonr-compiler) and its RFC): storage, transactions, delivery, the HTTP API, MCP, the app API, encryption of personal data, tenant isolation. This repository is the engine core:
 
 - the contract of plugins `port` — a Go module of its own without dependencies: the ports of adapters, their registration, the settings node and the byte-level conformance suites;
