@@ -370,7 +370,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			return nil, err
 		}
 		res.Position = pos
-		k.cacheCommitted(tenant, pos, out)
+		k.cacheCommitted(tenant, s, pos, out)
 		k.publish(ctx, tenant, pos, call.Now, out, call.Caller, call.Arena)
 		k.changed(ctx, tenant, s, pos, out)
 		k.forgotten(ctx, tenant, s, out)

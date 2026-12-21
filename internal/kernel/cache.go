@@ -135,15 +135,22 @@ func (k *Kernel) probe(ctx context.Context, e *env, out *reasonr.Outcome) (stale
 }
 
 // cacheCommitted updates the cache after a unit committed at pos: the
-// versions it wrote are newer than any cached.
-func (k *Kernel) cacheCommitted(tenant port.Tenant, pos port.Position, out *reasonr.Outcome) {
+// records it wrote are put at their new versions, so the next command of
+// the same entity reads it from memory; another instance's change drops
+// them as any other.
+func (k *Kernel) cacheCommitted(tenant port.Tenant, s *reasonr.Schema, pos port.Position, out *reasonr.Outcome) {
 	c := k.cfg.Cache
 	if c == nil || out.Work == nil {
 		return
 	}
+	epoch := c.Epoch()
 	for i := range out.Work.Entities {
 		ch := &out.Work.Entities[i]
-		c.Changed(entitycache.Key(tenant, out.Arena, ch.Type, ch.ID), ch.Version+1)
+		key := entitycache.Key(tenant, out.Arena, ch.Type, ch.ID)
+		c.Changed(key, ch.Version+1)
+		if k.cacheable(s, ch.Type) && ch.State.Ref.Len > 0 {
+			c.Put(epoch, tenant, ch.Type, key, ch.Version+1, true, reasonr.AppendValue(nil, out.Arena, ch.State.Value()))
+		}
 	}
 	c.Reach(tenant, pos)
 }
