@@ -9,6 +9,7 @@ import (
 
 	reasonr "github.com/tycheg/reasonr-compiler"
 	"github.com/tycheg/reasonr-engine/internal/config"
+	"github.com/tycheg/reasonr-engine/internal/entitycache"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -310,6 +311,10 @@ type KernelConfig struct {
 	// AnalyticsPage and AnalyticsStream bound an aggregate search's time;
 	// 0 — 10 s and 10 min.
 	AnalyticsPage, AnalyticsStream time.Duration
+	// Cache is the entity cache commands and queries read records by
+	// identifier through (compiler plan 0058); nil — none. The kernel
+	// keeps it by Changes and the hub's forgotten subjects.
+	Cache *entitycache.Cache
 }
 
 // ExternalQuerier answers the external queries of a model (compiler plan

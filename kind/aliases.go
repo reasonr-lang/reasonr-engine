@@ -2,6 +2,7 @@ package kind
 
 import (
 	reasonr "github.com/tycheg/reasonr-compiler"
+	"github.com/tycheg/reasonr-engine/internal/entitycache"
 	"github.com/tycheg/reasonr-engine/internal/kindcore"
 	"github.com/tycheg/reasonr-engine/port"
 )
@@ -266,3 +267,34 @@ func ProjectionsConsumer(store string) string { return kindcore.ProjectionsConsu
 // StoredType reports whether a type is stored as rows: aggregates and
 // actors (inner entities live in the document of their aggregate).
 func StoredType(ti *reasonr.TypeInfo) bool { return kindcore.StoredType(ti) }
+
+// EntityCache is the engine's cache of entity records by identifier
+// (compiler plan 0058), shared by the kinds: a kernel reads through the
+// one in its KernelConfig, a kind's gateways keep one in front of their
+// nodes.
+type EntityCache = entitycache.Cache
+
+// NewEntityCache returns an entity cache of limit bytes; limit <= 0 — none
+// (nil).
+func NewEntityCache(limit int64) *EntityCache { return entitycache.New(limit) }
+
+// EntityCacheKey is the key of a record in an entity cache.
+func EntityCacheKey(tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) string {
+	return entitycache.Key(tenant, a, t, id)
+}
+
+// DefaultCacheSize is an entity cache's size by default: 256 MB.
+const DefaultCacheSize = entitycache.DefaultSize
+
+// ParseSize reads a size in bytes from the configuration: 256MB, 1GB, 64KB.
+func ParseSize(s string) (int64, error) { return entitycache.ParseSize(s) }
+
+// The reasons a record leaves an entity cache (reasonr_cache_dropped_total).
+const (
+	CacheDropChange   = entitycache.DropChange
+	CacheDropConflict = entitycache.DropConflict
+	CacheDropStale    = entitycache.DropStale
+	CacheDropForget   = entitycache.DropForget
+	CacheDropEpoch    = entitycache.DropEpoch
+	CacheDropSize     = entitycache.DropSize
+)

@@ -101,7 +101,7 @@ func (h *hostOf) KernelConfig() kind.KernelConfig {
 	return kind.KernelConfig{Programs: kc.Programs, Store: kc.Store, Async: kc.Async, Timers: kc.Timers, Hub: kc.Hub, Clock: kc.Clock,
 		UUID: kc.UUID, Retries: kc.Retries, ConsistencyWait: kc.ConsistencyWait, IdempotencyTTL: kc.IdempotencyTTL, Contexts: kc.Contexts, ContextsOf: kc.ContextsOf,
 		OnRequests: kc.OnRequests, Notify: kc.Notify, Logger: kc.Logger, Features: kc.Features, External: kc.External, Files: kc.Files,
-		Events: kc.Events, Analytics: kc.Analytics, AnalyticsPage: kc.AnalyticsPage, AnalyticsStream: kc.AnalyticsStream}
+		Events: kc.Events, Analytics: kc.Analytics, AnalyticsPage: kc.AnalyticsPage, AnalyticsStream: kc.AnalyticsStream, Cache: kc.Cache, Changes: kc.Changes}
 }
 
 // NewKernel is a kernel by a kind's configuration, with the environment's
@@ -121,7 +121,7 @@ func kernelConfig(c kind.KernelConfig) kernel.Config {
 	return kernel.Config{Programs: c.Programs, Store: c.Store, Async: c.Async, Timers: c.Timers, Hub: c.Hub, Clock: c.Clock, External: c.External, Files: c.Files,
 		UUID: c.UUID, Retries: c.Retries, ConsistencyWait: c.ConsistencyWait, IdempotencyTTL: c.IdempotencyTTL, Contexts: c.Contexts, ContextsOf: c.ContextsOf,
 		OnRequests: c.OnRequests, Notify: c.Notify, Logger: c.Logger, Features: c.Features, Changes: c.Changes,
-		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream}
+		Events: c.Events, Analytics: c.Analytics, AnalyticsPage: c.AnalyticsPage, AnalyticsStream: c.AnalyticsStream, Cache: c.Cache}
 }
 
 func (h *hostOf) NewMemoryStore(catalog kind.Catalog, o kind.MemoryOptions) kind.MemoryStore {

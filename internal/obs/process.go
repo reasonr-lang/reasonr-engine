@@ -9,6 +9,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/tycheg/reasonr-engine/internal/entitycache"
 	"github.com/tycheg/reasonr-engine/port"
 )
 
@@ -20,8 +21,9 @@ type Process struct {
 	ready func(context.Context) error
 
 	mu      sync.Mutex
-	pauses  float64 // the collector's pauses already added
-	cpu     float64 // CPU seconds already added
+	pauses  float64           // the collector's pauses already added
+	cpu     float64           // CPU seconds already added
+	cache   entitycache.Stats // the entity caches' counters already added
 	samples []metrics.Sample
 }
 
@@ -80,6 +82,17 @@ func (p *Process) Collect() {
 		ready = 0
 	}
 	GaugeOf(p.m, Ready).Set(ready)
+	if st := entitycache.Totals(); st.Hits+st.Misses > 0 || st.Bytes > 0 {
+		CounterOf(p.m, CacheHitsTotal).Add(float64(st.Hits - min(p.cache.Hits, st.Hits)))
+		CounterOf(p.m, CacheMissesTotal).Add(float64(st.Misses - min(p.cache.Misses, st.Misses)))
+		GaugeOf(p.m, CacheBytes).Set(float64(st.Bytes))
+		for _, r := range entitycache.Reasons() {
+			if d := st.Dropped[r] - min(p.cache.Dropped[r], st.Dropped[r]); d > 0 {
+				CounterOf(p.m, CacheDroppedTotal).Add(float64(d), r)
+			}
+		}
+		p.cache = st
+	}
 }
 
 func tv(t syscall.Timeval) float64 { return float64(t.Sec) + float64(t.Usec)/1e6 }
