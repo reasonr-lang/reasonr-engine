@@ -86,6 +86,7 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
+	q.model.UsedScreen(q.app.Name, sc.Name) // the usage (compiler plan 0057, T3)
 	var after port.Position
 	if v := r.URL.Query().Get("after"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)

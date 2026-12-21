@@ -50,6 +50,7 @@ type env struct {
 	t    *testing.T
 	srv  *httptest.Server
 	ui   *reasonr.UI
+	m    *reasonr.Model
 	x    *counting
 	prom *telemetry.Prometheus
 }
@@ -85,7 +86,7 @@ func newEnvWith(t *testing.T, opts appapi.Options) *env {
 		httpapi.Options{AllPublic: true, Handlers: map[string]func(kind.Executor, ports.EdgeDeps) http.Handler{"/app/": app, "/ui/": app}})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, ui: mach.UI(), x: x, prom: prom}
+	return &env{t: t, srv: srv, ui: mach.UI(), m: mach, x: x, prom: prom}
 }
 
 type response struct {
@@ -332,6 +333,30 @@ func TestPlaces(t *testing.T) {
 	found := e.ok(e.do("GET", "/app/Admin/AdminNewOrder/"+picker+"?param=search&args="+url.QueryEscape(`{"phoneNumber":"+79990000001"}`), adminS, ""))
 	if rows, _ := found.body["data"].([]any); len(rows) != 1 {
 		t.Errorf("customer search: %s", found.raw)
+	}
+}
+
+// TestUsageMarks: a screen the app API opens and a place it calls are used
+// (compiler plan 0057, T3); the others are not.
+func TestUsageMarks(t *testing.T) {
+	e := newEnv(t)
+	u := e.m.EnableUsage()
+	e.order()
+	edit := e.placeID("Admin", "Admin.AdminOrder:Order.Edit")
+	e.ok(e.do("GET", "/app/Admin/AdminOrder?orderId="+o1, adminS, ""))
+	e.ok(e.do("POST", "/app/Admin/AdminOrder/"+edit, adminS, `{"target":"`+o1+`","args":{"orderRoute":`+ride+`,"requestedClass":"comfort"}}`))
+	bits := u.Take()
+	used := map[string]bool{}
+	for i, x := range u.Units() {
+		if x.Kind == "screen" || x.Kind == "place" {
+			used[x.Kind+" "+x.Name] = bits[i/8]&(1<<(i%8)) != 0
+		}
+	}
+	for name, want := range map[string]bool{"screen Admin.Ordering.AdminOrder": true, "place Admin.AdminOrder:Order.Edit": true,
+		"screen Admin.Ordering.AdminOrders": false, "place Admin.AdminOrder:Order.Details": false} {
+		if got, ok := used[name]; !ok || got != want {
+			t.Errorf("%s: used %v (a unit: %v), want %v", name, got, ok, want)
+		}
 	}
 }
 

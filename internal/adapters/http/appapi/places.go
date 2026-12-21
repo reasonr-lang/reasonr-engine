@@ -88,6 +88,7 @@ func (s *Server) placeQuery(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
+	q.model.UsedPlace(q.app.Name, sc.Name, n.ID) // the usage (compiler plan 0057, T3)
 	bind := n.Bind
 	var via *kind.Method
 	if name := r.URL.Query().Get("param"); name != "" {
@@ -189,6 +190,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
+	q.model.UsedPlace(q.app.Name, sc.Name, n.ID) // the usage (compiler plan 0057, T3)
 	bind := n.Bind
 	if name := r.URL.Query().Get("param"); name != "" {
 		bind = nil
