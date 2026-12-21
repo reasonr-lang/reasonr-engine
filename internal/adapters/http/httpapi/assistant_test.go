@@ -64,6 +64,21 @@ func TestAssistantWithoutModel(t *testing.T) {
 	}
 }
 
+// TestAssistantTours: a tour of the app the question names is offered to
+// start, with the instructions or alone.
+func TestAssistantTours(t *testing.T) {
+	e := assistantEnv(t, &httpapi.Assistant{Instructions: []httpapi.Instruction{assignCar}})
+	tours := `"tours":[{"name":"BookByPhone","title":"Booking a ride by phone","text":"A rider calls: open Book a ride"},{"name":"FirstLook","title":"Your first look"}]`
+	r := e.do("POST", "/assistant", as("Customer", c1), `{"messages":[{"role":"user","text":"How do I book a ride by phone?"}],`+tours+`}`)
+	if r.status != 200 || !strings.Contains(r.raw, `"tours":[{"name":"BookByPhone","title":"Booking a ride by phone"}]`) || !strings.Contains(r.raw, "shows it, step by step") {
+		t.Fatalf("the tour: %d %s", r.status, r.raw)
+	}
+	both := e.do("POST", "/assistant", as("Customer", c1), `{"messages":[{"role":"user","text":"How do I sign up as a customer?"}],`+tours+`}`)
+	if !strings.Contains(both.raw, "Open your profile") || strings.Contains(both.raw, `"tours"`) {
+		t.Fatalf("an instruction, no tour: %s", both.raw)
+	}
+}
+
 // fakeModel answers the Messages API with its script, one reply a call,
 // and keeps what it was asked.
 type fakeModel struct {

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -98,6 +99,16 @@ type chatRequest struct {
 	// Confirm runs the proposal of this id, Cancel drops it.
 	Confirm string `json:"confirm,omitempty"`
 	Cancel  string `json:"cancel,omitempty"`
+	// Tours are the app's tours the runtime can play (compiler plan 0059,
+	// R4): one the question names is offered to start.
+	Tours []chatTour `json:"tours,omitempty"`
+}
+
+// chatTour is a tour of the app: its name, its title, its steps' texts.
+type chatTour struct {
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	Text  string `json:"text,omitempty"`
 }
 
 type chatLink struct {
@@ -117,6 +128,8 @@ type chatReply struct {
 	Links    []chatLink    `json:"links,omitempty"`
 	Proposal *chatProposal `json:"proposal,omitempty"`
 	Done     any           `json:"done,omitempty"`
+	// Tours are the tours offered to start: the runtime plays one.
+	Tours []chatTour `json:"tours,omitempty"`
 }
 
 // assistant is POST /assistant.
@@ -154,7 +167,10 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, c *call) {
 			out = chatReply{Reply: "Ask how to do something, or what to do."}
 			break
 		}
-		if as.Model == "" {
+		tours := findTours(question, req.Tours)
+		if as.Model == "" && len(links) == 0 && len(tours) > 0 {
+			out = chatReply{Reply: "The tour “" + tours[0].Title + "” shows it, step by step."}
+		} else if as.Model == "" {
 			out = as.withoutModel(question, links)
 		} else {
 			var err error
@@ -165,6 +181,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, c *call) {
 			}
 		}
 		out.Links = links
+		out.Tours = tours
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
@@ -214,6 +231,32 @@ func (as *Assistant) find(question string) []chatLink {
 		out = append(out, chatLink{Title: hits[i].in.Title, URL: hits[i].in.URL})
 	}
 	return out
+}
+
+// findTours gives the tours the question's words name, the best one first,
+// as find does the instructions: a word of the title counts more than one
+// of the steps.
+func findTours(question string, tours []chatTour) []chatTour {
+	q := words(question)
+	best, score := chatTour{}, 0
+	for _, t := range tours {
+		title, text := " "+strings.Join(words(t.Title), " ")+" ", " "+strings.Join(words(t.Text), " ")+" "
+		n := 0
+		for _, w := range q {
+			if strings.Contains(title, " "+w+" ") {
+				n += 3
+			} else if strings.Contains(text, " "+w+" ") {
+				n++
+			}
+		}
+		if n >= 2 && n > score {
+			best, score = chatTour{Name: t.Name, Title: cmp.Or(t.Title, t.Name)}, n
+		}
+	}
+	if score == 0 {
+		return nil
+	}
+	return []chatTour{best}
 }
 
 // withoutModel answers with the instructions found: their first step.
