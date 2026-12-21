@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	reasonr "github.com/tycheg/reasonr-compiler"
@@ -357,6 +358,11 @@ func (w *worker) loop(ctx context.Context) error {
 			t = &Test{TestResult: &reasonr.TestResult{Name: j.Test, Failures: []reasonr.Failure{{Kind: reasonr.FailFault, Message: "worker " + w.o.Name + ": " + err.Error()}}}}
 		}
 		if _, _, err := w.post(ctx, "/result", map[string]any{"job": j.ID, "worker": w.o.Name, "test": t}); err != nil {
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				// The coordinator closed: it had every result, this job's
+				// from the worker its lease went to after this one's expired.
+				return nil
+			}
 			return fmt.Errorf("coordinator: %w", err)
 		}
 		worked = true
