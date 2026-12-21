@@ -49,8 +49,10 @@ func Dir(name string) string {
 	return filepath.Join(Root(), name)
 }
 
-// auth is the authentication module the taxi example requires.
-const auth = "github.com/reasonr-lang/reasonr-auth"
+// authName is the authentication module the taxi example requires, by the
+// end of its path: the example may pin a version released under the
+// framework's old owner.
+const authName = "/reasonr-auth"
 
 // Modules is the REASONR_MODULES value for copies of models outside
 // engine/testdata: the taxi's authentication module is the replace
@@ -64,7 +66,7 @@ func Modules() string {
 	if err != nil {
 		panic("testmodels: " + err.Error())
 	}
-	section, version := "", ""
+	section, version, auth := "", "", ""
 	for _, line := range strings.Split(string(data), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -74,9 +76,10 @@ func Modules() string {
 			continue
 		}
 		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
-		if key != auth {
+		if !strings.HasSuffix(key, authName) {
 			continue
 		}
+		auth = key
 		value = strings.TrimSpace(value)
 		switch section {
 		case "replace":
