@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/egress"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // noGuard is the guard without a policy: everything goes through.

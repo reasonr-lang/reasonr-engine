@@ -6,9 +6,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // batcher is a consumer with batch delivery; fail — the batch is not

@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // JSONVersion is the version of the reasonrd test --format json report.

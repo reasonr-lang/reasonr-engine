@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/port"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestStores: put, stat and open by tenant; another tenant, a bad id and a

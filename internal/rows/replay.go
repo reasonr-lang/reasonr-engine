@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"slices"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/port"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/storekit"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 var _ kind.EventReader = (*Store)(nil)

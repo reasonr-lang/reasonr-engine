@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/engerr"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/engerr"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Screen data (RFC §22): one request per screen — the server runs the node

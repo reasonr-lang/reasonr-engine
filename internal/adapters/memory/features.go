@@ -4,9 +4,9 @@ import (
 	"context"
 	"slices"
 
-	"github.com/tycheg/reasonr-engine/internal/features"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/features"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 var (

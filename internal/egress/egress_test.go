@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 )
 
 const model = `role dispatcher

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
 )
 
 const model = `role admin

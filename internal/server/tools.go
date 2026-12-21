@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/internal/testrun/manual"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun/manual"
 )
 
 // toolsCommand is reasonrd mcp --dev [--config file] [--ui dir] [module]:

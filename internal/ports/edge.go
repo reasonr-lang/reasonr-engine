@@ -6,10 +6,10 @@ import (
 	"log/slog"
 	"net/url"
 
-	"github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Listener is a transport of incoming calls: HTTP, gRPC, TCP, UDP. It

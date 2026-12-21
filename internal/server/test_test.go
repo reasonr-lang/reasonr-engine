@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // TestTestWeb: --driver web in a binary without the web driver is a usage

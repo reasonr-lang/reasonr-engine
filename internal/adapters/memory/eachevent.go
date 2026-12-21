@@ -1,8 +1,8 @@
 package memory
 
 import (
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // EachEvent calls fn with every event of every entity of the tenant, its

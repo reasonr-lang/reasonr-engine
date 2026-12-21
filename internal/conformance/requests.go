@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // RunRequests runs the set of external requests waiting to be sent

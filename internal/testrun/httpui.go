@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // For UI drivers (web/driver, RFC §27.3): given, time offset and the

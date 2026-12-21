@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // TestImpactMutations checks test impact analysis (RFC §27.4): each

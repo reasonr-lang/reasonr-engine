@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // person is a people row with a personal value of the subject id.

@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
 )
 
 //go:embed checklist.html

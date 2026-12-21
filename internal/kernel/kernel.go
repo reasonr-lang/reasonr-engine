@@ -16,7 +16,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/tycheg/reasonr-engine/internal/filelink"
+	"github.com/reasonr-lang/reasonr-engine/internal/filelink"
 	"log/slog"
 	"slices"
 	"sort"
@@ -24,13 +24,13 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/engerr"
-	"github.com/tycheg/reasonr-engine/internal/entitycache"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/engerr"
+	"github.com/reasonr-lang/reasonr-engine/internal/entitycache"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Config holds the kernel's components and settings.

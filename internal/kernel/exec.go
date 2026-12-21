@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/storekit"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Command runs a command and commits its unit of work (RFC §30.6): on a

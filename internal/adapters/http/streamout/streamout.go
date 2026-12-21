@@ -19,8 +19,8 @@ import (
 	"strconv"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
 )
 
 // flushEvery is how many items go out before the answer is flushed.

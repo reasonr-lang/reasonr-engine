@@ -6,7 +6,7 @@ FUZZTIME ?= 20s
 # requires the auth module by version: make modules puts it into the module
 # cache. They read the models outside this module, and go test does not
 # recheck such files when it reuses a cached result: -count=1.
-COMPILER = $$($(GO) list -m -f '{{.Dir}}' github.com/tycheg/reasonr-compiler)
+COMPILER = $$($(GO) list -m -f '{{.Dir}}' github.com/reasonr-lang/reasonr-compiler)
 
 .PHONY: all check modules fmt-check vet lint test test-race bench fuzz scale update build install images api-diff
 
@@ -15,7 +15,7 @@ all: check
 check: fmt-check vet lint test
 
 modules:
-	$(GO) build -o bin/reasonr github.com/tycheg/reasonr-compiler/cmd/reasonr
+	$(GO) build -o bin/reasonr github.com/reasonr-lang/reasonr-compiler/cmd/reasonr
 	cd "$(COMPILER)/examples/taxi" && $(CURDIR)/bin/reasonr mod download
 
 fmt-check:

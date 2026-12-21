@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/tycheg/reasonr-engine/internal/kindreg"
-	"github.com/tycheg/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/kindreg"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
 )
 
 // RegisterKind registers an engine kind (engine: in engine.yaml); called

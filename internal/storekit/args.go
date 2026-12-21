@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Timer arguments (RFC §20): the store keeps them without personal values

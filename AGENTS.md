@@ -1,6 +1,6 @@
 # AGENTS.md — how an AI agent runs a ReasonR model on the engine
 
-The language, the work loop with `reasonr check` and the JSON format of diagnostics are in the compiler's [AGENTS.md](https://github.com/tycheg/reasonr-compiler/blob/main/AGENTS.md). This file is about running a model: acceptance tests, the HTTP API, MCP and tests through the UI.
+The language, the work loop with `reasonr check` and the JSON format of diagnostics are in the compiler's [AGENTS.md](https://github.com/reasonr-lang/reasonr-compiler/blob/main/AGENTS.md). This file is about running a model: acceptance tests, the HTTP API, MCP and tests through the UI.
 
 ## Acceptance tests
 

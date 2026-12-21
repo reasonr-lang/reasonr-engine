@@ -16,13 +16,13 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/features"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/testapi"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/features"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/testapi"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Feature flags in production (RFC §23.4): the flags of the models' code

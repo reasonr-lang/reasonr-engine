@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestCatalog: every metric has a unique name in the naming scheme, a

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/codecs/codecstest"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs/codecstest"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestRoundTrip: the arguments of every step of the example tests and the

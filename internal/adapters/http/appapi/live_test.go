@@ -10,16 +10,16 @@ import (
 	"testing/fstest"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/appapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/livehub"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // boardScreenModel is a screen with a live board.

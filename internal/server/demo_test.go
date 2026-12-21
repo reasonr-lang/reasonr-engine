@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // TestDemo: reasonrd demo list shows the bank demo scenarios, demo load

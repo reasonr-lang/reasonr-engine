@@ -9,11 +9,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tycheg/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/pii"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Sealed is an encrypted personal value of the field or parameter Field

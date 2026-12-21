@@ -3,11 +3,11 @@ package memory_test
 import (
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	"github.com/tycheg/reasonr-engine/internal/conformance"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	"github.com/reasonr-lang/reasonr-engine/internal/conformance"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/pii"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Port conformance tests on memory adapters — the reference for the others.

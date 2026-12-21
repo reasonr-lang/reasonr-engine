@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/bus"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/bus"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Received is a message read from the bus: Attributes are the CloudEvents

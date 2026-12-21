@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/tycheg/reasonr-engine/internal/plugins"
+	"github.com/reasonr-lang/reasonr-engine/internal/plugins"
 )
 
 // PluginMain is the main package of a binary plugin: the plugins of the

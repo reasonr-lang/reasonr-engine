@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/port/registry"
+	"github.com/reasonr-lang/reasonr-engine/port/registry"
 )
 
 // An engine kind's export (a plugin's) moves the data between engines:

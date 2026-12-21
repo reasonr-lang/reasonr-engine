@@ -10,11 +10,11 @@ import (
 	"sort"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/pii"
+	"github.com/reasonr-lang/reasonr-engine/internal/storekit"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // A store snapshot: the state of a memory store at a position. It is

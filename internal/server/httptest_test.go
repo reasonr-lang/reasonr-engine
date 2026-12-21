@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // TestScenariosHTTP: the RFC example tests pass through the HTTP API on

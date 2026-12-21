@@ -10,15 +10,15 @@ import (
 	"testing/fstest"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	"github.com/tycheg/reasonr-engine/internal/entitycache"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
-	"github.com/tycheg/reasonr-engine/port/flags"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	"github.com/reasonr-lang/reasonr-engine/internal/entitycache"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port/flags"
 )
 
 const cacheModel = `role admin

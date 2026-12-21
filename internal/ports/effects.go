@@ -1,6 +1,6 @@
 package ports
 
-import "github.com/tycheg/reasonr-engine/port"
+import "github.com/reasonr-lang/reasonr-engine/port"
 
 // RequestSigner signs the engine's requests to the integration service
 // (RFC §18): a JWT the service checks with the engine's public keys

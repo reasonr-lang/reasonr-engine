@@ -3,8 +3,8 @@ package kindcore
 import (
 	"context"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Catalog holds the model schemas of data tenants: adapters encode

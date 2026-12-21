@@ -9,8 +9,8 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/tycheg/reasonr-engine/internal/entitycache"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/entitycache"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Process reads the process's own metrics at each scrape: goroutines, the

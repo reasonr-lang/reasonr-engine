@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/conformance"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/conformance"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // Tests of the in-memory engine: the event store, identifiers by Seed,

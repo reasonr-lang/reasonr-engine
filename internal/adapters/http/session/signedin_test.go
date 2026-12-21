@@ -5,14 +5,14 @@ import (
 	"net/http"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/session"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestSignedIn: after a sign-in the engine calls Auth.User.SignedIn as the

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // NewMCPDriver is the mcp driver (RFC §31.3.2): like api, but model

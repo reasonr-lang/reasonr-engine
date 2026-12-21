@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // TestGrantable: the manifest offers ScopeInput the scopes a role may

@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/rows"
-	"github.com/tycheg/reasonr-engine/port"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/rows"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // contextMain is the main store of bounded contexts with stores of their

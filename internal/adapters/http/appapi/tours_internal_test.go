@@ -3,7 +3,7 @@ package appapi
 import (
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // TestTourReceipt: a tour receipt names one of the app's tours and a step

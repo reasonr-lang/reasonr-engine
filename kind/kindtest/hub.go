@@ -1,9 +1,9 @@
 package kindtest
 
 import (
-	"github.com/tycheg/reasonr-engine/internal/hub"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/hub"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // LinkHub is the engine's notification hub over a link between instances

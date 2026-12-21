@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // s3Store is the store of the S3-compatible service in REASONR_TEST_S3

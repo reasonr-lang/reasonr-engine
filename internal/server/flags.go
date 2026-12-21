@@ -8,7 +8,7 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/tycheg/reasonr-engine/port/flags"
+	"github.com/reasonr-lang/reasonr-engine/port/flags"
 )
 
 // applyEnvFlags applies REASONR_FLAGS (compiler plan 0056); a name no flag

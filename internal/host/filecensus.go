@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // CensusEvery is how often the files the rows reference are counted

@@ -1,8 +1,8 @@
 package kernel
 
 import (
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/ports"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 )
 
 // uniqueError is the business error from IndexInfo.Error of the violated

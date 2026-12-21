@@ -2,16 +2,16 @@ package builtin
 
 import (
 	"context"
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/appapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/telemetry"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
 )
 
 func TestLocalKMS(t *testing.T) {

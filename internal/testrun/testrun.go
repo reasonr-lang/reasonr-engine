@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // Options are the run settings.

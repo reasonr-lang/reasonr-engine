@@ -20,13 +20,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/bus"
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/registry"
-	"github.com/tycheg/reasonr-engine/internal/servertest"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/bus"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/servertest"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // platformBus is a platform's own bus adapter, registered the way a
@@ -127,7 +127,7 @@ func TestPlatform(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ui, "index.html"), []byte(index), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The build manifest of @tycheg/reasonr-vite: the standard catalog and
+	// The build manifest of @reasonr/vite: the standard catalog and
 	// the model's own primitive.
 	if err := os.WriteFile(filepath.Join(ui, "reasonr-ui.json"), []byte(`{"std": true, "primitives": ["Tag"]}`), 0o644); err != nil {
 		t.Fatal(err)

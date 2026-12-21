@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // Fuzzing the VM and the engine: the models of the FuzzLower corpus and of

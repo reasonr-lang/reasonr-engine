@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 // TestWorkers: a run through a coordinator and three workers gives the same

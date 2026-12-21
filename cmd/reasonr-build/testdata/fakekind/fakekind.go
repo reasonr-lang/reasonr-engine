@@ -3,6 +3,6 @@
 // built from the engine alone runs a model.
 package fakekind
 
-import "github.com/tycheg/reasonr-engine/kind/kindtest"
+import "github.com/reasonr-lang/reasonr-engine/kind/kindtest"
 
 func init() { kindtest.UseKind() }

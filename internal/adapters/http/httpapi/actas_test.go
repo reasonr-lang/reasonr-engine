@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
 )
 
 // TestWSActAs: a browser names the actor a WebSocket acts as in a

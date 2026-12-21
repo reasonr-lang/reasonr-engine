@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/perf"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/perf"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 // perfCommand is reasonrd perf smoke|load|capacity|stress|spike|soak|

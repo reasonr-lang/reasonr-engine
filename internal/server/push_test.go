@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/push"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/push"
 )
 
 const pushModel = `role push

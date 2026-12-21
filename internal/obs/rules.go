@@ -85,7 +85,7 @@ func RulesYAML(alerts []Alert) string {
 }
 
 // RunbookURL is where the runbooks are published.
-var RunbookURL = "https://github.com/tycheg/reasonr-docs/blob/main/03-engine/runbooks.md#"
+var RunbookURL = "https://github.com/reasonr-lang/reasonr-docs/blob/main/03-engine/runbooks.md#"
 
 // Alert is a Prometheus alerting rule with its runbook.
 type Alert struct {

@@ -19,10 +19,10 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/egress"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Assistant is the apps' assistant at POST /assistant (compiler plan 0045,

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/rows"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/rows"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The usage of the program (compiler plan 0051, G6): every process records

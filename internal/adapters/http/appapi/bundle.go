@@ -3,7 +3,7 @@ package appapi
 import (
 	"io/fs"
 
-	"github.com/tycheg/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
 )
 
 // defaultBundle is the web runtime build served at /ui/ when ingress.ui has

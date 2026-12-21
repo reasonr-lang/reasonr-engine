@@ -6,7 +6,7 @@ package config
 import (
 	"fmt"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The settings node is the contract's (port.Node): engine.yaml is a tree

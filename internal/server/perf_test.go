@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/perf"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/perf"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // TestPerf: reasonrd perf smoke on a test mode server — a false then check

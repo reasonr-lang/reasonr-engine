@@ -3,7 +3,7 @@ package entitycache
 import (
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // TestCache: the read–change race — a read older than a known change is

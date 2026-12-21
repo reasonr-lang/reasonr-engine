@@ -10,4 +10,4 @@ use (
 	./port
 )
 
-replace github.com/tycheg/reasonr-engine/port v0.3.0 => ./port
+replace github.com/reasonr-lang/reasonr-engine/port v0.3.0 => ./port

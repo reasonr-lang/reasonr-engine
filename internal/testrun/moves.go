@@ -4,8 +4,8 @@ import (
 	"strings"
 	"sync"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
 )
 
 // moves collects the transitions of state machines the tests went through

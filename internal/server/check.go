@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
 
-	"github.com/tycheg/reasonr-engine/internal/check"
+	"github.com/reasonr-lang/reasonr-engine/internal/check"
 )
 
 // checkCommand is reasonrd check (RFC §30–31): it checks engine.yaml

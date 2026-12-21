@@ -17,15 +17,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/internal/filelink"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/kindreg"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/testhold"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/port"
-	plugin "github.com/tycheg/reasonr-engine/port/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/egress"
+	"github.com/reasonr-lang/reasonr-engine/internal/filelink"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/kindreg"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
+	"github.com/reasonr-lang/reasonr-engine/port"
+	plugin "github.com/reasonr-lang/reasonr-engine/port/registry"
 )
 
 // Deps are the shared dependencies of factories.

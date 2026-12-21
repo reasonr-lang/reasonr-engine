@@ -27,9 +27,9 @@ import (
 	"time"
 	"weak"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // DefaultSize is the cache's size by default: 256 MB.

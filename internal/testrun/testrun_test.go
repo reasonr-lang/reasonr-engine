@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/golden"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/golden"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 func load(t testing.TB, dir, tenant string) *reasonr.Model {

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Basis** | [RFC-0001](https://github.com/tycheg/reasonr-docs/blob/main/06-specification/rfc/README.md), stage 5 of the implementation plan (§38): "Kafka, the integration service", criterion — the end-to-end taxi scenario with stubs; RFC §13 (notifications), §15 (timers), §18 (external systems), §27 (scenario tests), §31 (the bus, the integration service); stage E4 of the engine plan ([0003-engine.md](0003-engine.md)); decision 11 of the personal data plan ([0004-personal-data.md](0004-personal-data.md)) |
+| **Basis** | [RFC-0001](https://github.com/reasonr-lang/reasonr-docs/blob/main/06-specification/rfc/README.md), stage 5 of the implementation plan (§38): "Kafka, the integration service", criterion — the end-to-end taxi scenario with stubs; RFC §13 (notifications), §15 (timers), §18 (external systems), §27 (scenario tests), §31 (the bus, the integration service); stage E4 of the engine plan ([0003-engine.md](0003-engine.md)); decision 11 of the personal data plan ([0004-personal-data.md](0004-personal-data.md)) |
 | **Status** | Approved 2026-10-05 with the decisions of [§2](#2-decisions-to-approve); a revision of decisions 1, 2, 13 and the new decisions 17–22 — 2026-10-06 ([§2.1](#21-revision-2026-10-06)). Done; progress — [0005-integrations-progress.md](0005-integrations-progress.md) |
 | **Date** | 2026-10-05 |
 | **Implementation language** | Go 1.23+; the first bus adapter is Kafka on `github.com/twmb/franz-go` in a separate module `adapters/kafka`; JWT — `edge/auth` (verification exists, signing is added) |

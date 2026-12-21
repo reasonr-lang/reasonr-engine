@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // coordinate is reasonrd test --serve: "model test × drivers" jobs in the

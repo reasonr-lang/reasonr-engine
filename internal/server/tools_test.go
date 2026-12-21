@@ -12,7 +12,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	plugin "github.com/tycheg/reasonr-engine/port/registry"
+	plugin "github.com/reasonr-lang/reasonr-engine/port/registry"
 )
 
 // TestTools is reasonrd mcp --dev: an agent formats and checks a model,

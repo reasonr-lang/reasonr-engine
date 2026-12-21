@@ -23,7 +23,7 @@ func Root() string {
 // examples is the examples directory of the compiler module the engine
 // requires: the workspace directory here, the module cache in a copy.
 var examples = sync.OnceValues(func() (string, error) {
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/tycheg/reasonr-compiler").Output()
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/reasonr-lang/reasonr-compiler").Output()
 	if err != nil {
 		return "", err
 	}
@@ -50,7 +50,7 @@ func Dir(name string) string {
 }
 
 // auth is the authentication module the taxi example requires.
-const auth = "github.com/tycheg/reasonr-auth"
+const auth = "github.com/reasonr-lang/reasonr-auth"
 
 // Modules is the REASONR_MODULES value for copies of models outside
 // engine/testdata: the taxi's authentication module is the replace

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // testText: a word search over an @text index (compiler plan 0026): every

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/livehub"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Live screens (compiler plan 0049, T4): GET /app/{app}/{screen} with

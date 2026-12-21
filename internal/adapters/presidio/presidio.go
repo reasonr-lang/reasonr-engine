@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/egress"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 )
 
 // Entities are Presidio's entities of each kind of the policy.

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The operator's commands (compiler plan 0051, G3): reasonrd entity

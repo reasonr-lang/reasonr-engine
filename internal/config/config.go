@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
 )
 
 // Config is the engine configuration. Component settings are nodes: the

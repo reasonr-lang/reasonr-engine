@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // Env is what the core lacks: a UI driver and a test mode server.
@@ -303,16 +303,16 @@ func parseDrivers(list string, env Env, stderr io.Writer) ([]string, int) {
 			fmt.Fprintf(stderr, "reasonr: driver %s is given twice\n", d)
 			return nil, 2
 		case d == "mobile" && env.Mobile == nil:
-			fmt.Fprintln(stderr, "reasonr: --driver mobile needs a binary that links the mobile driver (github.com/tycheg/reasonr-mobile/driver), as reasonrd does")
+			fmt.Fprintln(stderr, "reasonr: --driver mobile needs a binary that links the mobile driver (github.com/reasonr-lang/reasonr-mobile/driver), as reasonrd does")
 			return nil, 2
 		case d == "manual" && env.Manual == nil:
 			fmt.Fprintln(stderr, "reasonr: this binary has no manual driver")
 			return nil, 2
 		case d == "desktop" && env.Desktop == nil:
-			fmt.Fprintln(stderr, "reasonr: --driver desktop needs a binary that links the web driver (github.com/tycheg/reasonr-web/driver), as reasonrd does")
+			fmt.Fprintln(stderr, "reasonr: --driver desktop needs a binary that links the web driver (github.com/reasonr-lang/reasonr-web/driver), as reasonrd does")
 			return nil, 2
 		case d == "web" && env.Web == nil:
-			fmt.Fprintln(stderr, "reasonr: --driver web needs a binary that links the web driver (github.com/tycheg/reasonr-web/driver), as reasonrd does")
+			fmt.Fprintln(stderr, "reasonr: --driver web needs a binary that links the web driver (github.com/reasonr-lang/reasonr-web/driver), as reasonrd does")
 			return nil, 2
 		}
 		out = append(out, d)

@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // Encoding a value without a schema: the kind, the type number, a scalar or

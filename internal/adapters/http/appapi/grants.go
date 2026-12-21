@@ -3,9 +3,9 @@ package appapi
 import (
 	"slices"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/acting"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/acting"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // What the UI hides beyond access (compiler plans 0029 and 0031): the

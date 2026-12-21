@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Basis** | [Roadmap](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md), §1 (tests: affected, demos, workers, manual runs) |
+| **Basis** | [Roadmap](https://github.com/reasonr-lang/reasonr-compiler/blob/main/docs/roadmap.md), §1 (tests: affected, demos, workers, manual runs) |
 | **Status** | Implemented 2026-11-13 (§7; the deviations are there too). Done |
 | **Branch** | `demo-data` |
 | **Note** | Paths and RFC section numbers are those of the time (the repository `tycheg/reasonr` before the split) |

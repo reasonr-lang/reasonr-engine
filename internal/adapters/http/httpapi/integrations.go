@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // integrationsOpenAPI is GET /openapi/integrations.json: the integration

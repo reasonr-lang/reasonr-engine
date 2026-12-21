@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // The external API contract (RFC §31.3.1): outside test mode /api exposes
