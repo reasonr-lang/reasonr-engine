@@ -204,7 +204,7 @@ var Catalog = []Def{
 		Help:   "Reads by identifier the entity cache did not have: the store read them.",
 		ReadBy: "dashboard Processes (the cache's share of reads)"},
 	{Name: CacheBytes, Kind: Gauge, Area: "Processes",
-		Help:   "Bytes in the entity cache (stateless.cache, replicated.cache).",
+		Help:   "Bytes in the entity cache (the engine kind's cache setting).",
 		ReadBy: "dashboard Processes"},
 	{Name: CacheDroppedTotal, Kind: Counter, Area: "Processes",
 		Help: "Records that left the entity cache by reason: change, conflict, stale, forget, epoch, size.", Labels: []string{"reason"},
