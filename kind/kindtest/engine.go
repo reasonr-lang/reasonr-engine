@@ -63,6 +63,7 @@ func Start(t testing.TB, yaml string, m reasonr.Interpreter) *Engine {
 
 // NewHost is the host of a stateless engine in memory that does not run:
 // what a kind's parts are built with in tests.
+//
 //deadcode:keep an engine kind's API, called outside the release's public modules
 func NewHost(t testing.TB) kind.Host {
 	t.Helper()

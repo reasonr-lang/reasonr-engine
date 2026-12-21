@@ -231,6 +231,7 @@ var Catalog = []Def{
 
 // Extend adds an engine kind's or an adapter's metrics to the catalog;
 // a name already there is not added again.
+//
 //deadcode:keep an engine kind's API, called outside the release's public modules
 func Extend(defs ...Def) {
 	for _, d := range defs {

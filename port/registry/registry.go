@@ -101,6 +101,7 @@ func RegisterKMS(typ string, f KMSFactory) { register(reg.KMS, "KMS", typ, f) }
 
 // RegisterCodec registers a codec by its name (codec: in engine.yaml) and
 // media type (Content-Type and Accept).
+//
 //deadcode:keep an adapter's API, a codec registers itself from its module's init
 func RegisterCodec(c port.Codec) { register(reg.Codecs, "codec", c.Name(), c) }
 

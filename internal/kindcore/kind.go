@@ -88,6 +88,7 @@ func (c *Config) Projection(name string) (store, key string, explicit bool) {
 }
 
 // configOf is the view of a loaded engine.yaml.
+//
 //deadcode:keep an engine kind's API, called outside the release's public modules
 func configOf(c *config.Config) *Config {
 	return &Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts, ContextMain: c.ContextMain, ContextStores: c.ContextStores,
@@ -95,6 +96,7 @@ func configOf(c *config.Config) *Config {
 }
 
 // LoadConfig reads engine.yaml; DecodeConfig decodes its text.
+//
 //deadcode:keep an engine kind's API, called outside the release's public modules
 func LoadConfig(path string) (*Config, error) {
 	c, err := config.Load(path)
