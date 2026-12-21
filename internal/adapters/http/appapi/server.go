@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -523,6 +524,10 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, q *req) {
 			known = rc.Name == "app" || contains(q.app.Screens, rc.Name)
 		case "error", "notification":
 			known = rc.Name != "" && len(rc.Name) <= 64
+		case "tour":
+			// A tour's step reached, or the tour done or skipped
+			// (compiler plan 0059): Tour#3, Tour#done, Tour#skipped.
+			known = tourReceipt(q.model.UI(), q.app.Name, rc.Name)
 		}
 		if !known || s.receipts == nil {
 			continue // a name the app does not have is not counted: the labels stay the model's
@@ -533,4 +538,24 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tourReceipt reports whether a tour receipt's name is one of the app's
+// tours: its name and a step's number, done or skipped.
+func tourReceipt(ui *reasonr.UI, app, name string) bool {
+	tour, what, ok := strings.Cut(name, "#")
+	if !ok {
+		return false
+	}
+	for _, t := range ui.Tours {
+		if t.App != app || t.Name != tour {
+			continue
+		}
+		if what == "done" || what == "skipped" {
+			return true
+		}
+		n, err := strconv.Atoi(what)
+		return err == nil && n >= 1 && n <= len(t.Steps)
+	}
+	return false
 }
