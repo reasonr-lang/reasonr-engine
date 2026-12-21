@@ -546,6 +546,13 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	hub := nhub
 	changes, _ := nhub.(port.ChangeFeed) // the change feed of every instance (plans 0027, 0029)
 	deps.Changes = changes
+	// The kernel caches what other instances' commits change (the grants,
+	// the entity cache of compiler plan 0058) only when the feed brings
+	// them: a hub between the instances, or the one process of test mode.
+	kernelChanges := changes
+	if link == nil && !opts.Test {
+		kernelChanges = nil
+	}
 	featureHub, _ := hub.(ports.FeatureHub)  // before the test mode wrapper
 	if fh, ok := hub.(ports.ForgetHub); ok { // drop cached keys on messages of other instances
 		for _, st := range stores {
@@ -646,7 +653,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		Retries: cfg.Limits.Retries, ConsistencyWait: cfg.Limits.ConsistencyWait, IdempotencyTTL: cfg.Limits.IdempotencyTTL,
 		AnalyticsPage: cfg.Limits.AnalyticsPage, AnalyticsStream: cfg.Limits.AnalyticsStream,
 		Logger: log, Metrics: metrics, Tracer: e.Tracer, SLO: cfg.SLO, FanoutRate: cfg.FanoutRate, ContextMain: cfg.ContextMain, ContextPlace: e.contextPlace(), JournalCalls: e.calls != nil, OnRequests: onRequests, Features: e.Features, Contexts: cfg.Contexts,
-		Files: deps.Files, FileLinks: deps.FileLinks, Changes: changes,
+		Files: deps.Files, FileLinks: deps.FileLinks, Changes: kernelChanges,
 	}
 	if e.Requests != nil {
 		kc.External = newExternals(e.Requests.Default, e.Requests.Systems)
