@@ -80,6 +80,14 @@ func testWorkers(t *testing.T, model string) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				if i == 0 { // one as reasonrd test-worker
+					var out, errOut bytes.Buffer
+					if code := Run(context.Background(), []string{"test-worker", "--coordinator", coord, "--name", "w0", "--slots", "2"}, &out, &errOut); code != 0 ||
+						!strings.Contains(out.String(), "worker w0: no more jobs") {
+						t.Errorf("reasonrd test-worker: %d %s%s", code, out.String(), errOut.String())
+					}
+					return
+				}
 				err := testrun.Work(context.Background(), testrun.WorkerOptions{Coordinator: coord, Name: fmt.Sprintf("w%d", i),
 					Slots: 2, Drivers: []string{"memory", "api"}, Env: testrun.Env{Serve: serveTest}})
 				if err != nil {
