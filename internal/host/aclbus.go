@@ -1,6 +1,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -68,7 +69,9 @@ func (e *Engine) reactors(reactors []string) []string {
 // receiveACL reads the remote contexts' events from the bus until ctx is
 // done and runs this process's reactions to them.
 func (e *Engine) receiveACL(ctx context.Context, k kind.Kernel) error {
-	topics := e.aclTopics(e.busTemplate)
+	// The topics the events are published to: by the bus's template, else
+	// the default one (bus.Prepare).
+	topics := e.aclTopics(cmp.Or(e.busTemplate, bus.DefaultTopic))
 	if len(topics) == 0 {
 		return nil
 	}
