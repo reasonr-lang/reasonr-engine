@@ -61,14 +61,19 @@ func TestTopicsCommand(t *testing.T) {
 // and opened again when it stops being; its value reads the same.
 func TestMigratePersonal(t *testing.T) {
 	dir := t.TempDir()
-	model := func(sensitive bool) {
+	// model writes the client with its phone field named field, @sensitive
+	// or not, renamed from was ("" — not renamed).
+	model := func(sensitive bool, field, was string) {
 		mark := map[bool]string{true: "@sensitive ", false: ""}[sensitive]
-		src := "role clerk\n\naggregate Client\n  id uuid\n  " + mark + "phone string?\n\n  @mcp(hidden)\n  command(clerk) Join(" + mark + "number string)\n    joined(number: number)\n\n  event joined(" + mark + "number string?)\n    phone = number\n"
+		if was != "" {
+			mark += "@was(" + was + ") "
+		}
+		src := "role clerk\n\naggregate Client\n  id uuid\n  " + mark + field + " string?\n\n  @mcp(hidden)\n  command(clerk) Join(number string)\n    joined(number: number)\n\n  event joined(" + map[bool]string{true: "@sensitive ", false: ""}[sensitive] + "number string?)\n    " + field + " = number\n"
 		if err := os.WriteFile(filepath.Join(dir, "m.rr"), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	model(false)
+	model(false, "phone", "")
 	e := newEnv(t, dir, "")
 	const c1 = "00000000-0000-4000-8000-0000000000c1"
 	e.ok("call", "--role", "clerk", "Client:"+c1+".Join", `{"number": "+15550100"}`)
@@ -80,17 +85,24 @@ func TestMigratePersonal(t *testing.T) {
 	if _, err := e.store.Trim(t.Context(), 1, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	model(true)
+	model(true, "phone", "")
 	e.fails(1, "E1109", "migrate")
 	e.ok("migrate", "--stopped")
 	if strings.Contains(string(e.store.Dump()), "+15550100") {
 		t.Fatal("the field became @sensitive and the store keeps it in the clear")
 	}
 	has(t, e.ok("query", "[Client].limit(5)"), `"phone":"+15550100"`)
-	model(false)
+	// renamed, it is sealed again under its new name
+	model(true, "mobile", "phone")
+	e.ok("migrate", "--stopped")
+	if strings.Contains(string(e.store.Dump()), "+15550100") {
+		t.Fatal("the renamed field is in the clear")
+	}
+	has(t, e.ok("query", "[Client].limit(5)"), `"mobile":"+15550100"`)
+	model(false, "mobile", "")
 	e.ok("migrate", "--stopped")
 	if !strings.Contains(string(e.store.Dump()), "+15550100") {
 		t.Fatal("the field stopped being @sensitive and is still sealed")
 	}
-	has(t, e.ok("query", "[Client].limit(5)"), `"phone":"+15550100"`)
+	has(t, e.ok("query", "[Client].limit(5)"), `"mobile":"+15550100"`)
 }
