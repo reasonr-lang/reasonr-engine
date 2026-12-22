@@ -296,13 +296,27 @@ func (e *Engine) CallAs(ctx context.Context, o CallOptions) (string, error) {
 		}
 		return fmt.Sprintf(`{"status":"accepted","position":%d}`, res.Position), nil
 	case reasonr.MethodQuery:
-		out, err := e.Executor.Query(ctx, &kind.QueryRequest{Tenant: o.Tenant, Call: reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: a, Caller: caller, Now: time.Now().UTC()}})
+		call := reasonr.QueryCall{Type: ti.Ref, Query: mi.Ref, Args: args, Arena: a, Caller: caller, Now: time.Now().UTC()}
+		// A stream's items, a line each, as the API answers by default
+		// (NDJSON).
+		var lines []string
+		if mi.Stream && mi.Result != nil {
+			call.Stream = func(ia *reasonr.Arena, item reasonr.Value) error {
+				b, err := vals.Append(nil, ia, *mi.Result, item)
+				lines = append(lines, string(b))
+				return err
+			}
+		}
+		out, err := e.Executor.Query(ctx, &kind.QueryRequest{Tenant: o.Tenant, Call: call})
 		if err != nil {
 			return "", err
 		}
 		defer out.Release()
 		if len(out.Errors) > 0 {
 			return businessErrors(out.Errors), nil
+		}
+		if call.Stream != nil {
+			return strings.Join(lines, "\n"), nil
 		}
 		if mi.Result == nil {
 			return "null", nil

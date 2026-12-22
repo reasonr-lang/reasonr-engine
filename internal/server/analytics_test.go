@@ -53,6 +53,11 @@ func TestAnalyticsCommands(t *testing.T) {
 	}
 	has(t, e.ok("analytics", "move", "--tenant", "default", "--to", "main", "--drop-old"), "its rows in main dropped")
 	has(t, e.ok("call", "--role", "admin", "Ride.All"), `"rides":3`)
+	// a stream's items, a line each
+	export := e.ok("call", "--role", "admin", "Ride.Export")
+	if strings.Count(export, "\n") != 2 || !strings.Contains(export, `"classCode":"economy"`) {
+		t.Fatalf("a stream through reasonrd call: %q", export)
+	}
 	has(t, e.ok("analytics", "check"), "the rollups equal the rows")
 	e.fails(1, "gives no BI users", "analytics", "bi", "--tenant", "default", "--out", filepath.Join(e.dir, "bi"))
 	e.fails(2, "analytics rebuild --config", "analytics")
