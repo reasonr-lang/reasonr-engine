@@ -70,6 +70,14 @@ type Coordinator interface {
 	Resurrect(ctx context.Context, d DeadLetter) error
 }
 
+// CursorLister is a Coordinator that lists its cursors by a prefix of
+// their consumers' names: the training tenants' days, which the engine
+// sweeps once a day (compiler plan 0059, R3). Optional: a coordinator
+// without it keeps a person's last training tenant until they train again.
+type CursorLister interface {
+	Cursors(ctx context.Context, prefix string) (map[string]Position, error)
+}
+
 // DeadLetter is an undelivered effect.
 type DeadLetter struct {
 	Consumer string

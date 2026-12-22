@@ -67,6 +67,7 @@ var (
 	_ port.EventLog         = (*Store)(nil)
 	_ port.KeyStore         = (*Store)(nil)
 	_ port.Coordinator      = (*Store)(nil)
+	_ port.CursorLister     = (*Store)(nil)
 )
 
 // New is an empty store.
@@ -590,4 +591,9 @@ func (s *Store) DropTenant(_ context.Context, tenant port.Tenant) error {
 	delete(s.analytics, tenant)
 	delete(s.applied, tenant)
 	return nil
+}
+
+// Cursors lists the memory coordinator's cursors by a prefix (port.CursorLister).
+func (s *Store) Cursors(ctx context.Context, prefix string) (map[string]port.Position, error) {
+	return s.Coordinator.(port.CursorLister).Cursors(ctx, prefix)
 }

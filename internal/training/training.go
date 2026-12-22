@@ -8,7 +8,8 @@
 // knows whom it admits without a registry; the day the person's tenant was
 // filled is a cursor of the main store's coordinator, and its lease lets
 // one process fill it. A person's tenant of an earlier day is dropped when
-// they train again.
+// they train again, or by the sweep after the day's reset (Sweep), which
+// reads those cursors.
 package training
 
 import (
@@ -122,7 +123,7 @@ func (ts *Tenants) Ensure(ctx context.Context, home port.Tenant, person, scenari
 	key := Key(home, person)
 	day := Day(ts.now(), ts.Reset, ts.Zone)
 	t := Name(home, key, day)
-	cursor := "training:" + string(home) + ":" + key
+	cursor := cursorPrefix + string(home) + ":" + key
 	// One fill a process: the others wait for it.
 	for {
 		ts.mu.Lock()
@@ -193,6 +194,87 @@ func (ts *Tenants) Ensure(ctx context.Context, home port.Tenant, person, scenari
 		case <-time.After(500 * time.Millisecond):
 		case <-ctx.Done():
 			return "", ctx.Err()
+		}
+	}
+}
+
+// cursorPrefix begins each person's cursor: training:<home>:<key>.
+const cursorPrefix = "training:"
+
+// SweepTTL is the sweep's lease: one process sweeps at a time.
+const SweepTTL = 10 * time.Minute
+
+// ErrNoList: the coordinator does not list its cursors (port.CursorLister).
+var ErrNoList = errors.New("the main store's coordinator does not list its cursors: a training tenant stays until its person trains again")
+
+// Sweep drops the training tenants of the days before today, a person's
+// who did not come back too; dropped is how many. Each is dropped under
+// its person's fill lease, so a fill of today's running at the same time
+// keeps its cursor. One process sweeps at a time (its lease).
+func (ts *Tenants) Sweep(ctx context.Context) (dropped int, err error) {
+	coord := ts.Coord()
+	l, ok := coord.(port.CursorLister)
+	if !ok {
+		return 0, ErrNoList
+	}
+	if ok, err := coord.Acquire(ctx, "training-sweep", ts.Holder, ts.now(), SweepTTL); err != nil || !ok {
+		return 0, err
+	}
+	cursors, err := l.Cursors(ctx, cursorPrefix)
+	if err != nil {
+		return 0, err
+	}
+	today := Day(ts.now(), ts.Reset, ts.Zone)
+	for c, pos := range cursors {
+		if pos == 0 || int(pos) >= today {
+			continue
+		}
+		rest := strings.TrimPrefix(c, cursorPrefix)
+		i := strings.LastIndexByte(rest, ':')
+		if i <= 0 {
+			continue
+		}
+		home, key := port.Tenant(rest[:i]), rest[i+1:]
+		ok, err := coord.Acquire(ctx, "training-fill:"+string(Name(home, key, today)), ts.Holder, ts.now(), FillTTL)
+		if err != nil {
+			return dropped, err
+		}
+		if !ok {
+			continue // today's is being filled: its fill drops the old one
+		}
+		if now, err := coord.Cursor(ctx, c); err != nil || now != pos {
+			continue
+		}
+		if err := ts.Drop(ctx, Name(home, key, int(pos))); err != nil {
+			return dropped, fmt.Errorf("the training tenant of %s of %d: %w", home, pos, err)
+		}
+		if err := coord.SetCursor(ctx, c, 0); err != nil {
+			return dropped, err
+		}
+		dropped++
+	}
+	return dropped, nil
+}
+
+// Sweeping sweeps every period until ctx ends; log says what it dropped.
+func (ts *Tenants) Sweeping(ctx context.Context, period time.Duration, log func(dropped int, err error)) {
+	t := time.NewTicker(period)
+	defer t.Stop()
+	for {
+		n, err := ts.Sweep(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if log != nil && (n > 0 || err != nil) {
+			log(n, err)
+		}
+		if errors.Is(err, ErrNoList) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }

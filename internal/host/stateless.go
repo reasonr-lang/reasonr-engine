@@ -813,6 +813,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if e.Edge.PeerTLS, err = peerTLS(cfg.ContextPeerCA); err != nil {
 		return nil, err
 	}
+	e.sweepTraining()
 	return e, nil
 }
 
@@ -1775,6 +1776,34 @@ func (e *Engine) buildTraining(cfg *config.Config, programs *kernel.Programs, op
 	}
 	return nil
 }
+
+// sweepTraining drops the training tenants of the days before, a person's
+// who did not come back too, after the reset: each process looks every
+// quarter of an hour, one sweeps (its lease). It starts once the stores
+// are, whose coordinator keeps the days.
+func (e *Engine) sweepTraining() {
+	if e.training == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go e.training.Sweeping(ctx, SweepPeriod, func(n int, err error) {
+		if err != nil {
+			e.Log.Warn("the training tenants' sweep", "error", err.Error())
+			return
+		}
+		e.Log.Info("the training tenants of the days before dropped", "tenants", n)
+	})
+	e.closer(closeFunc(func() error { cancel(); return nil }))
+}
+
+// SweepPeriod is how often a process looks for the training tenants of
+// the days before.
+var SweepPeriod = 15 * time.Minute
+
+// closeFunc is a function as a port.Closer.
+type closeFunc func() error
+
+func (f closeFunc) Close() error { return f() }
 
 // dropTenant drops a tenant's data from every store.
 func (e *Engine) dropTenant(ctx context.Context, t port.Tenant) error {

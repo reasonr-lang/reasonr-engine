@@ -121,3 +121,74 @@ func TestEnsure(t *testing.T) {
 		t.Error("a training tenant's own training tenant")
 	}
 }
+
+// noList is a coordinator that does not list its cursors.
+type noList struct{ port.Coordinator }
+
+// TestSweep: after the reset the tenants of the days before go, a person's
+// who did not come back too, once; today's stays; a fill of today's held
+// by another process keeps its old tenant for that fill; a coordinator
+// that cannot list its cursors says so, and Sweeping stops.
+func TestSweep(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	coord := memory.NewCoordinator()
+	var dropped []port.Tenant
+	ts := &Tenants{Reset: 4 * time.Hour, Zone: time.UTC, Coord: func() port.Coordinator { return coord }, Holder: "p1",
+		Now:  func() time.Time { return now },
+		Fill: func(context.Context, port.Tenant, port.Tenant, string) error { return nil },
+		Drop: func(_ context.Context, tenant port.Tenant) error { dropped = append(dropped, tenant); return nil },
+	}
+	ctx := context.Background()
+	ann, err := ts.Ensure(ctx, "office", "Staff:ann", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := ts.Ensure(ctx, "office", "Staff:bob", "")
+	if n, err := ts.Sweep(ctx); err != nil || n != 0 {
+		t.Fatalf("the same day: %d %v", n, err)
+	}
+	// The next day after the reset: Bob trains again, Ann does not come back.
+	now = now.Add(24 * time.Hour)
+	if _, err := ts.Ensure(ctx, "office", "Staff:bob", ""); err != nil {
+		t.Fatal(err)
+	}
+	dropped = nil
+	// Another process holds Ann's fill of today: her old tenant waits for it.
+	ann2 := Name("office", Key("office", "Staff:ann"), Day(now, ts.Reset, ts.Zone))
+	if ok, _ := coord.Acquire(ctx, "training-fill:"+string(ann2), "p2", now, FillTTL); !ok {
+		t.Fatal("p2's lease")
+	}
+	if n, err := ts.Sweep(ctx); err != nil || n != 0 {
+		t.Fatalf("Ann's fill held: %d %v", n, err)
+	}
+	now = now.Add(FillTTL + SweepTTL)
+	if n, err := ts.Sweep(ctx); err != nil || n != 1 || len(dropped) != 1 || dropped[0] != ann {
+		t.Fatalf("the sweep: %d %v %v (Bob's was %s)", n, err, dropped, bob)
+	}
+	if n, _ := ts.Sweep(ctx); n != 0 {
+		t.Fatalf("again: %d", n)
+	}
+	// Another process sweeps, once this one's lease ends: this one waits for its.
+	now = now.Add(SweepTTL + time.Second)
+	if ok, _ := coord.Acquire(ctx, "training-sweep", "p2", now, SweepTTL); !ok {
+		t.Fatal("p2's sweep lease")
+	}
+	if n, err := ts.Sweep(ctx); err != nil || n != 0 {
+		t.Fatalf("p2 sweeps: %d %v", n, err)
+	}
+	ts.Coord = func() port.Coordinator { return noList{coord} }
+	if _, err := ts.Sweep(ctx); !errors.Is(err, ErrNoList) {
+		t.Fatalf("no list: %v", err)
+	}
+	done := make(chan struct{})
+	var logged error
+	go func() { ts.Sweeping(ctx, time.Hour, func(_ int, err error) { logged = err }); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Sweeping did not stop without a list")
+	}
+	if !errors.Is(logged, ErrNoList) {
+		t.Fatalf("logged: %v", logged)
+	}
+}
