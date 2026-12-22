@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	reasonr "github.com/reasonr-lang/reasonr-compiler"
@@ -189,6 +190,9 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 			fmt.Fprintf(&b, "    %s\n", m)
 		}
 	}
+	if pct, ok := rep.ModelCoverage(); ok {
+		fmt.Fprintf(&b, "model coverage: %.1f%%\n", math.Round(pct*10)/10)
+	}
 	name := rep.Module
 	if rep.Extension != "" {
 		name += " [" + rep.Extension + "]"
@@ -221,6 +225,41 @@ type jsonModel struct {
 	UncoveredMembers []string `json:"uncoveredMembers,omitempty"`
 	// UncoveredBranches are the arms of branches no test took (--coverage branches).
 	UncoveredBranches []string `json:"uncoveredBranches,omitempty"`
+	// Coverage is what was counted of the model and its share covered
+	// (--coverage transitions, model, branches): the badge's number and the
+	// release's gate read total.
+	Coverage *jsonCoverage `json:"coverage,omitempty"`
+}
+
+type jsonCoverage struct {
+	Transitions *jsonCount `json:"transitions,omitempty"`
+	Members     *jsonCount `json:"members,omitempty"`
+	Branches    *jsonCount `json:"branches,omitempty"`
+	Total       float64    `json:"total"`
+}
+
+type jsonCount struct {
+	Total   int `json:"total"`
+	Covered int `json:"covered"`
+}
+
+// coverageOf is the report's coverage for the JSON; nil — none counted.
+func coverageOf(rep *Report) *jsonCoverage {
+	pct, ok := rep.ModelCoverage()
+	if !ok {
+		return nil
+	}
+	c := &jsonCoverage{Total: math.Round(pct*10) / 10}
+	if rep.UncoveredMoves != nil {
+		c.Transitions = &jsonCount{rep.Transitions, rep.Transitions - len(rep.UncoveredMoves)}
+	}
+	if rep.UncoveredMembers != nil {
+		c.Members = &jsonCount{rep.Members, rep.Members - countMissed(rep.UncoveredMembers)}
+	}
+	if rep.UncoveredBranches != nil {
+		c.Branches = &jsonCount{rep.Branches, rep.Branches - len(rep.UncoveredBranches)}
+	}
+	return c
 }
 
 type jsonTest struct {
@@ -276,7 +315,8 @@ func WriteJSON(w io.Writer, reps []*Report, verbose bool) error {
 	out := jsonOutput{Version: JSONVersion, Models: []jsonModel{}}
 	for _, rep := range reps {
 		jm := jsonModel{Module: rep.Module, Extension: rep.Extension, Failed: rep.Failed(), Tests: []jsonTest{}, Uncovered: rep.Uncovered,
-			UncoveredMoves: rep.UncoveredMoves, UncoveredMembers: rep.UncoveredMembers, UncoveredBranches: rep.UncoveredBranches}
+			UncoveredMoves: rep.UncoveredMoves, UncoveredMembers: rep.UncoveredMembers, UncoveredBranches: rep.UncoveredBranches,
+			Coverage: coverageOf(rep)}
 		jm.Passed = len(rep.Tests) - jm.Failed
 		for i := range rep.Tests {
 			t := &rep.Tests[i]

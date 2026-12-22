@@ -65,7 +65,7 @@ func (m *members) collect(e *memory.Engine) {
 // its copies; the members of external systems, of the modules the model
 // requires and the ones the framework writes (machine checks, fan-outs)
 // are not counted.
-func (m *members) uncovered(s *reasonr.Schema) []string {
+func (m *members) uncovered(s *reasonr.Schema) (out []string, total int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	type item struct {
@@ -126,8 +126,11 @@ func (m *members) uncovered(s *reasonr.Schema) []string {
 			it.covered = it.covered || covered
 		}
 	}
-	out := []string{}
+	out = []string{}
 	for _, it := range items {
+		if it.kind != "invariant" {
+			total++
+		}
 		if it.covered {
 			continue
 		}
@@ -146,5 +149,5 @@ func (m *members) uncovered(s *reasonr.Schema) []string {
 			out = append(out, it.kind+" "+name+": no test calls it")
 		}
 	}
-	return out
+	return out, total
 }

@@ -160,6 +160,17 @@ func TestBranchCoverage(t *testing.T) {
 	if len(rep.UncoveredBranches) >= len(none.UncoveredBranches) {
 		t.Fatalf("with the tests %d arms uncovered, without %d", len(rep.UncoveredBranches), len(none.UncoveredBranches))
 	}
+	// The model's coverage: the arms taken of all, without tests none.
+	if pct, ok := none.ModelCoverage(); !ok || pct != 0 {
+		t.Errorf("the coverage without tests: %v %v", pct, ok)
+	}
+	if pct, ok := rep.ModelCoverage(); !ok || pct <= 0 || pct >= 100 {
+		t.Errorf("the coverage with the tests: %v %v", pct, ok)
+	}
+	var out strings.Builder
+	if err := WriteJSON(&out, []*Report{rep}, false); err != nil || !strings.Contains(out.String(), `"coverage": {`) || !strings.Contains(out.String(), `"branches": {`) {
+		t.Errorf("the JSON's coverage: %v %s", err, out.String())
+	}
 	// Upload's size check is taken both ways by its two tests.
 	for _, a := range rep.UncoveredBranches {
 		if strings.Contains(a, "(Driver.Upload)") {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +108,42 @@ type Report struct {
 	// not counted. Branches is how many arms were counted.
 	UncoveredBranches []string
 	Branches          int
+	// Transitions and Members are how many of each were counted (the
+	// coverage's totals, with Branches).
+	Transitions, Members int
+}
+
+// ModelCoverage is the model's coverage counted (--coverage transitions,
+// model, branches): what was covered of the transitions, the public
+// commands and queries, events and errors, and the branches' arms, in
+// percent of all of them; ok is false when none was counted.
+func (r *Report) ModelCoverage() (pct float64, ok bool) {
+	total, missed := 0, 0
+	if r.UncoveredMoves != nil {
+		total, missed = total+r.Transitions, missed+len(r.UncoveredMoves)
+	}
+	if r.UncoveredMembers != nil {
+		total, missed = total+r.Members, missed+countMissed(r.UncoveredMembers)
+	}
+	if r.UncoveredBranches != nil {
+		total, missed = total+r.Branches, missed+len(r.UncoveredBranches)
+	}
+	if total == 0 {
+		return 0, false
+	}
+	return 100 * float64(total-missed) / float64(total), true
+}
+
+// countMissed counts the members not covered: an invariant's error a test
+// gets is a failure of its own, not a member left.
+func countMissed(list []string) int {
+	n := 0
+	for _, m := range list {
+		if !strings.Contains(m, ": @invariant, but a test gets it") {
+			n++
+		}
+	}
+	return n
 }
 
 // Failed returns the number of failed tests.
@@ -283,14 +320,28 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 		rep.Tests = append(rep.Tests, Test{TestResult: res, File: p.Filename, Line: p.Line, Duration: took[i], Manual: manual[i]})
 	}
 	if seen != nil {
-		rep.UncoveredMoves = seen.uncovered(mach.Schema())
+		rep.UncoveredMoves, rep.Transitions = seen.uncovered(mach.Schema())
 	}
 	if touched != nil {
-		rep.UncoveredMembers = touched.uncovered(mach.Schema())
+		rep.UncoveredMembers, rep.Members = touched.uncovered(mach.Schema())
 	}
 	if branches != nil {
-		rep.Branches, rep.UncoveredBranches = branches.Total(), []string{}
+		// A module the model requires has its own tests: its branches are
+		// not the model's, as its members are not (members.go).
+		sc := mach.Schema()
+		own := func(fn string) bool {
+			i := strings.LastIndexByte(fn, '.')
+			if i < 0 {
+				return true
+			}
+			ti := sc.Lookup(fn[:i])
+			return ti == nil || ti.Module == ""
+		}
+		rep.Branches, rep.UncoveredBranches = branches.TotalOf(own), []string{}
 		for _, a := range branches.Untaken() {
+			if !own(a.Func) {
+				continue
+			}
 			file := a.File
 			if abs := files[file]; abs != "" {
 				file = abs
