@@ -45,6 +45,9 @@ type Store struct {
 	tkeys     map[port.Tenant][]byte
 	skeys     map[subjectKey]*subjectKeyRec
 	analytics map[port.Tenant]*anTenant // analytics.go
+
+	metaOnce  sync.Once
+	metaStore *memory.Store // meta.go
 }
 
 var (
