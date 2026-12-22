@@ -426,6 +426,25 @@ func (s *Store) Apply(ctx context.Context, tenant port.Tenant, pos port.Position
 	return nil
 }
 
+var _ port.BatchProjections = (*Store)(nil)
+
+// ApplyBatch applies the rows of several units of work at once, each at
+// its position by the rules of Apply, and records each tenant's position.
+func (s *Store) ApplyBatch(_ context.Context, batch []port.ProjectionBatch) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range batch {
+		t := &tx{s: s, tenant: b.Tenant}
+		for _, r := range b.Rows {
+			t.applyRow(r.Pos, r.Table, r.Key, r.Row, r.Delete)
+		}
+		if b.Position > s.applied[b.Tenant] {
+			s.applied[b.Tenant] = b.Position
+		}
+	}
+	return nil
+}
+
 func (t *tx) applyRow(pos port.Position, tt *port.Table, key string, r port.Row, del bool) {
 	s := t.s
 	tb := s.tab(t.tenant, tt)
