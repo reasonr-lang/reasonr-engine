@@ -42,6 +42,7 @@ type Store struct {
 	applied   map[port.Tenant]port.Position
 	deleted   map[string]uint64 // projection deletion marks: tenant, type, key → position
 	events    map[eventKey]port.EventRecord
+	archive   map[port.Tenant][]port.EventRecord // history.go: by number
 	tkeys     map[port.Tenant][]byte
 	skeys     map[subjectKey]*subjectKeyRec
 	analytics map[port.Tenant]*anTenant // analytics.go
@@ -70,7 +71,7 @@ func New() *Store {
 		Coordinator: memory.NewCoordinator(),
 		tables:      map[string]*table{}, counters: map[string]int64{}, schemas: map[string][]schemaVersion{},
 		timers: map[timerKey]*timer{}, requests: map[timerKey]*request{}, idem: map[string]remembered{},
-		applied: map[port.Tenant]port.Position{}, deleted: map[string]uint64{}, events: map[eventKey]port.EventRecord{},
+		applied: map[port.Tenant]port.Position{}, deleted: map[string]uint64{}, events: map[eventKey]port.EventRecord{}, archive: map[port.Tenant][]port.EventRecord{},
 		tkeys: map[port.Tenant][]byte{}, skeys: map[subjectKey]*subjectKeyRec{},
 	}
 	s.changed = sync.NewCond(&s.mu)
@@ -559,6 +560,7 @@ func (s *Store) DropTenant(_ context.Context, tenant port.Tenant) error {
 		}
 	}
 	delete(s.tkeys, tenant)
+	delete(s.archive, tenant)
 	delete(s.analytics, tenant)
 	delete(s.applied, tenant)
 	return nil

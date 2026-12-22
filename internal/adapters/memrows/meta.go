@@ -16,6 +16,7 @@ var (
 	_ port.FeatureStore   = (*Store)(nil)
 	_ port.TelemetryStore = (*Store)(nil)
 	_ port.ForgetLog      = (*Store)(nil)
+	_ port.UsageStore     = (*Store)(nil)
 )
 
 func (s *Store) meta() *memory.Store {
@@ -61,4 +62,19 @@ func (s *Store) Record(ctx context.Context, entries []port.Forgotten) error {
 // Forgotten are the forget journal's entries at or after since.
 func (s *Store) Forgotten(ctx context.Context, since time.Time) ([]port.Forgotten, error) {
 	return s.meta().Forgotten(ctx, since)
+}
+
+// PutUsageBits ORs a day's bits of a program (port.UsageStore).
+func (s *Store) PutUsageBits(ctx context.Context, program string, day time.Time, units, bits []byte) error {
+	return s.meta().PutUsageBits(ctx, program, day, units, bits)
+}
+
+// UsageBits are the periods' bits from since on and the programs' units.
+func (s *Store) UsageBits(ctx context.Context, since time.Time) ([]port.UsageRow, map[string][]byte, error) {
+	return s.meta().UsageBits(ctx, since)
+}
+
+// MergeUsageBits merges the days before the moment into their months.
+func (s *Store) MergeUsageBits(ctx context.Context, before time.Time) error {
+	return s.meta().MergeUsageBits(ctx, before)
 }
