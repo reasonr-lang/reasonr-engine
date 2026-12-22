@@ -166,3 +166,66 @@ func TestServer(t *testing.T) {
 		t.Fatalf("Serve: %d %s", code, errOut.String())
 	}
 }
+
+// closer counts its closes.
+type closer struct{ n *int }
+
+func (c closer) Close() error { *c.n++; return nil }
+
+// TestHostAPI: the host a kind is built on gives the engine's
+// configuration, its stores, a kernel over them, the metrics, in-memory
+// stores and coordinators, the rollout and a local master key.
+func TestHostAPI(t *testing.T) {
+	closed := 0
+	t.Run("host", func(t *testing.T) {
+		h := kindtest.NewHost(t)
+		if h.Config().Engine != "stateless" || h.Settings() != h.Config().Settings || !h.Test() || h.Log() == nil {
+			t.Fatalf("the configuration: %+v", h.Config())
+		}
+		h.Counter("reasonr_commands_total").Add(1)
+		h.Gauge("reasonr_query_live_subscribers").Set(1)
+		h.Histogram("reasonr_command_seconds").Observe(0.1)
+		if h.Models() == nil && h.Programs() == nil {
+			t.Fatal("no models, no programs")
+		}
+		if h.Store("main") == nil || h.State() == nil || h.Hub() == nil {
+			t.Fatalf("the stores: %v %v %v", h.Store("main"), h.State(), h.Hub())
+		}
+		_ = h.Timers()
+		if _, all := h.TimerTenants(); all {
+			t.Fatal("test mode runs the timers of every tenant")
+		}
+		if h.Coordinator() == nil || h.NewCoordinator() == nil || len(h.MainStores()) == 0 {
+			t.Fatal("no coordinators or main stores")
+		}
+		h.OnRequests(func() {})
+		p := h.NewPrograms()
+		p.Set(port.DefaultTenant, kindtest.Machine(t))
+		kc := h.KernelConfig()
+		kc.Programs, kc.Store = p, h.NewMemoryStore(p, kind.MemoryOptions{})
+		if _, err := h.NewKernel(kc); err != nil {
+			t.Fatal(err)
+		}
+		if f := h.NewFeatures(nil); f == nil {
+			t.Fatal("no rollout")
+		}
+		key := []byte("0123456789abcdef0123456789abcdef")
+		k1, err := h.LocalKMS(key, strings.NewReader(strings.Repeat("n", 64)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		k2, _ := h.LocalKMS(key, strings.NewReader(strings.Repeat("n", 64)))
+		w1, _ := k1.Wrap(t.Context(), "t1", []byte("k"))
+		w2, _ := k2.Wrap(t.Context(), "t1", []byte("k"))
+		if string(w1) != string(w2) {
+			t.Fatal("a deterministic rand gives other nonces")
+		}
+		if _, err := h.LocalKMS([]byte("short"), nil); err == nil {
+			t.Fatal("a short master key")
+		}
+		h.AddCloser(closer{&closed})
+	})
+	if closed != 1 {
+		t.Fatalf("the closer closed %d times with the engine", closed)
+	}
+}
