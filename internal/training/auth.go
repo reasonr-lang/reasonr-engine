@@ -39,6 +39,9 @@ type Auth struct {
 
 var _ ports.Authenticator = Auth{}
 
+// Unwrap is the authentication at home.
+func (au Auth) Unwrap() ports.Authenticator { return au.Next }
+
 // Authenticate authenticates the caller at home, then moves them to the
 // training tenant they named when it is theirs.
 func (au Auth) Authenticate(ctx context.Context, cred ports.Credentials, a *reasonr.Arena) (port.Tenant, reasonr.Caller, error) {

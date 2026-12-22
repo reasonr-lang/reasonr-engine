@@ -110,6 +110,9 @@ type Counted struct {
 	Meter *obs.Meter
 }
 
+// Unwrap is the authenticator counted.
+func (c Counted) Unwrap() ports.Authenticator { return c.Authenticator }
+
 // Authenticate authenticates and counts the outcome.
 func (c Counted) Authenticate(ctx context.Context, cred ports.Credentials, a *reasonr.Arena) (port.Tenant, reasonr.Caller, error) {
 	t, caller, err := c.Authenticator.Authenticate(ctx, cred, a)

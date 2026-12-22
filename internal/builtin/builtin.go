@@ -640,6 +640,10 @@ func findOIDC(a ports.Authenticator) *auth.OIDC {
 				return o
 			}
 		}
+	case interface{ Unwrap() ports.Authenticator }:
+		// The counted sign-ins, the training tenants' own: the provider is
+		// inside.
+		return findOIDC(x.Unwrap())
 	}
 	return nil
 }
