@@ -352,8 +352,8 @@ type Admitter interface {
 
 // TimerPreparer prepares a fired timer's command apart from its unit of
 // work (compiler plan 0026): prepare calls queries and external systems,
-// so a kind whose business logic processor must not run it (it scales only
-// up, prepare scales out) hands such timers to its gateways. They prepare
+// so a kind whose ordered execution must not run it (it scales only up,
+// prepare scales out) hands such timers to its front processes. They prepare
 // them and send them back prepared (LeasedTimer.Prepared).
 type TimerPreparer interface {
 	// Prepares reports whether the timer's command has a prepare.
