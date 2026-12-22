@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memrows"
@@ -20,7 +21,10 @@ import (
 // invocations by a row store in memory shared by name (type: shared), as a
 // database outlives the processes (compiler plan 0064, E2).
 
-var shared sync.Map // the store's name → *memrows.Store
+var (
+	shared sync.Map // the store's name → *memrows.Store
+	envs   atomic.Int64
+)
 
 func init() {
 	registry.RegisterStore("shared", func(n *config.Node, _ registry.Deps) (any, error) {
@@ -45,8 +49,8 @@ type env struct {
 	store  *memrows.Store
 }
 
-// newEnv writes engine.yaml with the main store shared under the test's
-// name and the lines extra appended; model is a test model's directory.
+// newEnv writes engine.yaml with the main store shared under a name of its
+// own and the lines extra appended; model is a test model's directory.
 func newEnv(t *testing.T, model, extra string) *env {
 	t.Helper()
 	dir := t.TempDir()
@@ -54,7 +58,7 @@ func newEnv(t *testing.T, model, extra string) *env {
 	if err := os.WriteFile(key, []byte("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	name := t.Name()
+	name := fmt.Sprintf("%s-%d", t.Name(), envs.Add(1))
 	yaml := fmt.Sprintf(`engine: stateless
 stores:
   main: { type: shared, name: %q }

@@ -72,8 +72,8 @@ func TestPerf(t *testing.T) {
 		return code, reps, out.String() + errOut.String()
 	}
 
-	write("    stats.p95 < 1ns\n")
-	if code, _, out := smoke(); code != 1 {
+	write("    stats.errors > 0\n")
+	if code, reps, out := smoke(); code != 1 || len(reps) != 1 || reps[0].Checks[0].OK {
 		t.Fatalf("a false check: code %d\n%s", code, out)
 	}
 
