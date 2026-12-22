@@ -440,6 +440,7 @@ type wireMessage struct {
 	To   *struct {
 		Type string          `json:"type"`
 		ID   json.RawMessage `json:"id"`
+		Role string          `json:"role"` // to: role(r)
 	} `json:"to"`
 }
 
@@ -490,6 +491,10 @@ func (d *HTTPDriver) decodeNotification(raw json.RawMessage) (reasonr.Notificati
 		return reasonr.Notification{}, err
 	}
 	n := reasonr.Notification{Owner: ti.Ref, Name: mi.Ref, Args: args, To: reasonr.None}
+	if m.To != nil && m.To.Role != "" {
+		n.To = d.a.String(m.To.Role)
+		return n, nil
+	}
 	if m.To != nil {
 		tt := d.s.Lookup(m.To.Type)
 		if tt == nil {

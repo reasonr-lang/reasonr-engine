@@ -7,13 +7,20 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
-// TestScenariosHTTP: the RFC example tests pass through the HTTP API on
-// memory adapters (reasonrd test --driver api).
+// TestScenariosHTTP: the RFC example tests and the engine's models' pass
+// through the HTTP API on memory adapters (reasonrd test --driver api); the
+// natives' model needs its native package linked.
 func TestScenariosHTTP(t *testing.T) {
-	for _, mod := range []struct {
+	type model struct {
 		dir     string
 		tenants []string
-	}{{"taxi", []string{"", "acme"}}, {"bank", []string{""}}, {"analytics", []string{""}}} {
+	}
+	models := []model{{"taxi", []string{"", "acme"}}, {"bank", []string{""}}}
+	for _, name := range []string{"aclqueries", "aclroles", "analytics", "externals", "fanout", "files", "filters", "history", "invariants", "machines",
+		"meanwhile", "rolenotes", "roles", "rolescopes", "scopes", "sorts", "stdroles", "textsearch", "timerprepare", "totals", "traits", "zones"} {
+		models = append(models, model{name, []string{""}})
+	}
+	for _, mod := range models {
 		dir := testmodels.Dir(mod.dir)
 		base, stop := server(t, "--model", dir, "--test")
 		for _, tn := range mod.tenants {

@@ -810,13 +810,18 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 		"after": strconv.FormatUint(uint64(e.last), 10)})
 }
 
-// EncodeNotification is a notification {"name", "type", "args", "to": {"type", "id"}}.
+// EncodeNotification is a notification {"name", "type", "args", "to": {"type", "id"}};
+// one to a role (to: role(r)) is "to": {"role"}.
 func EncodeNotification(c *codecs.Values, a *reasonr.Arena, n reasonr.Notification) (json.RawMessage, error) {
 	ti := c.Schema().Type(n.Owner)
 	mi := &ti.Methods[n.Name]
 	args, err := c.AppendFields(nil, a, mi.Params, n.Args)
 	if err != nil {
 		return nil, err
+	}
+	if n.To.Kind == reasonr.KindString {
+		return json.Marshal(map[string]any{"name": mi.Name, "type": ti.Name, "args": json.RawMessage(args),
+			"to": map[string]any{"role": a.Text(n.To)}})
 	}
 	to, err := c.Append(nil, a, reasonr.Type{Kind: reasonr.KindID, Ref: n.To.Type}, n.To)
 	if err != nil {
