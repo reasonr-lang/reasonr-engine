@@ -48,7 +48,7 @@ jobs:
       # fuzz), not on a candidate's path (compiler plan 0061, C5).
       - name: the coverage and the tests' numbers for the badges (compiler plan 0061, C3)
         if: github.ref == 'refs/heads/main'
-        run: go test -coverprofile=cover.out -json ./... > test.json
+        run: go test -coverpkg=./... -coverprofile=cover.out -json ./... > test.json
       - uses: reasonr-lang/reasonr-site/.github/actions/status@main
         if: github.ref == 'refs/heads/main'
         with:
