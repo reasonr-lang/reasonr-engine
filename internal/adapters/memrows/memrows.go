@@ -463,24 +463,43 @@ func (s *Store) LastSchema(_ context.Context, model string) ([]byte, error) {
 func (s *Store) EnsureSchema(ctx context.Context, l *port.Layout, tenants []port.Tenant, rewrite port.Rewriter) error {
 	sum := sha256.Sum256(l.Schema)
 	hash := hex.EncodeToString(sum[:])
+	// The rows a schema change rewrites are copied under the lock and
+	// rewritten without it: the rewriter reads the keys of this store.
+	type stored struct {
+		tenant port.Tenant
+		table  *port.Table
+		row    port.Row
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	vs := s.schemas[l.Model]
 	changed := len(vs) == 0 || vs[len(vs)-1].hash != hash
+	var old []stored
 	if changed && len(vs) > 0 && rewrite != nil {
 		for i := range l.Tables {
 			t := &l.Tables[i]
 			for _, tn := range tenants {
 				for _, r := range s.tab(tn, t).rows {
-					out, ch, err := rewrite(ctx, tn, t, clone(r))
-					if err != nil {
-						return err
-					}
-					if ch {
-						*r = out
-					}
+					old = append(old, stored{tn, t, clone(r)})
 				}
 			}
+		}
+	}
+	s.mu.Unlock()
+	var out []stored
+	for _, o := range old {
+		r, ch, err := rewrite(ctx, o.tenant, o.table, o.row)
+		if err != nil {
+			return err
+		}
+		if ch {
+			out = append(out, stored{o.tenant, o.table, r})
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range out {
+		if cur := s.tab(o.tenant, o.table).rows[port.ScalarKey(o.row.ID)]; cur != nil {
+			*cur = o.row
 		}
 	}
 	for i := range l.Tables {

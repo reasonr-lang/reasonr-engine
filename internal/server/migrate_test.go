@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
@@ -51,4 +54,43 @@ func TestTopicsCommand(t *testing.T) {
 		t.Fatalf("topics json: %+v %v", js, err)
 	}
 	e.fails(2, `unknown format "xml"`, "topics", "--format", "xml")
+}
+
+// TestMigratePersonal: a field that becomes @sensitive is sealed in the
+// rows already stored when reasonrd migrate brings the store to the model,
+// and opened again when it stops being; its value reads the same.
+func TestMigratePersonal(t *testing.T) {
+	dir := t.TempDir()
+	model := func(sensitive bool) {
+		mark := map[bool]string{true: "@sensitive ", false: ""}[sensitive]
+		src := "role clerk\n\naggregate Client\n  id uuid\n  " + mark + "phone string?\n\n  @mcp(hidden)\n  command(clerk) Join(" + mark + "number string)\n    joined(number: number)\n\n  event joined(" + mark + "number string?)\n    phone = number\n"
+		if err := os.WriteFile(filepath.Join(dir, "m.rr"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model(false)
+	e := newEnv(t, dir, "")
+	const c1 = "00000000-0000-4000-8000-0000000000c1"
+	e.ok("call", "--role", "clerk", "Client:"+c1+".Join", `{"number": "+15550100"}`)
+	if !strings.Contains(string(e.store.Dump()), "+15550100") {
+		t.Fatal("the plain field is not in the store as it is")
+	}
+	// The unit's outbox entry is its history as it was written: only the
+	// rows are brought to the model.
+	if _, err := e.store.Trim(t.Context(), 1, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	model(true)
+	e.fails(1, "E1109", "migrate")
+	e.ok("migrate", "--stopped")
+	if strings.Contains(string(e.store.Dump()), "+15550100") {
+		t.Fatal("the field became @sensitive and the store keeps it in the clear")
+	}
+	has(t, e.ok("query", "[Client].limit(5)"), `"phone":"+15550100"`)
+	model(false)
+	e.ok("migrate", "--stopped")
+	if !strings.Contains(string(e.store.Dump()), "+15550100") {
+		t.Fatal("the field stopped being @sensitive and is still sealed")
+	}
+	has(t, e.ok("query", "[Client].limit(5)"), `"phone":"+15550100"`)
 }
