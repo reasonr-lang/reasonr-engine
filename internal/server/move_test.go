@@ -2,6 +2,8 @@ package server
 
 import (
 	"os"
+
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memrows"
 	"strings"
 	"testing"
 
@@ -16,7 +18,7 @@ func (e *env) withStore(name, extra string) string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	shared := e.t.Name() + "-" + name
+	shared := e.name + "-" + name
 	e.t.Cleanup(func() { sharedDelete(shared) })
 	text := strings.Replace(string(data), "state: main", "  "+name+": { type: shared, name: \""+shared+"\" }\nstate: main", 1) + extra
 	e.write(text)
@@ -31,6 +33,12 @@ func (e *env) write(text string) {
 }
 
 func sharedDelete(name string) { shared.Delete(name) }
+
+// other is the environment's store added by withStore.
+func (e *env) other(name string) *memrows.Store {
+	s, _ := shared.LoadOrStore(e.name+"-"+name, memrows.New())
+	return s.(*memrows.Store)
+}
 
 // TestTenantMove: reasonrd tenant move copies a tenant into another main
 // store while the engine serves it; once engine.yaml places it there its

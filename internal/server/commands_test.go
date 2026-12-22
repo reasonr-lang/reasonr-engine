@@ -46,6 +46,7 @@ type env struct {
 	dir    string
 	config string
 	model  string
+	name   string // of the main store; another store's is name-<store>
 	store  *memrows.Store
 }
 
@@ -74,7 +75,7 @@ crypto:
 	}
 	s, _ := shared.LoadOrStore(name, memrows.New())
 	t.Cleanup(func() { shared.Delete(name) })
-	return &env{t: t, dir: dir, config: cfg, model: model, store: s.(*memrows.Store)}
+	return &env{t: t, dir: dir, config: cfg, model: model, name: name, store: s.(*memrows.Store)}
 }
 
 // run runs reasonrd with args and the environment's --config and --model

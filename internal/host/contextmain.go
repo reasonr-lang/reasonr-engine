@@ -51,6 +51,7 @@ var (
 	_ kind.UnitStore       = (*contextMain)(nil)
 	_ kind.TimerSource     = (*contextMain)(nil)
 	_ kind.History         = (*contextMain)(nil)
+	_ kind.HistoryImporter = (*contextMain)(nil)
 	_ kind.StateTransfer   = (*contextMain)(nil)
 	_ kind.ContextTransfer = (*contextMain)(nil)
 	_ kind.EntitySink      = (*contextMain)(nil)
@@ -411,6 +412,45 @@ func (m *contextMain) History(ctx context.Context, t port.Tenant, a *reasonr.Are
 		return nil, "", errors.New("the main store keeps no histories")
 	}
 	return h.History(ctx, t, a, typ, id, size, cursor)
+}
+
+// ImportHistory archives each event of an imported history in the store of
+// its type's context.
+func (m *contextMain) ImportHistory(ctx context.Context, t port.Tenant, a *reasonr.Arena, events []kind.ImportedEvent) error {
+	var stores []kind.UnitStore
+	by := map[kind.UnitStore][]kind.ImportedEvent{}
+	for _, ev := range events {
+		s := m.of(t, ev.Type)
+		if by[s] == nil {
+			stores = append(stores, s)
+		}
+		by[s] = append(by[s], ev)
+	}
+	for _, s := range stores {
+		h, ok := s.(kind.HistoryImporter)
+		if !ok {
+			return errors.New("a context's main store keeps no imported history")
+		}
+		if err := h.ImportHistory(ctx, t, a, by[s]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ExportHistory passes the tenant's events of every store: each store's
+// archive, then its own events by position.
+func (m *contextMain) ExportHistory(ctx context.Context, t port.Tenant, fn func(port.EventRecord) error) error {
+	for _, s := range m.all() {
+		h, ok := s.(kind.HistoryImporter)
+		if !ok {
+			return errors.New("a context's main store keeps no history to export")
+		}
+		if err := h.ExportHistory(ctx, t, fn); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Lease leases the fired timers of every store: a timer of a context that
