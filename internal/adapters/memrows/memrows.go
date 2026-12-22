@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
@@ -49,8 +50,9 @@ type Store struct {
 	skeys     map[subjectKey]*subjectKeyRec
 	analytics map[port.Tenant]*anTenant // analytics.go
 
-	metaOnce  sync.Once
-	metaStore *memory.Store // meta.go
+	metaOnce    sync.Once
+	metaStore   *memory.Store         // meta.go
+	unreachable atomic.Pointer[error] // meta.go: Ping's error
 }
 
 var (

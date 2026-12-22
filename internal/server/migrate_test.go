@@ -13,8 +13,8 @@ import (
 
 // TestMigrateCommand: reasonrd migrate brings the store to the models,
 // --run runs a manual migration over the tenants whose model has it, a
-// migration no model has is refused; --plan reports a store that cannot
-// plan its change.
+// migration no model has is refused; --plan of a store at the model has
+// nothing to change.
 func TestMigrateCommand(t *testing.T) {
 	e := newEnv(t, testmodels.Dir("constructs"), "telemetry:\n  logs: { level: info }\n")
 	const (
@@ -36,7 +36,7 @@ func TestMigrateCommand(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("migrate --finish: %d", code)
 	}
-	has(t, e.ok("migrate", "--plan"), "store main, model", "the store cannot plan its change")
+	has(t, e.ok("migrate", "--plan"), "store main, model", "nothing to change")
 	e.fails(1, `no migration "nothing"`, "migrate", "--run", "nothing")
 	e.fails(1, `no migration "retouch"`, "migrate", "--run", "retouch", "--tenant", "acme")
 }
@@ -87,6 +87,13 @@ func TestMigratePersonal(t *testing.T) {
 	}
 	model(true, "phone", "")
 	e.fails(1, "E1109", "migrate")
+	// the plan: the row rewritten, writes waiting on the table meanwhile
+	has(t, e.ok("migrate", "--plan", "--stopped"), "store main, model base:", "rewrite the rows of Client (", "then Client: 1 rows rewritten",
+		"! reads and writes to Client (about 1 rows) wait from here until the commit", "writes wait on Client")
+	e.fails(1, "above --refuse-rows 0", "migrate", "--plan", "--stopped", "--refuse-rows", "0")
+	if !strings.Contains(string(e.store.Dump()), "+15550100") {
+		t.Fatal("the plan changed the store")
+	}
 	e.ok("migrate", "--stopped")
 	if strings.Contains(string(e.store.Dump()), "+15550100") {
 		t.Fatal("the field became @sensitive and the store keeps it in the clear")

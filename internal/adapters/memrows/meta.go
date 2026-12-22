@@ -78,3 +78,23 @@ func (s *Store) UsageBits(ctx context.Context, since time.Time) ([]port.UsageRow
 func (s *Store) MergeUsageBits(ctx context.Context, before time.Time) error {
 	return s.meta().MergeUsageBits(ctx, before)
 }
+
+var _ port.Pinger = (*Store)(nil)
+
+// Ping reports whether the store is reached (port.Pinger): the error
+// SetUnreachable set, for the tests of readiness.
+func (s *Store) Ping(context.Context) error {
+	if err := s.unreachable.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// SetUnreachable makes Ping fail with err; nil — reached again.
+func (s *Store) SetUnreachable(err error) {
+	if err == nil {
+		s.unreachable.Store(nil)
+		return
+	}
+	s.unreachable.Store(&err)
+}
