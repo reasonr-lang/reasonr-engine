@@ -61,6 +61,9 @@ func (t *tx) del(tb *table, id port.Scalar) {
 func (s *Store) Commit(ctx context.Context, tenant port.Tenant, u *port.UnitRecord) (port.Position, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fenced(tenant, u.Fences...); err != nil {
+		return 0, err
+	}
 	t := &tx{s: s, tenant: tenant}
 	pos, err := t.run(ctx, u)
 	if err != nil {

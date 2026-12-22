@@ -43,6 +43,8 @@ type Store struct {
 	deleted   map[string]uint64 // projection deletion marks: tenant, type, key → position
 	events    map[eventKey]port.EventRecord
 	archive   map[port.Tenant][]port.EventRecord // history.go: by number
+	calls     map[callKey]port.CallRecord        // history.go
+	fences    map[port.Tenant]string             // placement.go
 	tkeys     map[port.Tenant][]byte
 	skeys     map[subjectKey]*subjectKeyRec
 	analytics map[port.Tenant]*anTenant // analytics.go
@@ -71,7 +73,7 @@ func New() *Store {
 		Coordinator: memory.NewCoordinator(),
 		tables:      map[string]*table{}, counters: map[string]int64{}, schemas: map[string][]schemaVersion{},
 		timers: map[timerKey]*timer{}, requests: map[timerKey]*request{}, idem: map[string]remembered{},
-		applied: map[port.Tenant]port.Position{}, deleted: map[string]uint64{}, events: map[eventKey]port.EventRecord{}, archive: map[port.Tenant][]port.EventRecord{},
+		applied: map[port.Tenant]port.Position{}, deleted: map[string]uint64{}, events: map[eventKey]port.EventRecord{}, archive: map[port.Tenant][]port.EventRecord{}, calls: map[callKey]port.CallRecord{}, fences: map[port.Tenant]string{},
 		tkeys: map[port.Tenant][]byte{}, skeys: map[subjectKey]*subjectKeyRec{},
 	}
 	s.changed = sync.NewCond(&s.mu)
@@ -421,6 +423,9 @@ func compare(k port.ColumnKind, a, b port.Scalar) int {
 func (s *Store) NextSequence(_ context.Context, tenant port.Tenant, typ string, n int) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.fenced(tenant, typeContext(typ)); err != nil {
+		return 0, err
+	}
 	k := "seq:" + string(tenant) + ":" + typ
 	s.counters[k] += int64(n)
 	return s.counters[k] - int64(n) + 1, nil
