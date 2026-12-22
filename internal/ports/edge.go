@@ -9,6 +9,7 @@ import (
 	"github.com/reasonr-lang/reasonr-compiler"
 	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/streams"
 	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
@@ -43,6 +44,10 @@ type EdgeDeps struct {
 	// PeerTLS verifies the certificates of the https peers (contexts.<C>.ca);
 	// nil — the system's authorities.
 	PeerTLS *tls.Config
+	// Streams pass the external systems' streams to their subscribers
+	// (compiler plan 0065); the model API and the app API share them. nil —
+	// the model API makes one.
+	Streams *streams.Hub
 }
 
 // Credentials are what the caller proves itself with.

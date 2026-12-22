@@ -1,8 +1,14 @@
 package appapi_test
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
+
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestActAs: an administrator acts as a customer (X-Reasonr-Act-As) in the
@@ -14,6 +20,22 @@ func TestActAs(t *testing.T) {
 	e.ok(e.doAs("POST", "/api/Customer/"+c1+"/SignUp", adminS, "Customer:"+c1, `{"phoneNumber":"+79990000001"}`))
 	e.ok(e.doAs("POST", "/api/Customer/"+c1+"/OrderTaxi", adminS, "Customer:"+c1,
 		`{"orderId":"`+o1+`","orderRoute":`+ride+`,"requestedClass":"economy"}`))
+
+	// The history names both: the customer acted as and the administrator
+	// who did it (the audit, plan 0065).
+	a := reasonr.NewArena()
+	ti := e.m.Schema().Lookup("Ordering.Customer")
+	id, err := codecs.JSONOf(e.m.Schema(), codecs.Options{}).DecodeIDText(a, ti.Ref, c1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist, _, err := e.store.History(context.Background(), port.DefaultTenant, a, ti.Ref, id, 10, "")
+	if err != nil || len(hist) == 0 {
+		t.Fatalf("the customer's history: %v %v", hist, err)
+	}
+	if want := "Ordering.Customer:" + c1 + " impersonated by Ordering.Staff:" + s1; !strings.HasPrefix(hist[0].By, want) {
+		t.Fatalf("the history's by: %q, want %q", hist[0].By, want)
+	}
 
 	if r := e.do("GET", "/app/Taxi", adminS, ""); r.status != http.StatusForbidden {
 		t.Fatalf("an administrator enters the customers' app as themselves: %d", r.status)

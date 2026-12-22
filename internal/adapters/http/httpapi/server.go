@@ -31,6 +31,7 @@ import (
 	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 	"github.com/reasonr-lang/reasonr-engine/internal/obs"
 	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/streams"
 	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
 	"github.com/reasonr-lang/reasonr-engine/port"
 )
@@ -147,6 +148,9 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 	if opts.PingInterval == 0 {
 		opts.PingInterval = 30 * time.Second
 	}
+	if deps.Streams == nil {
+		deps.Streams = streams.New()
+	}
 	s := &Server{x: x, auth: deps.Auth, log: deps.Logger, opts: opts, codecs: map[*reasonr.Schema]*codecs.Values{}, deps: deps}
 	if opts.Live.Changes != nil {
 		s.lives = livehub.New(opts.Live)
@@ -198,6 +202,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/{type}/{method}", s.route("command", s.command)) // a create command
 	mux.HandleFunc("GET /api/{type}/{method}", s.route("query", s.query))
 	mux.HandleFunc("GET /api/ws", s.route("ws", s.websocket))
+	mux.HandleFunc("POST /api/_streams/{system}/{stream}", s.route("stream", s.streamPost))
 	if s.opts.Files != nil {
 		mux.HandleFunc("POST /api/files", s.route("files", s.upload))
 		mux.HandleFunc("GET /api/files/{id}", s.route("files", s.download))
@@ -335,6 +340,7 @@ type call struct {
 	method   string // the model's method by full name; "" — not a call of one
 	caller   string
 	acting   string // the caller acting as caller (X-Reasonr-Act-As); "" — none
+	actingBy reasonr.Caller
 	position port.Position
 	incident string
 	status   int

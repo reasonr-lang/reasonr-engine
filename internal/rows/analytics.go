@@ -520,7 +520,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 				order = append(order, k)
 			}
 			for _, ev := range ee.Events {
-				row, err := analyticsRow(sc, l, ee.Type, t, u.Arena, ev.Name, ev.Args, id, u.At, u.Position, int(ev.Seq))
+				row, err := analyticsRow(sc, l, ee.Type, t, u.Arena, ev.Name, ev.Args, id, u.At, u.Position, int(ev.Seq), u.By)
 				if err != nil {
 					return err
 				}
@@ -618,7 +618,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 			if u.Position <= applied {
 				continue
 			}
-			rows = appendAggRows(rows, sc, ra, u.Arena, u.Entities, u.At, u.Position)
+			rows = appendAggRows(rows, sc, ra, u.Arena, u.Entities, u.At, u.Position, u.By)
 		}
 		ds, err := x.rollupDeltas(ctx, tenant, sc, l, ra, rows)
 		if errors.Is(err, port.ErrDeletedTenant) || err != nil && x.deleted(tenant) {
@@ -691,7 +691,7 @@ func withoutTenants(b *port.AnalyticsBatch, dropped map[port.Tenant]bool) *port.
 
 // appendAggRows adds the rows of entities' events, copied into arena ra:
 // the reference computes the rollups' deltas over them.
-func appendAggRows(rows []reasonr.AggRow, sc *reasonr.Schema, ra, a *reasonr.Arena, entities []kind.EntityEvents, at time.Time, pos port.Position) []reasonr.AggRow {
+func appendAggRows(rows []reasonr.AggRow, sc *reasonr.Schema, ra, a *reasonr.Arena, entities []kind.EntityEvents, at time.Time, pos port.Position, by string) []reasonr.AggRow {
 	for _, ee := range entities {
 		ti := sc.Type(ee.Type)
 		if ti == nil {
@@ -710,7 +710,7 @@ func appendAggRows(rows []reasonr.AggRow, sc *reasonr.Schema, ra, a *reasonr.Are
 					args[j] = ra.Copy(a, src[j])
 				}
 			}
-			rows = append(rows, reasonr.AggRow{Type: ee.Type, Event: ev.Name, ID: id, At: at, Position: int64(pos), Seq: int(ev.Seq), Args: args})
+			rows = append(rows, reasonr.AggRow{Type: ee.Type, Event: ev.Name, ID: id, At: at, Position: int64(pos), Seq: int(ev.Seq), Args: args, By: by})
 		}
 	}
 	return rows
@@ -829,9 +829,9 @@ func (x *Analytics) scopeRow(ctx context.Context, sc *reasonr.Schema, l *analyti
 
 // analyticsRow is an event's row: the columns its parameters' paths fill.
 func analyticsRow(sc *reasonr.Schema, l *analyticsLayout, typ reasonr.TypeRef, t *port.AnalyticsTable, a *reasonr.Arena, ev reasonr.MethodRef,
-	args reasonr.Record, id port.Scalar, at time.Time, pos port.Position, seq int) (port.AnalyticsRow, error) {
+	args reasonr.Record, id port.Scalar, at time.Time, pos port.Position, seq int, by string) (port.AnalyticsRow, error) {
 	ti := sc.Type(typ)
-	row := port.AnalyticsRow{Position: pos, Seq: seq, Event: ti.Methods[ev].Name, ID: id, At: at.UTC(), Values: make([]port.Scalar, len(t.Columns))}
+	row := port.AnalyticsRow{Position: pos, Seq: seq, Event: ti.Methods[ev].Name, ID: id, At: at.UTC(), By: by, Values: make([]port.Scalar, len(t.Columns))}
 	events := l.cols[typ]
 	if int(ev) >= len(events) {
 		return row, nil
@@ -1265,6 +1265,8 @@ func (c *aggConv) kindOf(e *port.AggExpr) (port.AnalyticsKind, bool) {
 			return port.AString, true
 		case "committedAt":
 			return port.ATimestamp, true
+		case "committedBy":
+			return port.AString, true
 		}
 		if c.t == nil {
 			return 0, false
@@ -1477,7 +1479,7 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 		if err != nil {
 			return err
 		}
-		row, err := analyticsRow(sc, l, ev.Type, t, a, ev.Event, ev.Args, id, ev.At, ev.Position, ev.Seq)
+		row, err := analyticsRow(sc, l, ev.Type, t, a, ev.Event, ev.Args, id, ev.At, ev.Position, ev.Seq, ev.By)
 		if err != nil {
 			return err
 		}
@@ -1500,7 +1502,7 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 	ra := reasonr.NewArena()
 	var all []reasonr.AggRow
 	for _, ev := range events {
-		all = appendAggRows(all, sc, ra, a, []kind.EntityEvents{{Type: ev.Type, ID: ev.ID, Events: []reasonr.Event{{Name: ev.Event, Args: ev.Args, Seq: uint32(ev.Seq)}}}}, ev.At, ev.Position)
+		all = appendAggRows(all, sc, ra, a, []kind.EntityEvents{{Type: ev.Type, ID: ev.ID, Events: []reasonr.Event{{Name: ev.Event, Args: ev.Args, Seq: uint32(ev.Seq)}}}}, ev.At, ev.Position, ev.By)
 	}
 	rollups, err := x.rollupDeltas(ctx, tenant, sc, l, ra, all)
 	if err != nil {

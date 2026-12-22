@@ -1,0 +1,70 @@
+# Streams of an external system (compiler plan 0065): the model asks an
+# LLM for an answer; the system streams the text to the run's subscribers
+# and answers with the whole text.
+role clerk
+role llm
+
+value RunRow
+  runId Run.Id
+  owner string
+
+value RunCard
+  runId Run.Id
+  owner string
+  answer string?
+
+external(llm) Llm
+  request complete(run Run.Id, prompt string)
+  stream output(runId Run.Id) reads Run.Card
+
+aggregate Run
+  id uuid
+  owner string
+  answer string?
+
+  @create
+  @mcp(hidden)
+  command(clerk) Start(prompt string, who string)
+    started(who: who)
+    Llm.complete(run: id, prompt: prompt)
+
+  @mcp(hidden)
+  command(llm) Answered(text string)
+    answered(text: text)
+
+  event started(who string)
+    owner = who
+
+  event answered(text string)
+    answer = text
+
+  ## Only the run's owner reads it
+  @mcp(hidden)
+  query(clerk) Card(runId Run.Id) RunCard
+    let r = [runId]
+    if r == none
+      notFound()
+      return
+    return RunCard(runId: runId, owner: r.owner, answer: r.answer)
+
+  @mcp(hidden)
+  query(clerk) All(pageReq PageRequest) page<RunRow>
+    return [Run]
+      .page(pageReq)
+      .select(RunRow(runId: id, owner: owner))
+
+  error notFound
+
+@title("Run")
+screen RunPage(runId Run.Id)
+  Card(Run.Card)
+    answer(StreamText(source: Llm.output))
+
+@title("Runs")
+screen Runs
+  Table(Run.All, onOpen: RunPage)
+
+@title("Runs") @language(en)
+app(clerk) Desk
+  Menu
+    Runs

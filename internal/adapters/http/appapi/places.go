@@ -279,7 +279,11 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 			cw.id, _ = q.codec.Append(nil, q.a, reasonr.Type{Kind: reasonr.KindID, Ref: ti.Ref}, id)
 		}
 	}
-	res, err := s.x.Command(r.Context(), &kind.CommandRequest{Tenant: q.tenant, Idempotency: r.Header.Get("Idempotency-Key"), Schema: q.sc,
+	ctx := r.Context()
+	if q.acting != "" {
+		ctx = kind.WithImpersonator(ctx, q.by)
+	}
+	res, err := s.x.Command(ctx, &kind.CommandRequest{Tenant: q.tenant, Idempotency: r.Header.Get("Idempotency-Key"), Schema: q.sc,
 		Call: reasonr.CommandCall{Entity: ti.Ref, ID: id, Command: mi.Ref, Args: args, Arena: q.a, Caller: q.caller}})
 	if err != nil {
 		s.fail(w, r, err)

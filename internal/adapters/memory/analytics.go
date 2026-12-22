@@ -89,7 +89,7 @@ func (x *Analytics) AppendRows(ctx context.Context, units []kind.CommittedUnit) 
 						args[j] = an.a.Copy(u.Arena, src[j])
 					}
 				}
-				an.rows = append(an.rows, reasonr.AggRow{Type: ee.Type, Event: ev.Name, ID: id, At: u.At, Position: int64(u.Position), Seq: int(ev.Seq), Args: args})
+				an.rows = append(an.rows, reasonr.AggRow{Type: ee.Type, Event: ev.Name, ID: id, At: u.At, Position: int64(u.Position), Seq: int(ev.Seq), Args: args, By: u.By})
 			}
 		}
 		an.applied = u.Position
@@ -331,7 +331,7 @@ func (x *Analytics) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reas
 				args[j] = an.a.Copy(a, src[j])
 			}
 		}
-		an.rows = append(an.rows, reasonr.AggRow{Type: ev.Type, Event: ev.Event, ID: an.a.Copy(a, ev.ID), At: ev.At, Position: int64(ev.Position), Seq: ev.Seq, Args: args})
+		an.rows = append(an.rows, reasonr.AggRow{Type: ev.Type, Event: ev.Event, ID: an.a.Copy(a, ev.ID), At: ev.At, Position: int64(ev.Position), Seq: ev.Seq, Args: args, By: ev.By})
 	}
 	x.mu.Lock()
 	x.tenants[tenant] = an

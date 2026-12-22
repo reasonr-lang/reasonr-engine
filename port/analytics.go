@@ -132,6 +132,9 @@ type AnalyticsRow struct {
 	Event    string
 	ID       Scalar
 	At       time.Time
+	// By is who made the event's unit of work (compiler plan 0049): the
+	// column committedBy; "" — not kept.
+	By string
 	// Values are the columns' values in Table.Columns order: nil — the event
 	// has no such field, or its value is none or sensitive.
 	Values []Scalar

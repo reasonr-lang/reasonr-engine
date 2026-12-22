@@ -202,7 +202,7 @@ func replayCaller(s *reasonr.Schema, vals *codecs.Values, a *reasonr.Arena, uc *
 	if uc.Kind == kind.CallTimer {
 		c.Kind = reasonr.CallerTimer
 	}
-	caller, _, _ := strings.Cut(uc.Caller, kind.ByOperator)
+	caller := kind.CallerOfBy(uc.Caller)
 	if typ, id, ok := strings.Cut(caller, ":"); ok && !strings.HasPrefix(caller, "role ") {
 		if ti := s.Lookup(typ); ti != nil {
 			if v, err := parseID(vals, a, ti.Ref, id); err == nil {

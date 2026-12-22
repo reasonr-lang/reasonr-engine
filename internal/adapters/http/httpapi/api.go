@@ -68,7 +68,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, c *call, a
 			}
 			return "", reasonr.Caller{}, nil, false
 		}
-		c.caller, c.acting = auth.ActingText(a, caller, by), auth.CallerText(a, by)
+		c.caller, c.acting, c.actingBy = auth.ActingText(a, caller, by), auth.CallerText(a, by), by
 	}
 	if port.Offset(r.Context()) != 0 && (s.opts.TimeOffset == nil || !s.opts.TimeOffset(tenant)) {
 		http.Error(w, TimeOffsetHeader+": time is shifted only in test mode and for tenants with demo: true", http.StatusBadRequest)
@@ -271,7 +271,11 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, c *call) {
 		invalidFrom(w, err, "")
 		return
 	}
-	res, err := s.x.Command(r.Context(), &kind.CommandRequest{
+	ctx := r.Context()
+	if c.acting != "" {
+		ctx = kind.WithImpersonator(ctx, c.actingBy)
+	}
+	res, err := s.x.Command(ctx, &kind.CommandRequest{
 		Tenant: tenant, Idempotency: r.Header.Get("Idempotency-Key"), Schema: schema,
 		Call: reasonr.CommandCall{Entity: ti.Ref, ID: id, Command: mi.Ref, Args: args, Arena: a, Caller: caller},
 	})

@@ -2,6 +2,9 @@ package kindcore
 
 import (
 	"context"
+	"strings"
+
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
 	"github.com/reasonr-lang/reasonr-engine/port"
 )
@@ -71,3 +74,31 @@ func OperatorOf(ctx context.Context) string {
 // ByOperator is the suffix of a unit's By when an operator sent its call:
 // "Drivers.Driver:… by operator ann".
 const ByOperator = " by operator "
+
+type impersonatorKey struct{}
+
+// WithImpersonator names the real caller of a call made acting as someone
+// else (X-Reasonr-Act-As, RFC §19): the unit's By keeps both, so the
+// history and an audit over [T.events] see who did it. by's values are in
+// the call's arena.
+func WithImpersonator(ctx context.Context, by reasonr.Caller) context.Context {
+	return context.WithValue(ctx, impersonatorKey{}, by)
+}
+
+// ImpersonatorOf returns the caller of WithImpersonator, or false.
+func ImpersonatorOf(ctx context.Context) (reasonr.Caller, bool) {
+	c, ok := ctx.Value(impersonatorKey{}).(reasonr.Caller)
+	return c, ok
+}
+
+// ByImpersonator is the suffix of a unit's By when its caller acted as
+// someone else: "Riders.Rider:… impersonated by Auth.User:…".
+const ByImpersonator = " impersonated by "
+
+// CallerOfBy is the caller a unit's By names, without the operator or the
+// impersonator who sent the call for it.
+func CallerOfBy(by string) string {
+	by, _, _ = strings.Cut(by, ByOperator)
+	by, _, _ = strings.Cut(by, ByImpersonator)
+	return by
+}

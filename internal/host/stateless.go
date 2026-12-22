@@ -43,6 +43,7 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 	"github.com/reasonr-lang/reasonr-engine/internal/registry"
 	"github.com/reasonr-lang/reasonr-engine/internal/rows"
+	"github.com/reasonr-lang/reasonr-engine/internal/streams"
 	"github.com/reasonr-lang/reasonr-engine/internal/testapi"
 	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
 	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
@@ -797,7 +798,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if e.training != nil {
 		authn = training.Auth{Next: chain, Catalog: programs}
 	}
-	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: authn, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
+	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: authn, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics, Streams: streams.New(),
 		Tracer: e.Tracer, Switches: e.Switches}
 	for cx, at := range cfg.ContextPeers {
 		u, _ := url.Parse(at) // checked by the configuration
