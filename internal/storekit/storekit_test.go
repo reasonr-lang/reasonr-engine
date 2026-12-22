@@ -3,7 +3,7 @@ package storekit
 import (
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 func TestValueRoundTrip(t *testing.T) {

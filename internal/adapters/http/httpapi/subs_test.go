@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 type fakeSub struct{ ch chan kind.Delivery }

@@ -87,6 +87,10 @@ const (
 	GoGCPauseSeconds     = "go_gc_pause_seconds_total"
 	ProcessCPUSeconds    = "process_cpu_seconds_total"
 	ProcessResidentBytes = "process_resident_memory_bytes"
+	CacheHitsTotal       = "reasonr_cache_hits_total"
+	CacheMissesTotal     = "reasonr_cache_misses_total"
+	CacheBytes           = "reasonr_cache_bytes"
+	CacheDroppedTotal    = "reasonr_cache_dropped_total"
 )
 
 // Catalog is every metric the engine and its adapters write. The other
@@ -193,6 +197,18 @@ var Catalog = []Def{
 	{Name: Ready, Kind: Gauge, Area: "Processes",
 		Help:   "1 — the process is ready to serve (its kind caught up).",
 		ReadBy: "alert ReasonrNotReady; dashboard Environment"},
+	{Name: CacheHitsTotal, Kind: Counter, Area: "Processes",
+		Help:   "Records the entity cache served by identifier (compiler plan 0058).",
+		ReadBy: "dashboard Processes (the cache's share of reads)"},
+	{Name: CacheMissesTotal, Kind: Counter, Area: "Processes",
+		Help:   "Reads by identifier the entity cache did not have: the store read them.",
+		ReadBy: "dashboard Processes (the cache's share of reads)"},
+	{Name: CacheBytes, Kind: Gauge, Area: "Processes",
+		Help:   "Bytes in the entity cache (the engine kind's cache setting).",
+		ReadBy: "dashboard Processes"},
+	{Name: CacheDroppedTotal, Kind: Counter, Area: "Processes",
+		Help: "Records that left the entity cache by reason: change, conflict, stale, forget, epoch, size.", Labels: []string{"reason"},
+		ReadBy: "dashboard Processes (stale and conflict are commands that read again from the store)"},
 	{Name: GoGoroutines, Kind: Gauge, Area: "Processes",
 		Help:   "Goroutines of the process.",
 		ReadBy: "runbook process (a leak of goroutines); dashboard Processes"},
@@ -215,6 +231,8 @@ var Catalog = []Def{
 
 // Extend adds an engine kind's or an adapter's metrics to the catalog;
 // a name already there is not added again.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func Extend(defs ...Def) {
 	for _, d := range defs {
 		if Lookup(d.Name) == nil {

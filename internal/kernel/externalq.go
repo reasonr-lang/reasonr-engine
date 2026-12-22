@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // external answers a query of an external system that a layout binds

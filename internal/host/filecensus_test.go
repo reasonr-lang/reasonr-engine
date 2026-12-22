@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/files"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/files"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestFileCensus: a file a row references stays taken; replaced by another,

@@ -22,17 +22,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
-	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/internal/filelink"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/testhold"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/livehub"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/telemetry"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/egress"
+	"github.com/reasonr-lang/reasonr-engine/internal/filelink"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Options are the transport settings.
@@ -79,6 +79,10 @@ type Options struct {
 	// AllPublic opens every public method in /api (test mode); otherwise
 	// only those published in the external API contract (RFC §31.3.1).
 	AllPublic bool
+	// OpenAPI opens every public method in /api in a tenant's data: the
+	// training tenants, which their demo fills and only their trainee
+	// enters (compiler plan 0059, R3); nil — none.
+	OpenAPI func(port.Tenant) bool
 	// TimeOffset reports whether a tenant accepts the Reasonr-Time-Offset
 	// header (RFC §27.5): every tenant in test mode, otherwise the demo
 	// tenants; nil — none.

@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // ACL is an effect stream consumer that delivers events of other bounded

@@ -4,7 +4,7 @@ import (
 	"context"
 	"flag"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // TestDriver is a driver of acceptance test runs an adapter adds to

@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
-	"github.com/tycheg/reasonr-engine/internal/bus"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/integration"
+	"github.com/reasonr-lang/reasonr-engine/internal/bus"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // RetryPolicy is the retry strategy of external requests
@@ -96,6 +96,9 @@ type Sender struct {
 	Poll    time.Duration
 	Log     *slog.Logger
 	Metrics port.Metrics
+	// Home are the tenants whose requests go nowhere: a training tenant's
+	// (compiler plan 0059, R3) charge no card and send no push; nil — none.
+	Home func(port.Tenant) bool
 
 	Meter *obs.Meter // nil — one over Metrics
 	// Tracer makes a span of each attempt of a traced request, a child of
@@ -253,6 +256,10 @@ func (s *Sender) deliver(ctx context.Context, r *kind.LeasedRequest) {
 		s.done(ctx, r, c, "expired")
 		return
 	}
+	if s.Home != nil && s.Home(r.Tenant) {
+		s.done(ctx, r, c, "training")
+		return
+	}
 	if param := forgottenParam(mi.Params, r.Arena, r.Request.Args); param != "" {
 		s.Log.Warn("external request not sent: the subject of a personal argument is forgotten", "tenant", string(r.Tenant),
 			"position", uint64(r.Position), "request", ti.Name+"."+mi.Name, "param", param)
@@ -352,20 +359,6 @@ func forgottenParam(params []reasonr.FieldInfo, a *reasonr.Arena, args reasonr.R
 		}
 	}
 	return ""
-}
-
-// ReadyRequest fills what the transport t gets ready in the request r, as
-// the sender does before Send (tests of transports).
-func ReadyRequest(c kind.Catalog, t ports.Transport, r *kind.LeasedRequest) error {
-	s, err := c.Schema(r.Tenant)
-	if err != nil {
-		return err
-	}
-	ti := s.Type(r.Request.System)
-	if ti == nil || int(r.Request.Request) >= len(ti.Methods) {
-		return fmt.Errorf("unknown request %d.%d", r.Request.System, r.Request.Request)
-	}
-	return ready(s, ti, &ti.Methods[r.Request.Request], t, r)
 }
 
 // ready fills what a transport gets ready (port.LeasedRequest): the names,

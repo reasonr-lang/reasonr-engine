@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // RunCoordinator runs the set of the effect stream coordination port:

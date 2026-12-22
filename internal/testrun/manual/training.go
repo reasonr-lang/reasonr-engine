@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // training reports a trainee's lessons to the product's Training module

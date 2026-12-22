@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // runSchemas checks port.Schemas: the schema written last, tables and

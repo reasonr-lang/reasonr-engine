@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // Row diffs of a live query (compiler plan 0049, T4): with ?diffs=rows a

@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 // RunFunc is the server entry point with a hook: ready gets the built

@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	_ "github.com/tycheg/reasonr-engine/internal/builtin"
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/conformance"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	_ "github.com/reasonr-lang/reasonr-engine/internal/builtin"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/conformance"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/pii"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // schemaOnly is an interpreter that has only a schema: for build checks.

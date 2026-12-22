@@ -3,9 +3,9 @@ package server
 import (
 	"sync"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 )
 
 // uiCatalog holds the models with an interface for the app API (RFC §22)

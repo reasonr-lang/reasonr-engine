@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Refresh is how often an instance rereads the rules without a hub message.

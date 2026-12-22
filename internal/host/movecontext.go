@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/rows"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/rows"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // MoveContext moves a bounded context to another main store (reasonrd

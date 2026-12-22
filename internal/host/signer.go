@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
 )
 
 // DefaultIssuer is iss in the engine's JWT when integrations.auth.issuer is not set.

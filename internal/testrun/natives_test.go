@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // The native module Grid of testdata/natives (compiler plan 0030): a

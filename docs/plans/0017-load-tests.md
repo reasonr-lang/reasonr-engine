@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Basis** | [Roadmap](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md), §1; its stages L3–L4 continue in [plan 0052](https://github.com/tycheg/reasonr-compiler/blob/main/docs/plans/0052-performance-at-scale.md) (§2 item 5) |
+| **Basis** | [Roadmap](https://github.com/reasonr-lang/reasonr-compiler/blob/main/docs/roadmap.md), §1; its stages L3–L4 continue in [plan 0052](https://github.com/reasonr-lang/reasonr-compiler/blob/main/docs/plans/0052-performance-at-scale.md) (§2 item 5) |
 | **Status** | L1, L2 — done; L3, L4 — partly (2026-11-13, §8) |
 | **Branch** | `perf` |
 

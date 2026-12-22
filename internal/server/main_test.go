@@ -13,11 +13,11 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	plugin "github.com/tycheg/reasonr-engine/port/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	plugin "github.com/reasonr-lang/reasonr-engine/port/registry"
 )
 
 // TestServer: reasonrd by engine.yaml with the taxi model (base and acme)
@@ -123,7 +123,7 @@ limits: { retries: 4 }
 	}
 	// The app API (RFC §22): test sign-in and the sign-in portal, the
 	// manifest, screen data, the web runtime.
-	if code, body := do("GET", "/app/_login", "", ""); code != 200 || body != `{"test":true,"portal":true}` {
+	if code, body := do("GET", "/app/_login", "", ""); code != 200 || body != `{"test":true,"portal":true,"training":true}` {
 		t.Fatalf("/app/_login: %d %s", code, body)
 	}
 	if code, body := do("GET", "/app/_portal/actors?type=Driver", "", ""); code != 200 || !strings.Contains(body, d1) {

@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/session"
 )
 
 // provider is a fake OpenID Connect provider with a realm per tenant: the

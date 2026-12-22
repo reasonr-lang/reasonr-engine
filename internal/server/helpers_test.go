@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/servertest"
+	"github.com/reasonr-lang/reasonr-engine/internal/servertest"
 )
 
 // server runs reasonrd and returns its address and the stop function.

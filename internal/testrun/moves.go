@@ -4,8 +4,8 @@ import (
 	"strings"
 	"sync"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
 )
 
 // moves collects the transitions of state machines the tests went through
@@ -56,19 +56,20 @@ func (m *moves) collect(e *memory.Engine) {
 
 // uncovered lists the transitions of the model's machines no test went
 // through, in declaration order.
-func (m *moves) uncovered(s *reasonr.Schema) []string {
+func (m *moves) uncovered(s *reasonr.Schema) (out []string, total int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := []string{}
+	out = []string{}
 	for i := range s.Types {
 		ti := &s.Types[i]
 		for _, mc := range ti.Machines {
 			for _, mv := range mc.Moves {
+				total++
 				if k := moveKey(ti.Name, mc.Field, mv.From, mv.To); !m.seen[k] {
 					out = append(out, k)
 				}
 			}
 		}
 	}
-	return out
+	return out, total
 }

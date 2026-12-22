@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // At returns the value at a path in the record state; IDField is the

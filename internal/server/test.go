@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/tycheg/reasonr-engine/internal/registry"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/internal/testrun/manual"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun/manual"
 )
 
 // testCommand is reasonrd test (testrun.Command): acceptance tests on the

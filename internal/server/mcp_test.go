@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // TestMCPStdio is reasonrd mcp --stdio: an agent on a developer machine

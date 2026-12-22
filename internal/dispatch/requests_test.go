@@ -9,12 +9,13 @@ import (
 	"testing"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
-	"github.com/tycheg/reasonr-engine/internal/dispatch"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/integration"
+	"github.com/reasonr-lang/reasonr-engine/internal/dispatch"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // sender is the request sender of the fixture's store with the sender
@@ -193,6 +194,22 @@ func TestRequestsDropped(t *testing.T) {
 	s.Default = nil
 	if n, err := s.SendDue(ctx); err != nil || n != 1 || f.store.Requests(tenant) != 0 || fail.count() != 2 {
 		t.Fatalf("without a transport: %d attempts, %d requests, %v", n, f.store.Requests(tenant), err)
+	}
+}
+
+// TestRequestsHome: a tenant whose requests stay home (a training tenant,
+// compiler plan 0059, R3) sends none: the request is done unsent.
+func TestRequestsHome(t *testing.T) {
+	f := newFixture(t)
+	b := f.box()
+	f.put(b, 1)
+	f.expire(b)
+	fail := &failing{}
+	now := start
+	s := f.sender(fail, &now)
+	s.Home = func(t port.Tenant) bool { return t == tenant }
+	if n, err := s.SendDue(context.Background()); err != nil || n != 1 || fail.count() != 0 || f.store.Requests(tenant) != 0 {
+		t.Fatalf("%d attempts, %d sends, %d requests left, %v", n, fail.count(), f.store.Requests(tenant), err)
 	}
 }
 

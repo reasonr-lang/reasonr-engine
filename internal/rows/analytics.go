@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/storekit"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The analytics of a store of another repository (compiler plan 0047):
@@ -334,6 +334,15 @@ func (s *Store) analytics() (*Analytics, error) {
 		s.anX.UseReader(s)
 	})
 	return s.anX, nil
+}
+
+// OwnAnalytics is the store's analytics when its store keeps them; nil —
+// it does not (memory.OwnAnalytics: the acceptance tests read them).
+func (s *Store) OwnAnalytics() kind.Analytics {
+	if x, err := s.analytics(); err == nil {
+		return x
+	}
+	return nil
 }
 
 // UseReader sets the store of the entities whose scope fields the

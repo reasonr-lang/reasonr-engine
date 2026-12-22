@@ -3,9 +3,9 @@
 // calls Main, as reasonrd does:
 //
 //	import (
-//		"github.com/tycheg/reasonr-engine/server"
-//		_ "github.com/tycheg/reasonr-stateless/src"
-//		_ "github.com/tycheg/reasonr-postgres/src"
+//		"github.com/reasonr-lang/reasonr-engine/server"
+//		_ "github.com/reasonr-lang/reasonr-stateless/src"
+//		_ "github.com/reasonr-lang/reasonr-postgres/src"
 //	)
 //
 //	func main() { os.Exit(server.Main(os.Args[1:])) }
@@ -17,7 +17,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/tycheg/reasonr-engine/internal/server"
+	"github.com/reasonr-lang/reasonr-engine/internal/server"
 )
 
 // Main runs the subcommand from args, stopping on SIGINT and SIGTERM; it

@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Signer signs the engine's JWT for the integration service (RFC §18):

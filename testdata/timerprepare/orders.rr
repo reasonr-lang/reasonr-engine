@@ -1,7 +1,7 @@
 # A timer's command with a prepare (compiler plan 0026): an order reprices
 # itself a minute after it is placed, reading its tariff in the prepare.
-# A kind whose business logic processor must not run prepare hands the
-# fired timer to a gateway, which prepares it (kind.TimerPreparer).
+# A kind whose ordered execution must not run prepare hands the fired
+# timer to a front process, which prepares it (kind.TimerPreparer).
 
 role clerk
 

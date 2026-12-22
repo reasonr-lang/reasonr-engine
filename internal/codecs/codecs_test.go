@@ -6,20 +6,21 @@ import (
 	"fmt"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/codecs/codecstest"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs/codecstest"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestRoundTrip: the arguments of every step of the example tests and the
 // results of their queries go through a codec adapter and back unchanged —
 // a binary test format the compiler does not know and the json codec's own
-// writer and reader; the tests pass on the decoded values.
+// writer and reader, which write the compiler's canonical JSON; the tests
+// pass on the decoded values.
 func TestRoundTrip(t *testing.T) {
-	for _, c := range []port.Codec{codecstest.TLV, codecs.JSON} {
+	for _, c := range []port.Codec{codecstest.TLV, codecs.JSON, walkedJSON{codecs.JSON}} {
 		for _, m := range []struct{ dir, ext string }{{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"totals", ""}} {
 			t.Run(c.Name()+"/"+m.dir+m.ext, func(t *testing.T) {
 				model, err := reasonr.Build(testmodels.Dir(m.dir), reasonr.Options{Extension: m.ext, Test: true})
@@ -47,6 +48,27 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// walkedJSON is the json codec under another name: its values go through
+// its writer and reader, not the compiler's canonical JSON.
+type walkedJSON struct{ port.Codec }
+
+func (walkedJSON) Name() string { return "json-walked" }
+
+// canonical fails unless the walked json wrote what the compiler writes.
+func (r *roundTrip) canonical(data []byte, enc func(*codecs.Values) ([]byte, error)) error {
+	if _, ok := r.c.(walkedJSON); !ok {
+		return nil
+	}
+	want, err := enc(codecs.JSONOf(r.s, codecs.Options{}))
+	if err != nil {
+		return err
+	}
+	if string(data) != string(want) {
+		return fmt.Errorf("the walked json %s, the canonical %s", data, want)
+	}
+	return nil
+}
+
 type roundTrip struct {
 	t *testing.T
 	c port.Codec
@@ -60,6 +82,9 @@ func (r *roundTrip) args(a *reasonr.Arena, mi *reasonr.MethodInfo, args reasonr.
 	data, err := v.AppendArgs(nil, a, mi.Params, args)
 	if err != nil {
 		return args, fmt.Errorf("%s: encoding: %v", mi.Name, err)
+	}
+	if err := r.canonical(data, func(j *codecs.Values) ([]byte, error) { return j.AppendArgs(nil, a, mi.Params, args) }); err != nil {
+		return args, fmt.Errorf("%s: %v", mi.Name, err)
 	}
 	back, err := v.DecodeArgs(a, mi.Params, data)
 	if err != nil {
@@ -81,6 +106,9 @@ func (r *roundTrip) value(a *reasonr.Arena, t reasonr.Type, x reasonr.Value) err
 	data, err := v.Append(nil, a, t, x)
 	if err != nil {
 		return fmt.Errorf("encoding a %s: %v", t.Kind, err)
+	}
+	if err := r.canonical(data, func(j *codecs.Values) ([]byte, error) { return j.Append(nil, a, t, x) }); err != nil {
+		return fmt.Errorf("a %s: %v", t.Kind, err)
 	}
 	back, err := v.Decode(a, t, data)
 	if err != nil {
@@ -172,7 +200,7 @@ func TestPages(t *testing.T) {
 	}
 	pageT := reasonr.Type{Kind: reasonr.KindPage, Elem: &reasonr.Type{Kind: reasonr.KindRecord, Ref: row}}
 	reqT := reasonr.Type{Kind: reasonr.KindPageRequest}
-	for _, c := range []port.Codec{codecstest.TLV, codecs.JSON} {
+	for _, c := range []port.Codec{codecstest.TLV, codecs.JSON, walkedJSON{codecs.JSON}} {
 		v := codecs.New(c, s, codecs.Options{})
 		for _, x := range []struct {
 			t reasonr.Type

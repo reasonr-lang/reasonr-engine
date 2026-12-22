@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 const tipsModel = `role admin
@@ -138,4 +138,46 @@ func TestFeatureTest(t *testing.T) {
 	if code := Run(context.Background(), []string{"test", "--driver", "memory,api", dir}, &out, &errs); code != 0 {
 		t.Fatalf("code %d:\n%s\n%s", code, out.String(), errs.String())
 	}
+}
+
+// TestFeatureStore: reasonrd feature on|off|list|log rolls a flag out in
+// the store engine.yaml names (features:), at each level; the next process
+// reads it; a flag, a level, a tenant or an actor the environment has not
+// is refused.
+func TestFeatureStore(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "m.rr"), []byte(tipsModel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, dir, "features: main\n")
+	const o1 = "00000000-0000-4000-8000-0000000000a1"
+	tip := func() string { return e.ok("call", "--role", "admin", "Order:"+o1+".LeaveTip", `{"amount": 5}`) }
+	has(t, tip(), "tipsDisabled")
+	has(t, e.ok("feature", "on", "tips", "--role", "admin", "--tenant", "default"), "tips on: role=admin tenant=default")
+	has(t, tip(), `"status":"accepted"`)
+	has(t, e.ok("feature", "on", "tips", "--tenant", "default"), "tips on: tenant=default")
+	has(t, e.ok("feature", "on", "tips", "--all"), "tips on:")
+	list := e.ok("feature", "list")
+	has(t, list, "FLAG", "tips", "2026-11-07", "role=admin tenant=default", "Tips for the driver")
+	has(t, e.ok("feature", "list", "--format", "json"), `"tips"`)
+	has(t, e.ok("feature", "off", "tips"), "tips off: every level")
+	has(t, tip(), "tipsDisabled")
+	if l := e.ok("feature", "log", "tips"); strings.Count(l, "tips") != 4 || !strings.Contains(l, "off at every level") {
+		t.Fatalf("feature log:\n%s", l)
+	}
+	has(t, e.ok("feature", "log"), "tips")
+
+	e.fails(2, "feature on <flag>", "feature", "on")
+	e.fails(1, `no feature flag "nope"`, "feature", "on", "nope", "--all")
+	e.fails(2, "set a level", "feature", "on", "tips")
+	e.fails(2, "set one level", "feature", "on", "tips", "--all", "--tenant", "default")
+	e.fails(2, "--role is a role in a tenant", "feature", "on", "tips", "--role", "admin")
+	e.fails(2, `tenant "acme" is not in tenants`, "feature", "on", "tips", "--tenant", "acme")
+	e.fails(2, "--actor:", "feature", "on", "tips", "--actor", "Nobody:1")
+	e.fails(2, `unknown format "xml"`, "feature", "list", "--format", "xml")
+	e.fails(2, "reasonrd: feature list", "feature")
+	e.fails(2, "reasonrd: feature list", "feature", "fly")
+
+	// without features: the main store keeps them
+	has(t, newEnv(t, dir, "").ok("feature", "list"), "tips  2026-11-07")
 }

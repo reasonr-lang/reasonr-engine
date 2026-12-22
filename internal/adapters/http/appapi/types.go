@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 var basicKinds = map[string]reasonr.Kind{

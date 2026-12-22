@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // person is a people row with a personal value of the subject id.
@@ -252,6 +252,19 @@ func runCoordinator(t *testing.T, open Open) {
 	must(t, c.SetCursor(ctx(t), "bus", 3))
 	if pos, err := c.Cursor(ctx(t), "events"); pos != 7 || err != nil {
 		t.Fatalf("Cursor: %d %v", pos, err)
+	}
+	// The cursors by a prefix, where the store lists them (training tenants' days).
+	if l, ok := c.(port.CursorLister); ok {
+		must(t, c.SetCursor(ctx(t), "training:office:a1", 20261222))
+		must(t, c.SetCursor(ctx(t), "training:office_x:b2", 20261221))
+		must(t, c.SetCursor(ctx(t), "training%:c3", 1))
+		got, err := l.Cursors(ctx(t), "training:")
+		if err != nil || len(got) != 2 || got["training:office:a1"] != 20261222 || got["training:office_x:b2"] != 20261221 {
+			t.Fatalf("Cursors: %v %v", got, err)
+		}
+		if got, err := l.Cursors(ctx(t), "training%"); err != nil || len(got) != 1 {
+			t.Fatalf("Cursors of a prefix with a wildcard of SQL: %v %v", got, err)
+		}
 	}
 	acquire := func(holder string, now time.Duration) bool {
 		t.Helper()

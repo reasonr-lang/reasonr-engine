@@ -23,7 +23,7 @@ func Root() string {
 // examples is the examples directory of the compiler module the engine
 // requires: the workspace directory here, the module cache in a copy.
 var examples = sync.OnceValues(func() (string, error) {
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/tycheg/reasonr-compiler").Output()
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/reasonr-lang/reasonr-compiler").Output()
 	if err != nil {
 		return "", err
 	}
@@ -49,8 +49,10 @@ func Dir(name string) string {
 	return filepath.Join(Root(), name)
 }
 
-// auth is the authentication module the taxi example requires.
-const auth = "github.com/tycheg/reasonr-auth"
+// authName is the authentication module the taxi example requires, by the
+// end of its path: the example may pin a version released under the
+// framework's old owner.
+const authName = "/reasonr-auth"
 
 // Modules is the REASONR_MODULES value for copies of models outside
 // engine/testdata: the taxi's authentication module is the replace
@@ -64,7 +66,7 @@ func Modules() string {
 	if err != nil {
 		panic("testmodels: " + err.Error())
 	}
-	section, version := "", ""
+	section, version, auth := "", "", ""
 	for _, line := range strings.Split(string(data), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -74,9 +76,10 @@ func Modules() string {
 			continue
 		}
 		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
-		if key != auth {
+		if !strings.HasSuffix(key, authName) {
 			continue
 		}
+		auth = key
 		value = strings.TrimSpace(value)
 		switch section {
 		case "replace":

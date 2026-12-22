@@ -17,15 +17,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/internal/filelink"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/kindreg"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/testhold"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/port"
-	plugin "github.com/tycheg/reasonr-engine/port/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/egress"
+	"github.com/reasonr-lang/reasonr-engine/internal/filelink"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/kindreg"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
+	"github.com/reasonr-lang/reasonr-engine/port"
+	plugin "github.com/reasonr-lang/reasonr-engine/port/registry"
 )
 
 // Deps are the shared dependencies of factories.
@@ -49,6 +49,13 @@ type Deps struct {
 	Test bool
 	// Demo holds the tenants with demo: true (RFC §27.5).
 	Demo map[string]bool
+	// Training gives the person's training tenant for a tour that acts
+	// (compiler plan 0059, R3): home is the tenant they are in, person
+	// the actor they are, scenario the tour's demo. nil — none.
+	Training func(ctx context.Context, home port.Tenant, person, scenario string) (port.Tenant, error)
+	// TrainingTenants: the training tenants of a production server take a
+	// scenario's time offset, as demo tenants do.
+	TrainingTenants bool
 	// TenantThemes are the brands of the tenants' apps (tenants.<t>.theme).
 	TenantThemes map[string]map[string]string
 	// Issuers are the token issuers from auth (issuer of jwt): the
@@ -284,28 +291,6 @@ func KMS(typ string) (KMSFactory, error) {
 // Codec returns a registered codec.
 func Codec(name string) (port.Codec, error) {
 	return lookup(codecs, plugin.Registered().Codecs, func(c port.Codec) port.Codec { return c }, "codec", name)
-}
-
-// CodecByType returns the registered codec of the media type ct
-// (Content-Type, an Accept item) without parameters; false — none.
-func CodecByType(ct string) (port.Codec, bool) {
-	ct, _, _ = strings.Cut(ct, ";")
-	ct = strings.TrimSpace(strings.ToLower(ct))
-	mu.RLock()
-	all := make([]port.Codec, 0, len(codecs))
-	for _, c := range codecs {
-		all = append(all, c)
-	}
-	mu.RUnlock()
-	for _, c := range plugin.Registered().Codecs {
-		all = append(all, c)
-	}
-	for _, c := range all {
-		if c.ContentType() == ct {
-			return c, true
-		}
-	}
-	return nil, false
 }
 
 // Kind returns a registered engine kind; "" is stateless.

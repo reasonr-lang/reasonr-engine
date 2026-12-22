@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // MaxCascade is how many units of work the fake cascade of one step may run

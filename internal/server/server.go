@@ -36,24 +36,25 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
-	_ "github.com/tycheg/reasonr-engine/internal/builtin"
-	"github.com/tycheg/reasonr-engine/internal/check"
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/plugins"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/registry"
-	"github.com/tycheg/reasonr-engine/internal/servertest"
-	"github.com/tycheg/reasonr-engine/port"
-	"github.com/tycheg/reasonr-engine/port/flags"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/telemetry"
+	_ "github.com/reasonr-lang/reasonr-engine/internal/builtin"
+	"github.com/reasonr-lang/reasonr-engine/internal/check"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/plugins"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/servertest"
+	"github.com/reasonr-lang/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port/flags"
 )
 
 // Main is the binary's entry point: the subcommand from args, stopping on
@@ -339,7 +340,7 @@ func (c *common) build(ctx context.Context, stderr io.Writer, test bool) int {
 		c.addTestModels(models, stderr)
 	}
 	var err error
-	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Test: test, Models: models, UI: c.uiCatalog(), Switches: c.switches}); err != nil {
+	if c.engine, err = host.Build(c.cfg, c.programs, host.Options{Logger: c.log, Test: test, Models: models, Demos: c.demos(), UI: c.uiCatalog(), Switches: c.switches}); err != nil {
 		fmt.Fprintf(stderr, "reasonrd: %v\n", err)
 		return 2
 	}
@@ -472,6 +473,36 @@ func (c *common) addTestModels(models map[string]reasonr.Interpreter, stderr io.
 		models[ext] = m
 		// The store schema — for models that have no tenants yet too.
 		c.models = append(c.models, &modelInfo{name: ext, model: m})
+	}
+}
+
+// demos gives the test program of a model by name, built once: its demo
+// scenarios fill the training tenants (compiler plan 0059, R3).
+func (c *common) demos() func(string) (*reasonr.Model, error) {
+	var mu sync.Mutex
+	built := map[string]*reasonr.Model{}
+	return func(name string) (*reasonr.Model, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if m := built[name]; m != nil {
+			return m, nil
+		}
+		ext := name
+		if name == "base" {
+			ext = ""
+		}
+		var m *reasonr.Model
+		var err error
+		if c.module != nil {
+			m, err = c.module.Build(reasonr.Options{Extension: ext, Test: true, Real: realSystems(c.cfg)})
+		} else {
+			m, err = reasonr.Build(*c.modelDir, reasonr.Options{Extension: ext, Test: true})
+		}
+		if err != nil {
+			return nil, err
+		}
+		built[name] = m
+		return m, nil
 	}
 }
 

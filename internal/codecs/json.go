@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // JSON is the built-in codec: the canonical JSON of values (RFC §30). Values

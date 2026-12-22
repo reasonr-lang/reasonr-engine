@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/storekit"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Command runs a command and commits its unit of work (RFC §30.6): on a
@@ -257,13 +257,14 @@ func (k *Kernel) remembered(ctx context.Context, tenant port.Tenant, key string,
 // of the fired timer or None. A nil response without an error — the timer is gone.
 func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant port.Tenant, call reasonr.CommandCall, key string, fired reasonr.Value) (*kind.CommandResult, error) {
 	s := interp.Schema()
-	e := &env{k: k, tenant: tenant, schema: s, blind: k.blindTarget(s, call)}
+	e := &env{k: k, tenant: tenant, schema: s, blind: k.blindTarget(s, call), useCache: true}
 	for attempt := range k.cfg.Retries {
 		if attempt > 0 {
 			if err := conflictPause(ctx, attempt); err != nil {
 				return nil, err
 			}
 		}
+		e.served = e.served[:0]
 		if k.cfg.JournalCalls {
 			e.issued = &idLog{}
 		}
@@ -284,6 +285,16 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			if out, err = k.run(ctx, interp, call, e); err != nil {
 				return nil, err
 			}
+		}
+		// The records read from the entity cache and not written are
+		// confirmed with the store before the command answers.
+		if stale, err := k.probe(ctx, e, out); err != nil {
+			out.Release()
+			return nil, err
+		} else if stale {
+			out.Release()
+			e.noCache = true
+			continue
 		}
 		if len(out.Errors) > 0 {
 			return k.reject(ctx, tenant, call, key, fired, out)
@@ -344,6 +355,8 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			k.meter.Add(obs.ConflictsTotal, tenant, 1, method)
 			k.log.Log(obs.WithCall(ctx, tenant, method), obs.LevelWarn, "command repeated on a version conflict",
 				"tenant", string(tenant), "method", method, "attempt", attempt+1, "error", err.Error())
+			k.cacheConflict(tenant, out)
+			e.noCache = true
 			out.Release()
 			continue
 		case errors.Is(err, port.ErrDuplicateKey):
@@ -357,6 +370,7 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 			return nil, err
 		}
 		res.Position = pos
+		k.cacheCommitted(tenant, s, pos, out)
 		k.publish(ctx, tenant, pos, call.Now, out, call.Caller, call.Arena)
 		k.changed(ctx, tenant, s, pos, out)
 		k.forgotten(ctx, tenant, s, out)
@@ -633,6 +647,23 @@ func (k *Kernel) changed(ctx context.Context, tenant port.Tenant, s *reasonr.Sch
 	}
 	for i := range out.Work.Projections {
 		add(out.Work.Projections[i].Projection)
+	}
+	// The keys of the records written, after the types (compiler plan
+	// 0058): the instances' entity caches drop just those; a unit of many
+	// sends its types only.
+	if n := len(out.Work.Entities); port.ChangeKeys.Enabled() && n > 0 && n <= port.MaxChangeKeys {
+		types := make([]string, 0, len(vals)-1)
+		for _, v := range vals[1:] {
+			types = append(types, a.Text(v))
+		}
+		keys := make([]port.ChangeKey, 0, n)
+		for i := range out.Work.Entities {
+			ch := &out.Work.Entities[i]
+			if ti := s.Type(ch.Type); ti != nil {
+				keys = append(keys, port.ChangeKey{Type: ti.Name, ID: reasonr.AppendValue(nil, a, ch.ID), Version: ch.Version + 1})
+			}
+		}
+		vals = append(vals, a.Bytes(kind.EncodeChangeKeys(types, keys)))
 	}
 	n := reasonr.Notification{Args: a.Record(0, vals...), To: a.String(kind.ChangesKey)}
 	if err := k.cfg.Hub.Publish(ctx, tenant, a, []reasonr.Notification{n}); err != nil {

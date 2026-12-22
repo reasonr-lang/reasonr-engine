@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/port"
-	"github.com/tycheg/reasonr-engine/port/flags"
+	"github.com/reasonr-lang/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port/flags"
 )
 
 // runLoadRows checks port.RowBatchReader (compiler plan 0056): the rows

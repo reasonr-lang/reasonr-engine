@@ -23,26 +23,27 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/appapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/integration"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	"github.com/tycheg/reasonr-engine/internal/adapters/presidio"
-	"github.com/tycheg/reasonr-engine/internal/adapters/push"
-	"github.com/tycheg/reasonr-engine/internal/bus"
-	_ "github.com/tycheg/reasonr-engine/internal/codecs" // the built-in json
-	"github.com/tycheg/reasonr-engine/internal/config"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/registry"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/appapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/integration"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/livehub"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/session"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/presidio"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/push"
+	"github.com/reasonr-lang/reasonr-engine/internal/bus"
+	_ "github.com/reasonr-lang/reasonr-engine/internal/codecs" // the built-in json
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/pii"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/training"
+	"github.com/reasonr-lang/reasonr-engine/port"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 func init() {
@@ -302,8 +303,12 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 			opts.Codecs = append(opts.Codecs, c)
 		}
 	}
-	// The scenario clock offset — in test mode and for demo tenants (RFC §27.5).
-	opts.TimeOffset = func(t port.Tenant) bool { return d.Test || d.Demo[string(t)] }
+	// The scenario clock offset — in test mode, for demo tenants (RFC §27.5)
+	// and training tenants (compiler plan 0059, R3).
+	opts.TimeOffset = func(t port.Tenant) bool { return d.Test || d.Demo[string(t)] || d.TrainingTenants && training.Is(t) }
+	if d.TrainingTenants {
+		opts.OpenAPI = training.Is
+	}
 	opts.Holds = d.Holds
 	// The MCP server at /mcp (RFC §31.3.2): by ingress.mcp, always in test mode.
 	if opts.MCP, err = n.Bool("mcp", d.Test); err != nil {
@@ -378,7 +383,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 // uiOptions reads ingress[].ui: the runtime build directory and OIDC
 // sign-in (RFC §22).
 func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
-	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch,
+	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, Training: d.Training, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch,
 		Live: livehub.Options{Changes: d.Changes}}
 	opts.Reader, _ = d.State.(kind.Reader) // the sign-in portal lists actors
 	if n == nil {
@@ -635,6 +640,10 @@ func findOIDC(a ports.Authenticator) *auth.OIDC {
 				return o
 			}
 		}
+	case interface{ Unwrap() ports.Authenticator }:
+		// The counted sign-ins, the training tenants' own: the provider is
+		// inside.
+		return findOIDC(x.Unwrap())
 	}
 	return nil
 }

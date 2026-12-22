@@ -5,7 +5,7 @@
 // permissions and scopes before that, so it translates the same way.
 package acting
 
-import reasonr "github.com/tycheg/reasonr-compiler"
+import reasonr "github.com/reasonr-lang/reasonr-compiler"
 
 // As returns the caller of method mi of type ti as the actor of the
 // method's access it passes through an ACL: the first actor condition, in

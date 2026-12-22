@@ -1,0 +1,76 @@
+let r1 = new Ride.Id
+let r2 = new Ride.Id
+let r3 = new Ride.Id
+let r4 = new Ride.Id
+let r5 = new Ride.Id
+
+test "Rides by day and class"
+  given
+    [r1].Complete(classCode: Class.economy, amount: 10.0, minutesLate: 0, driver: "ann").as(admin)
+    [r2].Complete(classCode: Class.economy, amount: 14.0, minutesLate: 9, driver: "bob").as(admin)
+    [r3].Complete(classCode: Class.comfort, amount: 40.0, minutesLate: 0, driver: "ann").as(admin)
+  when
+    Ride.ByDay(from: today.addDays(-1), to: today.addDays(1), pageReq: pageRequest(size: 10)).as(admin)
+  then
+    contains(classCode: Class.comfort, rides: 1, fares: 40.0, late: 0, avgFare: 40.0)
+    contains(classCode: Class.economy, rides: 2, fares: 24.0, late: 1, avgFare: 12.0)
+
+test "A page of groups, the dearest first"
+  given
+    [r1].Complete(classCode: Class.economy, amount: 10.0, minutesLate: 0, driver: "ann").as(admin)
+    [r2].Complete(classCode: Class.economy, amount: 14.0, minutesLate: 0, driver: "bob").as(admin)
+    [r3].Complete(classCode: Class.comfort, amount: 50.0, minutesLate: 0, driver: "bob").as(admin)
+  when
+    Ride.ByDay(from: today.addDays(-1), to: today.addDays(1), pageReq: pageRequest(size: 1)).as(admin)
+  then
+    contains(classCode: Class.comfort, rides: 1)
+
+test "A class's range, drivers and median; a class of one ride is left out"
+  given
+    [r1].Complete(classCode: Class.economy, amount: 10.0, minutesLate: 2, driver: "ann").as(admin)
+    [r2].Complete(classCode: Class.economy, amount: 14.0, minutesLate: 4, driver: "bob").as(admin)
+    [r3].Complete(classCode: Class.economy, amount: 12.0, minutesLate: 6, driver: "ann").as(admin)
+    [r4].Complete(classCode: Class.comfort, amount: 40.0, minutesLate: 0, driver: "cid").as(admin)
+  when
+    Ride.Classes().as(admin)
+  then
+    contains(classCode: Class.economy, rides: 3, cheapest: 10.0, dearest: 14.0, drivers: 2, median: 12.0, meanLate: 4.0)
+
+test "Events by the hour, the week and the month they came, every event of the type"
+  given
+    [r1].Complete(classCode: Class.economy, amount: 10.0, minutesLate: 0, driver: "ann").as(admin)
+    [r2].Cancel(classCode: Class.comfort).as(admin)
+    [r3].Complete(classCode: Class.economy, amount: 12.0, minutesLate: 0, driver: "ann").as(admin)
+  when
+    Ride.Hours().as(admin)
+  then
+    contains(rides: 3)
+    Ride.Periods().as(admin).contains(rides: 3)
+
+test "The totals: every completed ride, and the cancelled of a class asked"
+  given
+    [r1].Complete(classCode: Class.economy, amount: 10.0, minutesLate: 0, driver: "ann").as(admin)
+    [r2].Cancel(classCode: Class.comfort).as(admin)
+    [r3].Cancel(classCode: Class.economy).as(admin)
+  when
+    Ride.All(cancelledOf: Class.comfort).as(admin)
+  then
+    matches(rides: 2, fares: 10.0)
+    Ride.All(cancelledOf: none).as(admin).matches(rides: 1, fares: 10.0)
+
+test "No ride: the totals of none"
+  when
+    Ride.All(cancelledOf: none).as(admin)
+  then
+    matches(rides: 0, fares: 0.0)
+
+test "The dashboard reads the rollup by class"
+  given
+    [r1].Complete(classCode: Class.economy, amount: 10.0, minutesLate: 3, driver: "ann").as(admin)
+    [r2].Complete(classCode: Class.economy, amount: 14.0, minutesLate: 9, driver: "bob").as(admin)
+    [r5].Complete(classCode: Class.comfort, amount: 30.0, minutesLate: 1, driver: "cid").as(admin)
+  when
+    Dashboard.ByClass(pageReq: pageRequest(size: 10)).as(admin)
+  then
+    contains(classCode: Class.economy, rides: 2, fares: 24.0, late: 9)
+    contains(classCode: Class.comfort, rides: 1, fares: 30.0, late: 1)

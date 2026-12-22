@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/servertest"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/servertest"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 // The test kit of a distribution: a binary that links the server package
@@ -28,7 +28,7 @@ var Call = servertest.Call
 func linked(t testing.TB) {
 	t.Helper()
 	if servertest.Serve == nil {
-		t.Fatal("kindtest: the test does not link github.com/tycheg/reasonr-engine/server")
+		t.Fatal("kindtest: the test does not link github.com/reasonr-lang/reasonr-engine/server")
 	}
 }
 

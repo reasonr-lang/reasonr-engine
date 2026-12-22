@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Fire runs the command of a leased timer and commits its unit of work
@@ -96,7 +96,7 @@ func (k *Kernel) Prepares(t *kind.LeasedTimer) bool {
 }
 
 // PrepareTimer runs the prepare of a fired timer's command, as Fire would,
-// and keeps what it read in t (a kind's gateway, outside its sequencer).
+// and keeps what it read in t (a kind's front process, outside the place it orders commands).
 func (k *Kernel) PrepareTimer(ctx context.Context, t *kind.LeasedTimer) (*kind.CommandResult, error) {
 	interp, err := k.cfg.Programs.Interpreter(t.Tenant)
 	if err != nil {

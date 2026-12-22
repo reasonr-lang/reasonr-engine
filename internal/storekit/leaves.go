@@ -3,7 +3,7 @@ package storekit
 import (
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // A value object's @sensitive fields are personal wherever the value goes:

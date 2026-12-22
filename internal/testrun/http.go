@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/testhold"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
 )
 
 var _ kind.TestAPI = (*HTTPDriver)(nil)
@@ -44,13 +44,17 @@ type HTTPDriver struct {
 	// mcp is the mcp driver (RFC §31.3.2): model commands and queries go as
 	// MCP tools (tools/call in POST /mcp), the rest as for api.
 	mcp     bool
-	session string // Mcp-Session-Id
-	calls   int    // the JSON-RPC call number
+	section reasonr.Section // the step's (SectionDriver): given goes through the API
+	session string          // Mcp-Session-Id
+	calls   int             // the JSON-RPC call number
 	// demo is a demo scenario in a permanent tenant with demo: true (RFC
 	// §27.5): the scenario clock is the offset in the Reasonr-Time-Offset
 	// header of each request.
 	demo   bool
 	offset time.Duration
+	// Key is the engine's own key a training tenant's fill signs in with
+	// (key=, compiler plan 0059, R3); "" — none.
+	Key string
 	// moved is how far the test moved the tenant's clock (not a demo's).
 	moved time.Duration
 	// start is an ephemeral tenant's clock at its creation; it stands
@@ -136,7 +140,7 @@ func (d *HTTPDriver) call(ctx context.Context, method, path, auth string, body [
 }
 
 func (d *HTTPDriver) do(ctx context.Context, method, path, auth string, body []byte) (int, []byte, error) {
-	if d.mcp && strings.HasPrefix(path, "/api/") {
+	if d.mcp && strings.HasPrefix(path, "/api/") && d.section != reasonr.Given && !d.hidden(path) {
 		return d.tool(ctx, method, path, auth, body)
 	}
 	if d.observe != nil && strings.HasPrefix(path, "/api/") {
@@ -211,6 +215,9 @@ func (d *HTTPDriver) auth(src *reasonr.Arena, c reasonr.Caller) (string, error) 
 	}
 	for _, r := range c.Roles {
 		h += " role=" + r
+	}
+	if d.Key != "" {
+		h += " key=" + d.Key
 	}
 	return h, nil
 }
@@ -434,6 +441,7 @@ type wireMessage struct {
 	To   *struct {
 		Type string          `json:"type"`
 		ID   json.RawMessage `json:"id"`
+		Role string          `json:"role"` // to: role(r)
 	} `json:"to"`
 }
 
@@ -484,6 +492,10 @@ func (d *HTTPDriver) decodeNotification(raw json.RawMessage) (reasonr.Notificati
 		return reasonr.Notification{}, err
 	}
 	n := reasonr.Notification{Owner: ti.Ref, Name: mi.Ref, Args: args, To: reasonr.None}
+	if m.To != nil && m.To.Role != "" {
+		n.To = d.a.String(m.To.Role)
+		return n, nil
+	}
 	if m.To != nil {
 		tt := d.s.Lookup(m.To.Type)
 		if tt == nil {

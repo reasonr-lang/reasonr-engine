@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Basis** | [RFC-0001](https://github.com/tycheg/reasonr-docs/blob/main/06-specification/rfc/README.md), stage 4 of the implementation plan (§38): "Encryption, blind indexes, `forget`, `reasonr pii`", criterion — crypto-shredding tests on memory and http; RFC §20 (marking and `forget`), §31 (a key per subject, AES-GCM, KMS, HMAC), §32 (a field became `personal`); decision 16 of the engine plan ([0003-engine.md](0003-engine.md)) |
+| **Basis** | [RFC-0001](https://github.com/reasonr-lang/reasonr-docs/blob/main/06-specification/rfc/README.md), stage 4 of the implementation plan (§38): "Encryption, blind indexes, `forget`, `reasonr pii`", criterion — crypto-shredding tests on memory and http; RFC §20 (marking and `forget`), §31 (a key per subject, AES-GCM, KMS, HMAC), §32 (a field became `personal`); decision 16 of the engine plan ([0003-engine.md](0003-engine.md)) |
 | **Status** | Approved 2026-10-04 with the decisions of [§2](#2-decisions-to-approve). Done; progress — [0004-personal-data-progress.md](0004-personal-data-progress.md) |
 | **Date** | 2026-10-04 |
 | **Implementation language** | Go 1.23+; cryptography — the standard library only (`crypto/aes`, `crypto/cipher`, `crypto/hmac`, `crypto/sha256`); `crypto/hkdf` arrived in Go 1.24, so HKDF (RFC 5869) is our own, a few lines on top of HMAC |

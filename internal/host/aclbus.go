@@ -1,19 +1,20 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/bus"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/bus"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/storekit"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The ACL reactions to the events of bounded contexts in other processes
@@ -68,7 +69,9 @@ func (e *Engine) reactors(reactors []string) []string {
 // receiveACL reads the remote contexts' events from the bus until ctx is
 // done and runs this process's reactions to them.
 func (e *Engine) receiveACL(ctx context.Context, k kind.Kernel) error {
-	topics := e.aclTopics(e.busTemplate)
+	// The topics the events are published to: by the bus's template, else
+	// the default one (bus.Prepare).
+	topics := e.aclTopics(cmp.Or(e.busTemplate, bus.DefaultTopic))
 	if len(topics) == 0 {
 		return nil
 	}

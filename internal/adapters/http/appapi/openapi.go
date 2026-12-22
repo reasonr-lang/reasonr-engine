@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
 )
 
 type obj = map[string]any

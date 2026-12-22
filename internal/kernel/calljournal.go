@@ -1,10 +1,10 @@
 package kernel
 
 import (
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // The call journal (compiler plan 0051, G1): a unit of work keeps the call

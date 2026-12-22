@@ -3,10 +3,11 @@ package memory
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Coordinator holds cursors, leases and dead letters in memory
@@ -23,7 +24,10 @@ type lease struct {
 	until  time.Time
 }
 
-var _ port.Coordinator = (*Coordinator)(nil)
+var (
+	_ port.Coordinator  = (*Coordinator)(nil)
+	_ port.CursorLister = (*Coordinator)(nil)
+)
 
 // NewCoordinator returns an empty state.
 func NewCoordinator() *Coordinator {
@@ -41,6 +45,19 @@ func (c *Coordinator) SetCursor(_ context.Context, consumer string, pos port.Pos
 	defer c.mu.Unlock()
 	c.cursors[consumer] = pos
 	return nil
+}
+
+// Cursors lists the cursors whose consumers begin with prefix (port.CursorLister).
+func (c *Coordinator) Cursors(_ context.Context, prefix string) (map[string]port.Position, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]port.Position{}
+	for k, v := range c.cursors {
+		if strings.HasPrefix(k, prefix) {
+			out[k] = v
+		}
+	}
+	return out, nil
 }
 
 func (c *Coordinator) Acquire(_ context.Context, name, holder string, now time.Time, ttl time.Duration) (bool, error) {

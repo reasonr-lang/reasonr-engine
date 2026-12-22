@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // repo is the repository root: the engine and the contract of the build
@@ -34,7 +34,7 @@ func portVersion(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == "github.com/tycheg/reasonr-engine/port" {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "github.com/reasonr-lang/reasonr-engine/port" {
 			return f[1]
 		}
 	}
@@ -78,7 +78,7 @@ func fixture(t *testing.T, name string) string {
 // models the tests read from that checkout.
 func compilerReplace(t *testing.T) string {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/tycheg/reasonr-compiler").Output()
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/reasonr-lang/reasonr-compiler").Output()
 	if err != nil {
 		return ""
 	}
@@ -87,7 +87,7 @@ func compilerReplace(t *testing.T) string {
 	if dir == "" || strings.HasPrefix(dir, strings.TrimSpace(string(cache))) {
 		return ""
 	}
-	return "  github.com/tycheg/reasonr-compiler: " + dir + "\n"
+	return "  github.com/reasonr-lang/reasonr-compiler: " + dir + "\n"
 }
 
 // manifest writes a manifest with the plugins and the replacements of the
@@ -97,12 +97,12 @@ func manifest(t *testing.T, plugins, replace string) string {
 	path := filepath.Join(t.TempDir(), "components.yaml")
 	src := `module: example.com/acme/engine
 binary: acme-engine
-engine: github.com/tycheg/reasonr-engine v0.7.1
-port: github.com/tycheg/reasonr-engine/port ` + portVersion(t) + `
+engine: github.com/reasonr-lang/reasonr-engine v0.7.1
+port: github.com/reasonr-lang/reasonr-engine/port ` + portVersion(t) + `
 plugins:
 ` + plugins + `replace:
-  github.com/tycheg/reasonr-engine: ` + r + `
-  github.com/tycheg/reasonr-engine/port: ` + r + `/port
+  github.com/reasonr-lang/reasonr-engine: ` + r + `
+  github.com/reasonr-lang/reasonr-engine/port: ` + r + `/port
 ` + compilerReplace(t) + replace
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -173,17 +173,17 @@ func TestContractVersions(t *testing.T) {
 	r := repo(t)
 	m := manifest(t, "  - example.com/newcontract v0.1.0\n",
 		"  example.com/newcontract: "+fixture(t, "newcontract")+"\n"+
-			"  github.com/tycheg/reasonr-engine/port@v0.4.0: "+r+"/port\n")
+			"  github.com/reasonr-lang/reasonr-engine/port@v0.4.0: "+r+"/port\n")
 	var out, errb bytes.Buffer
 	if code := run([]string{"-f", m, "-o", filepath.Join(t.TempDir(), "bin")}, &out, &errb); code != 1 ||
-		!strings.Contains(errb.String(), "different versions of the contract") || !strings.Contains(errb.String(), "example.com/newcontract@v0.1.0") || !strings.Contains(errb.String(), portVersion(t)+": example.com/acme/engine, github.com/tycheg/reasonr-engine@v0.7.1") {
+		!strings.Contains(errb.String(), "different versions of the contract") || !strings.Contains(errb.String(), "example.com/newcontract@v0.1.0") || !strings.Contains(errb.String(), portVersion(t)+": example.com/acme/engine, github.com/reasonr-lang/reasonr-engine@v0.7.1") {
 		t.Fatalf("code %d:\n%s", code, errb.String())
 	}
 }
 
 // TestMain: --main writes the generated main.go, --check compares it.
 func TestMain(t *testing.T) {
-	m := manifest(t, "  - github.com/tycheg/reasonr-stateless/src v0.1.0\n  - example.com/b v1.0.0\n  - example.com/a v1.0.0\n", "")
+	m := manifest(t, "  - github.com/reasonr-lang/reasonr-stateless/src v0.1.0\n  - example.com/b v1.0.0\n  - example.com/a v1.0.0\n", "")
 	path := filepath.Join(t.TempDir(), "main.go")
 	var out, errb bytes.Buffer
 	if code := run([]string{"-f", m, "--main", path, "--check"}, &out, &errb); code != 1 {
@@ -208,10 +208,10 @@ func TestMain(t *testing.T) {
 func TestManifestErrors(t *testing.T) {
 	dir := t.TempDir()
 	for _, src := range []string{
-		"engine: github.com/tycheg/reasonr-engine\n",
-		"engine: github.com/tycheg/reasonr-engine v0.1.0\nport: p v1\nplugins: [x]\n",
+		"engine: github.com/reasonr-lang/reasonr-engine\n",
+		"engine: github.com/reasonr-lang/reasonr-engine v0.1.0\nport: p v1\nplugins: [x]\n",
 		"adapters: [x]\n",
-		"engine: github.com/tycheg/reasonr-engine v0.1.0\nport: p v1\nflags: [Bad-Name]\n",
+		"engine: github.com/reasonr-lang/reasonr-engine v0.1.0\nport: p v1\nflags: [Bad-Name]\n",
 	} {
 		path := filepath.Join(dir, "m.yaml")
 		_ = os.WriteFile(path, []byte(src), 0o644)
@@ -233,7 +233,7 @@ func TestCompiledOverlay(t *testing.T) {
 	}
 	m := &Manifest{Compiled: compiled}
 	gocmd := func(args ...string) ([]byte, error) {
-		if strings.Join(args, " ") != "list -m -f {{.Dir}} github.com/tycheg/reasonr-compiler" {
+		if strings.Join(args, " ") != "list -m -f {{.Dir}} github.com/reasonr-lang/reasonr-compiler" {
 			t.Fatalf("go %v", args)
 		}
 		return []byte("/cache/reasonr-compiler@v0.7.11\n"), nil

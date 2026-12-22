@@ -1,21 +1,23 @@
 # ReasonR engine
 
-The engine runs ReasonR models (see the [compiler](https://github.com/tycheg/reasonr-compiler) and its RFC): storage, transactions, delivery, the HTTP API, MCP, the app API, encryption of personal data, tenant isolation. This repository is the engine core:
+[![CI](https://github.com/reasonr-lang/reasonr-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/reasonr-lang/reasonr-engine/actions/workflows/ci.yml) [![coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Freasonr-lang%2Freasonr-site%2Fstatus%2Freasonr-engine%2Fcoverage.json)](https://reasonr.dev/status/) [![tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Freasonr-lang%2Freasonr-site%2Fstatus%2Freasonr-engine%2Ftests.json)](https://reasonr.dev/status/) [![release](https://img.shields.io/github/v/tag/reasonr-lang/reasonr-engine?filter=v*&label=release)](https://github.com/reasonr-lang/reasonr-engine/tags) [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) [![Go reference](https://pkg.go.dev/badge/github.com/reasonr-lang/reasonr-engine.svg)](https://pkg.go.dev/github.com/reasonr-lang/reasonr-engine)
+
+The engine runs ReasonR models (see the [compiler](https://github.com/reasonr-lang/reasonr-compiler) and its RFC): storage, transactions, delivery, the HTTP API, MCP, the app API, encryption of personal data, tenant isolation. This repository is the engine core:
 
 - the contract of plugins `port` — a Go module of its own without dependencies: the ports of adapters, their registration, the settings node and the byte-level conformance suites;
 - the contract of engine kinds `kind` (`Kind`, `Host`, the kernel, the value-level stores), the kernel and the host every engine kind runs on;
 - the built-in adapters: memory, HTTP, authentication (JWT, API keys), telemetry; the test drivers `memory`, `api` and `mcp`;
 - the server (`server.Main`) and the builder `reasonr-build`: a binary from a manifest of plugins, or a binary plugin (`.so`) for a binary.
 
-The standard `reasonrd` is a manifest of the distribution ([reasonr-dist](https://github.com/tycheg/reasonr-dist)): the core with the official plugins ([PostgreSQL](https://github.com/tycheg/reasonr-postgres), [MongoDB](https://github.com/tycheg/reasonr-mongodb), [Kafka](https://github.com/tycheg/reasonr-kafka), the [Vault](https://github.com/tycheg/reasonr-vault) KMS), the engine kind [stateless](https://github.com/tycheg/reasonr-stateless), and the [web](https://github.com/tycheg/reasonr-web) bundle and test driver. A platform builds its own binary from a manifest of the plugins it needs (`reasonr-build`), as the pilot platform does. Rules for AI agents that test a model on the engine — [AGENTS.md](AGENTS.md).
+The standard `reasonrd` is a manifest of the distribution ([reasonr-dist](https://github.com/reasonr-lang/reasonr-dist)): the core with the official plugins ([PostgreSQL](https://github.com/reasonr-lang/reasonr-postgres), [MongoDB](https://github.com/reasonr-lang/reasonr-mongodb), [Kafka](https://github.com/reasonr-lang/reasonr-kafka), the [Vault](https://github.com/reasonr-lang/reasonr-vault) KMS), the engine kind [stateless](https://github.com/reasonr-lang/reasonr-stateless), and the [web](https://github.com/reasonr-lang/reasonr-web) bundle and test driver. A platform builds its own binary from a manifest of the plugins it needs (`reasonr-build`), as the pilot platform does. Rules for AI agents that test a model on the engine — [AGENTS.md](AGENTS.md).
 
-Plans — [docs/plans](docs/plans); the open stages of the performance tests (0017) and of the scale tests (0015, S4) continue in the compiler's [plan 0052](https://github.com/tycheg/reasonr-compiler/blob/main/docs/plans/0052-performance-at-scale.md); the framework roadmap is in the [compiler](https://github.com/tycheg/reasonr-compiler/blob/main/docs/roadmap.md).
+Plans — [docs/plans](docs/plans); the open stages of the performance tests (0017) and of the scale tests (0015, S4) continue in the compiler's [plan 0052](https://github.com/reasonr-lang/reasonr-compiler/blob/main/docs/plans/0052-performance-at-scale.md); the framework roadmap is in the [compiler](https://github.com/reasonr-lang/reasonr-compiler/blob/main/docs/roadmap.md).
 
 ## Install
 
 ```bash
-go install github.com/tycheg/reasonr-dist/cmd/reasonrd@latest         # the standard server
-go install github.com/tycheg/reasonr-engine/cmd/reasonr-build@latest  # the builder
+go install github.com/reasonr-lang/reasonr-dist/cmd/reasonrd@latest         # the standard server
+go install github.com/reasonr-lang/reasonr-engine/cmd/reasonr-build@latest  # the builder
 ```
 
 In the examples below `taxi/src` is a model module — for example `examples/taxi/src` of the compiler repository.
@@ -59,7 +61,7 @@ reasonrd mcp --stdio --as actor=Customer:<id> taxi/src   # MCP for an agent (Cla
 reasonrd mcp --dev taxi/src                              # the tools of the model's authors over MCP: check, format, test, run
 ```
 
-`reasonrd test --driver web` is the test driver of the [web repository](https://github.com/tycheg/reasonr-web) that `reasonrd` links (`kind.RegisterDriver`); the browser — `reasonrd web install`. The core does not depend on a browser.
+`reasonrd test --driver web` is the test driver of the [web repository](https://github.com/reasonr-lang/reasonr-web) that `reasonrd` links (`kind.RegisterDriver`); the browser — `reasonrd web install`. The core does not depend on a browser.
 
 ## Codecs
 
@@ -195,7 +197,7 @@ reasonrd feature on tips --url http://localhost:8080 --all             # a reaso
 - The model API (RFC §31.3): `POST /api/{Entity}/{id}/{Command}` — a command, notifications to the initiator in the response, `Idempotency-Key` for retries; `GET /api/{Type}/{Query}?…&after=<position>` — a query; `GET /api/ws` (WebSocket) and `GET /api/poll` (long polling) — notifications from other actors; `/openapi.json`; `/healthz`, `/readyz`, `/metrics`.
 - The external API contract (RFC §31.3.1): outside test mode `/api` exposes only the published methods; `Reasonr-Version` selects a released version.
 - MCP (RFC §31.3.2): `POST /mcp` with `ingress: [{ type: http, mcp: true }]`, always in test mode.
-- The app API (RFC §31.4): `/app/…` — manifests, screen descriptions, screen data, place queries and commands; `/ui/…` — the web runtime, served when the binary links the [web bundle](https://github.com/tycheg/reasonr-web) or by `ingress[].ui.dir`.
+- The app API (RFC §31.4): `/app/…` — manifests, screen descriptions, screen data, place queries and commands; `/ui/…` — the web runtime, served when the binary links the [web bundle](https://github.com/reasonr-lang/reasonr-web) or by `ingress[].ui.dir`.
 
 ## Development
 
@@ -214,7 +216,7 @@ A release is a tag `vX.Y.Z` of the core and `port/vX.Y.Z` of the contract. The e
 
 ## Contracts
 
-Two contracts, by who needs them (plan 0022). Everything else is under `internal/` (`internal/server.TestPublicPackages` checks it). Each exported identifier is either used outside the engine or has its reason in the [contract audit](https://github.com/tycheg/reasonr-compiler/blob/main/docs/plans/0021-contract-audit.md):
+Two contracts, by who needs them (plan 0022). Everything else is under `internal/` (`internal/server.TestPublicPackages` checks it). Each exported identifier is either used outside the engine or has its reason in the [contract audit](https://github.com/reasonr-lang/reasonr-compiler/blob/main/docs/plans/0021-contract-audit.md):
 
 | Package | Module | For whom | What |
 |---|---|---|---|
@@ -227,14 +229,14 @@ Two contracts, by who needs them (plan 0022). Everything else is under `internal
 
 ## Plugins
 
-A plugin is a Go module that requires the contract alone (`github.com/tycheg/reasonr-engine/port`) and registers in `init()`:
+A plugin is a Go module that requires the contract alone (`github.com/reasonr-lang/reasonr-engine/port`) and registers in `init()`:
 
 ```go
 package oracle
 
 import (
-	"github.com/tycheg/reasonr-engine/port"
-	"github.com/tycheg/reasonr-engine/port/registry"
+	"github.com/reasonr-lang/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port/registry"
 )
 
 func init() {
@@ -248,11 +250,11 @@ Its tests run the suites of `port/porttest` on a live store (`porttest.RunStore`
 # components.yaml
 module: example.com/acme/engine
 binary: acme-engine
-engine: github.com/tycheg/reasonr-engine v0.3.0
-port: github.com/tycheg/reasonr-engine/port v0.3.0
+engine: github.com/reasonr-lang/reasonr-engine v0.3.0
+port: github.com/reasonr-lang/reasonr-engine/port v0.3.0
 plugins:
-  - github.com/tycheg/reasonr-stateless/src v0.3.0
-  - github.com/tycheg/reasonr-postgres/src v0.3.0
+  - github.com/reasonr-lang/reasonr-stateless/src v0.3.0
+  - github.com/reasonr-lang/reasonr-postgres/src v0.3.0
   - example.com/acme/reasonr-oracle v1.2.0
 replace:                                   # local directories (development)
   example.com/acme/reasonr-oracle: ./oracle

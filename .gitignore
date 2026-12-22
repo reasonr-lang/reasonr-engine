@@ -4,3 +4,4 @@
 testdata/fuzz/**/*.tmp
 /.scale/
 .DS_Store
+go.work.sum

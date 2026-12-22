@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/golden"
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/golden"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 func load(t testing.TB, dir, tenant string) *reasonr.Model {
@@ -27,7 +27,7 @@ func load(t testing.TB, dir, tenant string) *reasonr.Model {
 // tenant, and execution is deterministic.
 func TestExamples(t *testing.T) {
 	for _, c := range []struct{ dir, tenant string }{
-		{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"machines", ""}, {"zones", ""}, {"history", ""}, {"scopes", ""}, {"filters", ""}, {"traits", ""}, {"rolenotes", ""}, {"aclqueries", ""}, {"externals", ""}, {"roles", ""}, {"totals", ""}, {"textsearch", ""}, {"rolescopes", ""}, {"files", ""}, {"natives", ""}, {"sorts", ""}, {"stdroles", ""}, {"fanout", ""}, {"aclroles", ""}, {"meanwhile", ""}, {"timerprepare", ""},
+		{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"machines", ""}, {"zones", ""}, {"history", ""}, {"scopes", ""}, {"filters", ""}, {"traits", ""}, {"rolenotes", ""}, {"aclqueries", ""}, {"externals", ""}, {"roles", ""}, {"totals", ""}, {"textsearch", ""}, {"rolescopes", ""}, {"files", ""}, {"natives", ""}, {"sorts", ""}, {"stdroles", ""}, {"fanout", ""}, {"aclroles", ""}, {"meanwhile", ""}, {"timerprepare", ""}, {"analytics", ""},
 	} {
 		m := load(t, testmodels.Dir(c.dir), c.tenant)
 		rep, err := Run(context.Background(), m, Options{CheckDeterminism: true})
@@ -159,6 +159,17 @@ func TestBranchCoverage(t *testing.T) {
 	}
 	if len(rep.UncoveredBranches) >= len(none.UncoveredBranches) {
 		t.Fatalf("with the tests %d arms uncovered, without %d", len(rep.UncoveredBranches), len(none.UncoveredBranches))
+	}
+	// The model's coverage: the arms taken of all, without tests none.
+	if pct, ok := none.ModelCoverage(); !ok || pct != 0 {
+		t.Errorf("the coverage without tests: %v %v", pct, ok)
+	}
+	if pct, ok := rep.ModelCoverage(); !ok || pct <= 0 || pct >= 100 {
+		t.Errorf("the coverage with the tests: %v %v", pct, ok)
+	}
+	var out strings.Builder
+	if err := WriteJSON(&out, []*Report{rep}, false); err != nil || !strings.Contains(out.String(), `"coverage": {`) || !strings.Contains(out.String(), `"branches": {`) {
+		t.Errorf("the JSON's coverage: %v %s", err, out.String())
 	}
 	// Upload's size check is taken both ways by its two tests.
 	for _, a := range rep.UncoveredBranches {

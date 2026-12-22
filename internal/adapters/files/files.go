@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/port"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 func newID() string {
@@ -78,6 +78,9 @@ func (m *Memory) Put(_ context.Context, tenant port.Tenant, name, media, owner s
 
 // Restore stores a file with its value, taken (kind.FileRestorer).
 func (m *Memory) Restore(_ context.Context, tenant port.Tenant, f reasonr.File, data []byte) error {
+	if !validID(f.ID) {
+		return fmt.Errorf("files: the identifier %q of a restored file: %w", f.ID, kind.ErrNoFile)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.files[tenant] == nil {

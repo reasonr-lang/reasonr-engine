@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -9,13 +10,13 @@ import (
 	"strconv"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/engerr"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/engerr"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // authenticate determines the tenant and the caller; on an error it answers
@@ -130,8 +131,24 @@ func WSActAs(h http.Header) string {
 // for every tenant, RFC §18).
 func credentials(r *http.Request, h string) ports.Credentials {
 	cred := auth.ParseAuthorization(h)
-	cred.Tenant = port.Tenant(r.Header.Get("X-Reasonr-Tenant"))
+	cred.Tenant = port.Tenant(cmp.Or(r.Header.Get("X-Reasonr-Tenant"), WSTenant(r.Header)))
 	return cred
+}
+
+// WSTenant is the tenant a WebSocket names from the subprotocol
+// "tenant.<base64url of the name>" or "": a person's training tenant
+// (compiler plan 0059, R3), as the X-Reasonr-Tenant header names it.
+func WSTenant(h http.Header) string {
+	for _, v := range h.Values("Sec-WebSocket-Protocol") {
+		for _, p := range strings.Split(v, ",") {
+			if t, ok := strings.CutPrefix(strings.TrimSpace(p), "tenant."); ok {
+				if data, err := base64.RawURLEncoding.DecodeString(t); err == nil {
+					return string(data)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // unauthorized answers 401; a challenge the route set (MCP's, naming the
@@ -219,7 +236,7 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request, c *call) {
 		http.NotFound(w, r)
 		return
 	}
-	if !s.published(w, r, sc, ti, mi, version) {
+	if !s.published(w, r, tenant, sc, ti, mi, version) {
 		http.NotFound(w, r)
 		return
 	}
@@ -479,7 +496,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *call) {
 		http.NotFound(w, r)
 		return
 	}
-	if !s.published(w, r, sc, ti, mi, version) {
+	if !s.published(w, r, tenant, sc, ti, mi, version) {
 		http.NotFound(w, r)
 		return
 	}

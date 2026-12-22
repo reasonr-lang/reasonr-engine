@@ -5,14 +5,14 @@ import (
 	"sync"
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	_ "github.com/tycheg/reasonr-engine/internal/builtin" // the stores and the KMS in memory
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	_ "github.com/reasonr-lang/reasonr-engine/internal/builtin" // the stores and the KMS in memory
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Engine is an engine a test runs from the text of engine.yaml.
@@ -63,6 +63,8 @@ func Start(t testing.TB, yaml string, m reasonr.Interpreter) *Engine {
 
 // NewHost is the host of a stateless engine in memory that does not run:
 // what a kind's parts are built with in tests.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func NewHost(t testing.TB) kind.Host {
 	t.Helper()
 	e, _ := build(t, "engine: stateless\n", nil)

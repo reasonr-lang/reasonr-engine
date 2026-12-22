@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/tycheg/reasonr-engine/internal/kindreg"
-	"github.com/tycheg/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/kindreg"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
 )
 
 // RegisterKind registers an engine kind (engine: in engine.yaml); called
@@ -56,6 +56,8 @@ type Metric struct {
 
 // RegisterMetrics adds a kind's metrics to the engine's catalog; called
 // from init of its module, as RegisterKind.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func RegisterMetrics(ms ...Metric) {
 	defs := make([]obs.Def, len(ms))
 	for i, m := range ms {

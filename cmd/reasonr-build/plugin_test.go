@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
 // needPlugins skips where Go plugins do not load.
@@ -33,8 +33,8 @@ plugins:
   - example.com/` + adapter + ` v0.1.0
 replace:
   example.com/` + adapter + `: ` + fixture(t, adapter) + `
-  github.com/tycheg/reasonr-engine: ` + r + `
-  github.com/tycheg/reasonr-engine/port: ` + r + `/port
+  github.com/reasonr-lang/reasonr-engine: ` + r + `
+  github.com/reasonr-lang/reasonr-engine/port: ` + r + `/port
 `
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -139,8 +139,8 @@ func TestPluginManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Manifest{Engine: Requirement{"github.com/tycheg/reasonr-engine", "v9.9.9"}}
-	if err := m.BuildPlugin(filepath.Join(t.TempDir(), "x.so"), exe, false, &errb); err == nil || !strings.Contains(err.Error(), "the manifest requires github.com/tycheg/reasonr-engine v9.9.9") {
+	m := &Manifest{Engine: Requirement{"github.com/reasonr-lang/reasonr-engine", "v9.9.9"}}
+	if err := m.BuildPlugin(filepath.Join(t.TempDir(), "x.so"), exe, false, &errb); err == nil || !strings.Contains(err.Error(), "the manifest requires github.com/reasonr-lang/reasonr-engine v9.9.9") {
 		t.Fatalf("another engine: %v", err)
 	}
 }

@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 
-	"github.com/tycheg/reasonr-engine/internal/acting"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/acting"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // permitted checks a call of a configurable actor (compiler plan 0029): a

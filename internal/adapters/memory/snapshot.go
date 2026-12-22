@@ -2,19 +2,24 @@ package memory
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/pii"
-	"github.com/tycheg/reasonr-engine/internal/storekit"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/pii"
+	"github.com/reasonr-lang/reasonr-engine/internal/storekit"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // A store snapshot: the state of a memory store at a position. It is
@@ -245,8 +250,11 @@ func (w *snapWriter) space(sp *space) {
 			w.sealed(e.Sealed)
 		}
 	}
-	w.u(uint64(len(sp.timers)))
-	for _, t := range sp.timers {
+	// The maps in the order of their keys: one state, one snapshot.
+	timers := slices.SortedFunc(maps.Keys(sp.timers), func(a, b [16]byte) int { return bytes.Compare(a[:], b[:]) })
+	w.u(uint64(len(timers)))
+	for _, id := range timers {
+		t := sp.timers[id]
 		w.value(t.a, t.id)
 		w.time(t.at)
 		w.i(int64(t.offset))
@@ -260,8 +268,10 @@ func (w *snapWriter) space(sp *space) {
 		w.u(uint64(t.attempts))
 		w.str(t.dead)
 	}
-	w.u(uint64(len(sp.requests)))
-	for key, r := range sp.requests {
+	requests := slices.SortedFunc(maps.Keys(sp.requests), func(a, b [16]byte) int { return bytes.Compare(a[:], b[:]) })
+	w.u(uint64(len(requests)))
+	for _, key := range requests {
+		r := sp.requests[key]
 		w.write(key[:])
 		w.u(uint64(r.position))
 		w.u(uint64(r.index))
@@ -277,14 +287,17 @@ func (w *snapWriter) space(sp *space) {
 		w.sealed(r.sealed)
 	}
 	w.u(uint64(len(sp.keys)))
-	for key, k := range sp.keys {
+	for _, key := range slices.Sorted(maps.Keys(sp.keys)) {
+		k := sp.keys[key]
 		w.str(key)
 		w.raw(k.data)
 		w.time(k.expires)
 	}
 	w.u(uint64(sp.applied))
-	w.u(uint64(len(sp.deleted)))
-	for k, v := range sp.deleted {
+	deleted := slices.SortedFunc(maps.Keys(sp.deleted), func(a, b rowKey) int { return cmp.Or(cmp.Compare(a.t, b.t), strings.Compare(a.key, b.key)) })
+	w.u(uint64(len(deleted)))
+	for _, k := range deleted {
+		v := sp.deleted[k]
 		w.u(uint64(k.t))
 		w.str(k.key)
 		w.u(v)

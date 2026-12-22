@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 var _ port.TelemetryStore = (*Store)(nil)

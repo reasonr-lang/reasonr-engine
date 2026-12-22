@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // RunAnalytics checks an analytics store (compiler plan 0047): the rows

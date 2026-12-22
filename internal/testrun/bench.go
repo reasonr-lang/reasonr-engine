@@ -11,7 +11,7 @@ import (
 	"sort"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // Microbenchmarks (reasonrd test --bench, compiler plan 0052, P5): the

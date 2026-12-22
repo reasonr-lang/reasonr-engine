@@ -1,7 +1,7 @@
 package kernel
 
 import (
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // blindTarget is the entity of a blind write (compiler plan 0032): a

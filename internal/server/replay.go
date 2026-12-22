@@ -8,8 +8,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // replayCommand is reasonrd replay (compiler plan 0051, G2): a unit of

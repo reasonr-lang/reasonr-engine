@@ -34,15 +34,15 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	"github.com/tycheg/reasonr-engine/internal/features"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/internal/testhold"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	"github.com/reasonr-lang/reasonr-engine/internal/features"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Clock is the test mode clock: virtual for ephemeral tenants, the system
@@ -175,6 +175,14 @@ type API struct {
 	// Watch keeps the commands people send through the apps' places, for
 	// the manual test driver (plan 0036).
 	Watch *testwatch.Journal
+	// Training fills a new ephemeral tenant of the model model (base or an
+	// extension) with a demo scenario ("" — the model's first, none — an
+	// empty tenant) for a tour whose steps act (compiler plan 0059, R3):
+	// POST /_test/training. nil — none.
+	Training func(ctx context.Context, model, scenario string) (port.Tenant, error)
+	// Keyed are the tenants a production server fills like demo ones: the
+	// training tenants (compiler plan 0059, R3); nil — none.
+	Keyed func(port.Tenant) bool
 
 	mu      sync.Mutex
 	tenants map[port.Tenant]*ephemeral
@@ -182,6 +190,8 @@ type API struct {
 
 type ephemeral struct {
 	mu sync.Mutex
+	// model is the tenant's: base or an extension.
+	model string
 	// streams are the cursors of each main store's outbox by its number
 	// (0 — the default store; bounded contexts with stores of their own,
 	// compiler plan 0050, have theirs).
@@ -254,6 +264,7 @@ func (api *API) Handler() http.Handler {
 	mux.HandleFunc("POST /_test/{tenant}/holds/{name}/release", api.releaseHold)
 	mux.HandleFunc("GET /_test/{tenant}/commands", api.commands)
 	mux.HandleFunc("POST /_test/{tenant}/targets", api.target)
+	mux.HandleFunc("POST /_test/training", api.training)
 	return mux
 }
 
@@ -364,7 +375,7 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	// A new tenant's units are all after the outboxes' last ones now: its
 	// reads start there, not at the first unit the outbox still keeps (an
 	// hour of every tenant's under load, which each new tenant read again).
-	e := &ephemeral{a: reasonr.NewArena()}
+	e := &ephemeral{a: reasonr.NewArena(), model: model}
 	type lastPosition interface {
 		LastPosition(context.Context) (port.Position, error)
 	}
@@ -403,12 +414,35 @@ func (api *API) create(w http.ResponseWriter, r *http.Request) {
 	reply(w, map[string]string{"tenant": string(tenant)})
 }
 
+// training makes a tour's training tenant: {"scenario": "…", "from": "…"}
+// → {"tenant": "…"}, of the model of the tenant the person is in (from).
+func (api *API) training(w http.ResponseWriter, r *http.Request) {
+	if api.Training == nil {
+		fail(w, http.StatusNotFound, "no training tenants here")
+		return
+	}
+	var req struct {
+		Scenario string `json:"scenario"`
+		From     string `json:"from"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, "body: %v", err)
+		return
+	}
+	t, err := api.TrainingOf(r.Context(), port.Tenant(req.From), req.Scenario)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "the training tenant: %v", err)
+		return
+	}
+	reply(w, map[string]string{"tenant": string(t)})
+}
+
 func (api *API) tenant(w http.ResponseWriter, r *http.Request) (port.Tenant, *ephemeral, bool) {
 	t := port.Tenant(r.PathValue("tenant"))
 	api.mu.Lock()
 	e := api.tenants[t]
 	api.mu.Unlock()
-	if e == nil && api.Demo[string(t)] {
+	if e == nil && (api.Demo[string(t)] || api.Keyed != nil && api.Keyed(t)) {
 		return t, nil, true // a demo tenant: not ephemeral, no notification capture
 	}
 	if e == nil {
@@ -776,13 +810,18 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 		"after": strconv.FormatUint(uint64(e.last), 10)})
 }
 
-// EncodeNotification is a notification {"name", "type", "args", "to": {"type", "id"}}.
+// EncodeNotification is a notification {"name", "type", "args", "to": {"type", "id"}};
+// one to a role (to: role(r)) is "to": {"role"}.
 func EncodeNotification(c *codecs.Values, a *reasonr.Arena, n reasonr.Notification) (json.RawMessage, error) {
 	ti := c.Schema().Type(n.Owner)
 	mi := &ti.Methods[n.Name]
 	args, err := c.AppendFields(nil, a, mi.Params, n.Args)
 	if err != nil {
 		return nil, err
+	}
+	if n.To.Kind == reasonr.KindString {
+		return json.Marshal(map[string]any{"name": mi.Name, "type": ti.Name, "args": json.RawMessage(args),
+			"to": map[string]any{"role": a.Text(n.To)}})
 	}
 	to, err := c.Append(nil, a, reasonr.Type{Kind: reasonr.KindID, Ref: n.To.Type}, n.To)
 	if err != nil {
@@ -902,4 +941,19 @@ func (api *API) target(w http.ResponseWriter, r *http.Request) {
 	}
 	api.Watch.Expect(string(t), req.Type, req.Command, req.Actor, req.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// TrainingOf makes a tour's training tenant of the model of the tenant
+// home the person is in (an ephemeral one's, else the base).
+func (api *API) TrainingOf(ctx context.Context, home port.Tenant, scenario string) (port.Tenant, error) {
+	if api.Training == nil {
+		return "", errors.New("no training tenants here")
+	}
+	model := "base"
+	api.mu.Lock()
+	if e := api.tenants[home]; e != nil && e.model != "" {
+		model = e.model
+	}
+	api.mu.Unlock()
+	return api.Training(ctx, model, scenario)
 }

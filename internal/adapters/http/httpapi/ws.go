@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // WebSocket (RFC 6455) without dependencies: the server sends

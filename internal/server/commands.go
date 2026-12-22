@@ -2,14 +2,15 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sort"
 
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
 )
 
 func commandNames() []string {
@@ -42,6 +43,14 @@ func openTool(ctx context.Context, name, configPath, model string, test bool, st
 	}
 	if code := c.prepare(ctx, []string{"--config", configPath, "--model", model}, stderr, test); code != 0 {
 		return nil, code
+	}
+	// The flags rolled out apply to the tool's calls as to the servers'.
+	if f := c.engine.Features; f != nil {
+		if err := f.Load(ctx); err != nil {
+			_ = c.engine.Close()
+			fmt.Fprintf(stderr, "reasonrd %s: features: %v\n", name, err)
+			return nil, 1
+		}
 	}
 	return &tool{Config: c.cfg, Engine: c.engine, Programs: c.programs}, 0
 }

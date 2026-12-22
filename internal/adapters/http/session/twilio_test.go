@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/session"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/session"
 )
 
 // TestTwilioVerify: a code is sent and checked through Twilio Verify's

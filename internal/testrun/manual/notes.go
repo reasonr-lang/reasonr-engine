@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 // noted is a test the tester finished: the verdict, the failed checks, the

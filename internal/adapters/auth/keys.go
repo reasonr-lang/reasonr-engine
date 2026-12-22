@@ -6,10 +6,10 @@ import (
 	"crypto/subtle"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // APIKeys are the static keys of external systems (Authorization: ApiKey
@@ -59,6 +59,11 @@ type Test struct {
 	// Tenants are the tenants where test sign-in is allowed (a production
 	// server: tenants with demo: true, RFC §27.5); nil — all (reasonrd --test).
 	Tenants map[string]bool
+	// Keyed are the tenants test sign-in fills only with the part key=Key:
+	// the training tenants this process fills with a tour's demo (compiler
+	// plan 0059, R3), whose key never leaves it. nil — none.
+	Keyed func(port.Tenant) bool
+	Key   string
 }
 
 var _ ports.Authenticator = Test{}
@@ -66,6 +71,7 @@ var _ ports.Authenticator = Test{}
 // Authenticate parses the test credentials.
 func (t Test) Authenticate(_ context.Context, cred ports.Credentials, a *reasonr.Arena) (port.Tenant, reasonr.Caller, error) {
 	id := Identity{Tenant: port.DefaultTenant}
+	key := ""
 	for _, part := range strings.FieldsFunc(cred.Token, func(r rune) bool { return r == ' ' || r == ',' }) {
 		k, v, ok := strings.Cut(part, "=")
 		switch {
@@ -75,6 +81,8 @@ func (t Test) Authenticate(_ context.Context, cred ports.Credentials, a *reasonr
 			id.Tenant = port.Tenant(v)
 		case k == "role":
 			id.Roles = append(id.Roles, v)
+		case k == "key":
+			key = v
 		case k == "actor":
 			typ, ident, ok := strings.Cut(v, ":")
 			if !ok {
@@ -85,7 +93,12 @@ func (t Test) Authenticate(_ context.Context, cred ports.Credentials, a *reasonr
 			return "", reasonr.Caller{}, unauthenticated("test credentials: unknown part %q", k)
 		}
 	}
-	if t.Tenants != nil && !t.Tenants[string(id.Tenant)] {
+	switch {
+	case t.Keyed != nil && t.Keyed(id.Tenant):
+		if t.Key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(t.Key)) != 1 {
+			return "", reasonr.Caller{}, unauthenticated("test sign-in in a training tenant is the engine's own")
+		}
+	case t.Tenants != nil && !t.Tenants[string(id.Tenant)]:
 		return "", reasonr.Caller{}, unauthenticated("test sign-in is only for tenants with demo: true")
 	}
 	c, err := id.Caller(t.Catalog, a)

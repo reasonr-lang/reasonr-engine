@@ -14,8 +14,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 // Report is an engine measurement report.

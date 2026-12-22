@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/port"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // TestStores: put, stat and open by tenant; another tenant, a bad id and a
 // file over the limit are refused.
 func TestStores(t *testing.T) {
-	for name, s := range map[string]kind.FileStore{"memory": NewMemory(), "dir": &Dir{Root: t.TempDir()}} {
+	for name, s := range map[string]kind.FileStore{"memory": NewMemory(), "dir": &Dir{Root: t.TempDir()}, "s3": s3Store(t)} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			f, err := s.Put(ctx, "t1", "a.txt", "text/plain", "Staff:s1", strings.NewReader("hello"), 10)

@@ -3,8 +3,8 @@ package httpapi
 import (
 	"testing"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
 )
 
 // TestChangeSignal: a change signal is {"change": position, "types": […]}

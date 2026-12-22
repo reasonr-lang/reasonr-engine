@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
 )
 
 //go:embed checklist.html
@@ -54,6 +54,9 @@ type step struct {
 	Rejected  []string `json:"rejected,omitempty"`
 	// Hint is a lesson's text for the step: its ## (compiler plan 0045).
 	Hint string `json:"hint,omitempty"`
+	// Said is the step in words, as reasonr scenarios says it (compiler
+	// plan 0057, T4): "When the dispatcher assigns a car to the ride".
+	Said string `json:"said,omitempty"`
 }
 
 // place is where a person does a step: an app's screen and the place.

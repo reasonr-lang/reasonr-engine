@@ -14,9 +14,6 @@ import (
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
-// Updating reports whether the tests run with the -update flag.
-func Updating() bool { return *update }
-
 // Check compares got with the content of the file path. With the -update
 // flag the file is rewritten.
 func Check(t testing.TB, path string, got []byte) {

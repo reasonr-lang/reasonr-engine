@@ -3,7 +3,7 @@ package kernel
 import (
 	"fmt"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // diffOutcomes compares the results of two executions of one command and

@@ -2,11 +2,14 @@ package pii
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // MemoryKeys is an in-memory key store (port.KeyStore): for the memory
@@ -159,7 +162,8 @@ type KeysSnapshot struct {
 	Subjects map[port.Tenant][]port.WrappedKey
 }
 
-// Export returns a copy of the keys.
+// Export returns a copy of the keys, each tenant's subject keys by
+// subject: one state, one snapshot.
 func (m *MemoryKeys) Export() KeysSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -168,6 +172,9 @@ func (m *MemoryKeys) Export() KeysSnapshot {
 		for _, k := range ks {
 			out.Subjects[t] = append(out.Subjects[t], k)
 		}
+		slices.SortFunc(out.Subjects[t], func(a, b port.WrappedKey) int {
+			return cmp.Or(strings.Compare(a.Subject.Type, b.Subject.Type), strings.Compare(a.Subject.ID, b.Subject.ID))
+		})
 	}
 	return out
 }

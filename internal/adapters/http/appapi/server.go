@@ -11,30 +11,35 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/livehub"
-	"github.com/tycheg/reasonr-engine/internal/filelink"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/livehub"
+	"github.com/reasonr-lang/reasonr-engine/internal/filelink"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
-	"github.com/tycheg/reasonr-engine/internal/codecs"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/telemetry"
+	"github.com/reasonr-lang/reasonr-engine/internal/codecs"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/internal/training"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Options are the app API settings.
 type Options struct {
 	Catalog ports.UICatalog
+	// Training gives the person's training tenant for a tour whose steps
+	// act (compiler plan 0059, R3): POST /app/{app}/_training; nil — none.
+	Training func(ctx context.Context, home port.Tenant, person, scenario string) (port.Tenant, error)
 	// FileLinks signs the links of the files a screen shows (compiler plan
 	// 0028); nil — files have no links.
 	FileLinks *filelink.Links
@@ -156,6 +161,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /app/_portal/actors", s.portalActorsPage)
 	mux.HandleFunc("GET /app/{app}", s.withApp(s.manifest))
 	mux.HandleFunc("POST /app/{app}/_receipts", s.withApp(s.receive))
+	mux.HandleFunc("POST /app/{app}/_training", s.withApp(s.training))
 	mux.HandleFunc("GET /app/{app}/screens/{file}", s.withApp(s.screen))
 	mux.HandleFunc("GET /app/{app}/openapi.json", s.withApp(s.openapi))
 	mux.HandleFunc("GET /app/{app}/{screen}", s.withApp(s.data))
@@ -178,7 +184,10 @@ func (s *Server) login(w http.ResponseWriter, _ *http.Request) {
 		Demo    []string `json:"demo,omitempty"` // the demo tenants: the test sign-in works there
 		// Assistant: the chat with the apps' assistant (POST /assistant).
 		Assistant bool `json:"assistant,omitempty"`
-	}{Test: s.opts.Test, OIDC: s.opts.OIDC, Session: s.opts.Session, Portal: s.opts.Test || len(s.opts.Demo) > 0 || s.impersonator != nil,
+		// Training: a tour that acts plays in the person's training tenant
+		// (POST /app/{app}/_training).
+		Training bool `json:"training,omitempty"`
+	}{Training: s.opts.Training != nil, Test: s.opts.Test, OIDC: s.opts.OIDC, Session: s.opts.Session, Portal: s.opts.Test || len(s.opts.Demo) > 0 || s.impersonator != nil,
 		Assistant: s.opts.Assistant}
 	for t := range s.opts.Demo {
 		body.Demo = append(body.Demo, t)
@@ -523,6 +532,10 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, q *req) {
 			known = rc.Name == "app" || contains(q.app.Screens, rc.Name)
 		case "error", "notification":
 			known = rc.Name != "" && len(rc.Name) <= 64
+		case "tour":
+			// A tour's step reached, or the tour done or skipped
+			// (compiler plan 0059): Tour#3, Tour#done, Tour#skipped.
+			known = tourReceipt(q.model.UI(), q.app.Name, rc.Name)
 		}
 		if !known || s.receipts == nil {
 			continue // a name the app does not have is not counted: the labels stay the model's
@@ -533,4 +546,64 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tourReceipt reports whether a tour receipt's name is one of the app's
+// tours: its name and a step's number, done or skipped.
+// training is POST /app/{app}/_training {"tour": "…"} → {"tenant": "…"}:
+// the caller's training tenant for the app's tour, filled by its demo
+// (compiler plan 0059, R3). The runtime then names it (X-Reasonr-Tenant)
+// with the caller's own credentials until the tour ends.
+func (s *Server) training(w http.ResponseWriter, r *http.Request, q *req) {
+	if s.opts.Training == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var body struct {
+		Tour string `json:"tour"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+		http.Error(w, "the tour is expected: {\"tour\": \"…\"}", http.StatusBadRequest)
+		return
+	}
+	var tour *reasonr.UITour
+	for i, t := range q.model.UI().Tours {
+		if t.App == q.app.Name && t.Name == body.Tour {
+			tour = &q.model.UI().Tours[i]
+		}
+	}
+	if tour == nil {
+		http.Error(w, "the app has no tour "+strconv.Quote(body.Tour), http.StatusNotFound)
+		return
+	}
+	person := training.Person(q.sc, q.a, q.caller)
+	if person == "" && !s.opts.Test {
+		http.Error(w, "a caller with roles alone has no training tenant", http.StatusForbidden)
+		return
+	}
+	t, err := s.opts.Training(r.Context(), q.tenant, person, tour.Demo)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	data, _ := json.Marshal(map[string]string{"tenant": string(t)})
+	writeJSON(w, http.StatusOK, data)
+}
+
+func tourReceipt(ui *reasonr.UI, app, name string) bool {
+	tour, what, ok := strings.Cut(name, "#")
+	if !ok {
+		return false
+	}
+	for _, t := range ui.Tours {
+		if t.App != app || t.Name != tour {
+			continue
+		}
+		if what == "done" || what == "skipped" {
+			return true
+		}
+		n, err := strconv.Atoi(what)
+		return err == nil && n >= 1 && n <= len(t.Steps)
+	}
+	return false
 }

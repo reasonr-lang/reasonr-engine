@@ -105,7 +105,10 @@ function stepView(s, waiting) {
     list.replaceChildren(el("div", { class: "what" }, "Step " + s.n + ": your turn in the app"));
     return;
   }
-  const kids = s.hint ? [el("div", { class: "lesson" }, s.hint), el("div", { class: "hint" }, what)] : [el("div", { class: "what" }, what)];
+  // The step in the scenario's words (compiler plan 0057, T4), the call below them.
+  const said = s.said || what;
+  const kids = s.hint ? [el("div", { class: "lesson" }, s.hint), el("div", { class: "hint" }, said)] : [el("div", { class: "what" }, said)];
+  if (s.said) kids.push(el("div", { class: "hint" }, what));
   if (s.who && s.kind !== "clock") kids.push(el("div", { class: "hint" }, (s.kind === "query" ? "as " : "by ") + s.who + (s.target ? " · on " + s.target : "")));
   if (s.places && s.places.length && !s.system)
     kids.push(el("div", { class: "hint" }, "in " + s.places.map((p) => p.app + (p.screen ? " → " + p.screen : "")).join("; ")));

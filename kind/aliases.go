@@ -1,9 +1,10 @@
 package kind
 
 import (
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/entitycache"
+	"github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The contract of engine kinds is implemented inside the engine
@@ -216,8 +217,8 @@ type TestRuns = kindcore.TestRuns
 
 // TimerPreparer prepares a fired timer's command apart from its unit of
 // work (compiler plan 0026): prepare calls queries and external systems,
-// so a kind whose business logic processor must not run it (it scales only
-// up, prepare scales out) hands such timers to its gateways. They prepare
+// so a kind whose ordered execution must not run it (it scales only up,
+// prepare scales out) hands such timers to its front processes. They prepare
 // them and send them back prepared (LeasedTimer.Prepared).
 type TimerPreparer = kindcore.TimerPreparer
 
@@ -249,20 +250,62 @@ const (
 )
 
 // ChangeOf reads a change signal: the position and the changed types.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func ChangeOf(tenant port.Tenant, a *reasonr.Arena, n reasonr.Notification) (port.ChangeBatch, bool) {
 	return kindcore.ChangeOf(tenant, a, n)
 }
 
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func DecodeConfig(data []byte) (*Config, error) { return kindcore.DecodeConfig(data) }
 
 // LoadConfig reads engine.yaml; DecodeConfig decodes its text.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func LoadConfig(path string) (*Config, error) { return kindcore.LoadConfig(path) }
 
 // ProjectionsConsumer is the effect stream consumer that writes the
 // asynchronous projections of a store: its cursor is the position up to
 // which they are applied, for every tenant.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func ProjectionsConsumer(store string) string { return kindcore.ProjectionsConsumer(store) }
 
 // StoredType reports whether a type is stored as rows: aggregates and
 // actors (inner entities live in the document of their aggregate).
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func StoredType(ti *reasonr.TypeInfo) bool { return kindcore.StoredType(ti) }
+
+// EntityCache is the engine's cache of entity records by identifier
+// (compiler plan 0058), shared by the kinds: a kernel reads through the
+// one in its KernelConfig, a kind's gateways keep one in front of their
+// nodes.
+type EntityCache = entitycache.Cache
+
+// NewEntityCache returns an entity cache of limit bytes; limit <= 0 — none
+// (nil).
+func NewEntityCache(limit int64) *EntityCache { return entitycache.New(limit) }
+
+// EntityCacheKey is the key of a record in an entity cache.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
+func EntityCacheKey(tenant port.Tenant, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) string {
+	return entitycache.Key(tenant, a, t, id)
+}
+
+// DefaultCacheSize is an entity cache's size by default: 256 MB.
+const DefaultCacheSize = entitycache.DefaultSize
+
+// ParseSize reads a size in bytes from the configuration: 256MB, 1GB, 64KB.
+func ParseSize(s string) (int64, error) { return entitycache.ParseSize(s) }
+
+// The reasons a record leaves an entity cache (reasonr_cache_dropped_total).
+const (
+	CacheDropChange   = entitycache.DropChange
+	CacheDropConflict = entitycache.DropConflict
+	CacheDropStale    = entitycache.DropStale
+	CacheDropForget   = entitycache.DropForget
+	CacheDropEpoch    = entitycache.DropEpoch
+	CacheDropSize     = entitycache.DropSize
+)

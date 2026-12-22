@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/engerr"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/engerr"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Options are an environment's choices of its metrics

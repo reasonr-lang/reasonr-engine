@@ -32,10 +32,10 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
 )
 
 // Modes of a run: the system runs the given steps, or nothing runs by itself.
@@ -299,6 +299,16 @@ func (r *run) hint(ctx context.Context) string {
 	return r.b.hint(r.name, at.Line)
 }
 
+// said is the step in words for the step whose call ctx is: the scenario
+// renderer's (compiler plan 0057, T4).
+func (r *run) said(ctx context.Context) string {
+	at, ok := reasonr.StepOf(ctx)
+	if !ok || r.m == nil {
+		return ""
+	}
+	return r.m.Words(r.name)[at.Line]
+}
+
 func (r *run) next(v *step) *step {
 	r.k++
 	return r.b.reach(r.k, v)
@@ -306,7 +316,9 @@ func (r *run) next(v *step) *step {
 
 // Query runs a then check (or a given query) by itself.
 func (r *run) Query(ctx context.Context, call reasonr.QueryCall) (*reasonr.Step, error) {
-	v := r.next(r.queryStep(call))
+	q := r.queryStep(call)
+	q.Said = r.said(ctx)
+	v := r.next(q)
 	st, err := r.h.Query(ctx, call)
 	r.b.done(v.N, "system", "", "")
 	return st, err
@@ -338,7 +350,9 @@ func (r *run) Hold(ctx context.Context, call reasonr.CommandCall) (reasonr.Held,
 func (r *run) Command(ctx context.Context, call reasonr.CommandCall) (*reasonr.Step, error) {
 	ti := r.s.Type(call.Entity)
 	mi := &ti.Methods[call.Command]
-	v := r.next(r.commandStep(call, r.system(call)))
+	c := r.commandStep(call, r.system(call))
+	c.Said = r.said(ctx)
+	v := r.next(c)
 	bySystem := func() (*reasonr.Step, error) {
 		st, err := r.h.Command(ctx, call)
 		r.b.done(v.N, "system", "", "")
@@ -597,7 +611,7 @@ func (c *recorder) NewID(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRe
 
 func (c *recorder) Command(ctx context.Context, call reasonr.CommandCall) (*reasonr.Step, error) {
 	v := c.r.commandStep(call, c.r.system(call))
-	v.Hint = c.r.hint(ctx)
+	v.Hint, v.Said = c.r.hint(ctx), c.r.said(ctx)
 	c.add(v)
 	st, err := c.r.h.Command(ctx, call)
 	v.Previewed = true
@@ -611,7 +625,7 @@ func (c *recorder) Command(ctx context.Context, call reasonr.CommandCall) (*reas
 
 func (c *recorder) Query(ctx context.Context, call reasonr.QueryCall) (*reasonr.Step, error) {
 	v := c.r.queryStep(call)
-	v.Hint = c.r.hint(ctx)
+	v.Hint, v.Said = c.r.hint(ctx), c.r.said(ctx)
 	c.add(v)
 	return c.r.h.Query(ctx, call)
 }

@@ -22,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/testrun"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 )
 
 // Options are the run profile.

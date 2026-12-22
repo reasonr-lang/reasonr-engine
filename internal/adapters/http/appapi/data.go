@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/engerr"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/engerr"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Screen data (RFC §22): one request per screen — the server runs the node
@@ -86,6 +86,7 @@ func (s *Server) data(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
+	q.model.UsedScreen(q.app.Name, sc.Name) // the usage (compiler plan 0057, T3)
 	var after port.Position
 	if v := r.URL.Query().Get("after"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
@@ -549,7 +550,9 @@ func (l *loader) args(n *reasonr.UINode, mi *reasonr.MethodInfo, r *row) (reason
 			return reasonr.Record{}, false
 		}
 		v, ok := l.value(a, r)
-		if !ok {
+		if !ok || v.Kind == reasonr.KindNone && !p.Type.Optional {
+			// No value, or none for a parameter that takes none: the node
+			// waits for it (a card beside a list, no row opened yet).
 			return reasonr.Record{}, false
 		}
 		b, err := l.q.codec.Append(nil, l.q.a, p.Type, v)

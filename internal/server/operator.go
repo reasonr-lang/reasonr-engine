@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tycheg/reasonr-engine/internal/host"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/host"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The operator's commands (compiler plan 0051, G3): reasonrd entity
@@ -221,6 +221,11 @@ func usageCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	fmt.Fprintf(stdout, "Never ran in the last %s (%d):\n", rep.Window, len(rep.Unused))
 	for _, u := range rep.Unused {
+		if u.File == "" {
+			// An enumeration value, a screen, a place: no line of code.
+			fmt.Fprintf(stdout, "  %s %s\n", u.Kind, u.Name)
+			continue
+		}
 		fmt.Fprintf(stdout, "  %s:%d %s %s\n", u.File, u.Line, u.Kind, u.Name)
 	}
 	if len(rep.Young) > 0 {

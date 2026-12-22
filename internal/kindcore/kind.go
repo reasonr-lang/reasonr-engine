@@ -7,9 +7,10 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/entitycache"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Engine kinds (plan 0021, decision 7): an engine implementation chosen by
@@ -87,12 +88,16 @@ func (c *Config) Projection(name string) (store, key string, explicit bool) {
 }
 
 // configOf is the view of a loaded engine.yaml.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func configOf(c *config.Config) *Config {
 	return &Config{Engine: c.Engine, Settings: c.Settings, Stores: c.Stores, State: c.State, Bus: c.Bus, Contexts: c.Contexts, ContextMain: c.ContextMain, ContextStores: c.ContextStores,
 		Tenants: c.Tenants, Limits: Limits(c.Limits), Projections: c.Projections}
 }
 
 // LoadConfig reads engine.yaml; DecodeConfig decodes its text.
+//
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func LoadConfig(path string) (*Config, error) {
 	c, err := config.Load(path)
 	if err != nil {
@@ -101,6 +106,7 @@ func LoadConfig(path string) (*Config, error) {
 	return configOf(c), nil
 }
 
+//deadcode:keep an engine kind's API, called outside the release's public modules
 func DecodeConfig(data []byte) (*Config, error) {
 	c, err := config.Decode(data)
 	if err != nil {
@@ -310,6 +316,10 @@ type KernelConfig struct {
 	// AnalyticsPage and AnalyticsStream bound an aggregate search's time;
 	// 0 — 10 s and 10 min.
 	AnalyticsPage, AnalyticsStream time.Duration
+	// Cache is the entity cache commands and queries read records by
+	// identifier through (compiler plan 0058); nil — none. The kernel
+	// keeps it by Changes and the hub's forgotten subjects.
+	Cache *entitycache.Cache
 }
 
 // ExternalQuerier answers the external queries of a model (compiler plan
@@ -342,8 +352,8 @@ type Admitter interface {
 
 // TimerPreparer prepares a fired timer's command apart from its unit of
 // work (compiler plan 0026): prepare calls queries and external systems,
-// so a kind whose business logic processor must not run it (it scales only
-// up, prepare scales out) hands such timers to its gateways. They prepare
+// so a kind whose ordered execution must not run it (it scales only up,
+// prepare scales out) hands such timers to its front processes. They prepare
 // them and send them back prepared (LeasedTimer.Prepared).
 type TimerPreparer interface {
 	// Prepares reports whether the timer's command has a prepare.

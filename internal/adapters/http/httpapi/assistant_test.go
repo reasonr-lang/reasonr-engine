@@ -13,14 +13,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/memory"
-	"github.com/tycheg/reasonr-engine/internal/adapters/telemetry"
-	"github.com/tycheg/reasonr-engine/internal/egress"
-	"github.com/tycheg/reasonr-engine/internal/kernel"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/telemetry"
+	"github.com/reasonr-lang/reasonr-engine/internal/egress"
+	"github.com/reasonr-lang/reasonr-engine/internal/kernel"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // assistantEnv is the API server of the taxi model with the assistant.
@@ -61,6 +61,21 @@ func TestAssistantWithoutModel(t *testing.T) {
 	none := e.do("POST", "/assistant", as("Customer", c1), `{"messages":[{"role":"user","text":"What is the weather?"}]}`)
 	if !strings.Contains(none.raw, "I found no instruction") {
 		t.Fatalf("no instruction: %s", none.raw)
+	}
+}
+
+// TestAssistantTours: a tour of the app the question names is offered to
+// start, with the instructions or alone.
+func TestAssistantTours(t *testing.T) {
+	e := assistantEnv(t, &httpapi.Assistant{Instructions: []httpapi.Instruction{assignCar}})
+	tours := `"tours":[{"name":"BookByPhone","title":"Booking a ride by phone","text":"A rider calls: open Book a ride"},{"name":"FirstLook","title":"Your first look"}]`
+	r := e.do("POST", "/assistant", as("Customer", c1), `{"messages":[{"role":"user","text":"How do I book a ride by phone?"}],`+tours+`}`)
+	if r.status != 200 || !strings.Contains(r.raw, `"tours":[{"name":"BookByPhone","title":"Booking a ride by phone"}]`) || !strings.Contains(r.raw, "shows it, step by step") {
+		t.Fatalf("the tour: %d %s", r.status, r.raw)
+	}
+	both := e.do("POST", "/assistant", as("Customer", c1), `{"messages":[{"role":"user","text":"How do I sign up as a customer?"}],`+tours+`}`)
+	if !strings.Contains(both.raw, "Open your profile") || strings.Contains(both.raw, `"tours"`) {
+		t.Fatalf("an instruction, no tour: %s", both.raw)
 	}
 }
 

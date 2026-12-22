@@ -16,7 +16,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/tycheg/reasonr-engine/internal/filelink"
+	"github.com/reasonr-lang/reasonr-engine/internal/filelink"
 	"log/slog"
 	"slices"
 	"sort"
@@ -24,12 +24,13 @@ import (
 	"sync"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/engerr"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/obs"
-	"github.com/tycheg/reasonr-engine/internal/ports"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/engerr"
+	"github.com/reasonr-lang/reasonr-engine/internal/entitycache"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/ports"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Config holds the kernel's components and settings.
@@ -48,7 +49,11 @@ type Config struct {
 	// AdmissionTTL bounds the life of a cached grant or filter in case the
 	// feed lost a batch; 0 — DefaultAdmissionTTL.
 	AdmissionTTL time.Duration
-	Clock        port.Clock // nil — the system clock
+	// Cache is the entity cache commands and queries read records by
+	// identifier through (compiler plan 0058, cache.go); nil — none. It
+	// needs Changes: without the feed the kernel caches nothing.
+	Cache *entitycache.Cache
+	Clock port.Clock // nil — the system clock
 	// UUID issues uuid bytes (version 4); nil — cryptographically random.
 	UUID func() [16]byte
 	// Retries is how many times a command runs on version conflicts; 0 —
@@ -175,8 +180,9 @@ type Kernel struct {
 	mu     sync.Mutex
 	placed map[*reasonr.Schema][]kind.ProjectionStore // by TypeRef-1: nil — synchronous
 
-	admission *admission // nil — no cache
-	codecs    sync.Map   // *reasonr.Schema → *reasonr.RecordCodec: default states of blind writes
+	admission  *admission // nil — no cache
+	codecs     sync.Map   // *reasonr.Schema → *reasonr.RecordCodec: default states of blind writes
+	cacheTypes sync.Map   // *reasonr.Schema → map[TypeRef]bool: the types the entity cache keeps
 
 	meter *obs.Meter
 	// fanouts paces the tenants' fan-outs (fanout.go); nil — no limit.
@@ -215,6 +221,7 @@ func New(cfg Config) (*Kernel, error) {
 	if k.meter == nil {
 		k.meter = obs.New(cfg.Metrics, obs.Options{})
 	}
+	k.cacheFollow()
 	return k, nil
 }
 
@@ -377,7 +384,7 @@ func (k *Kernel) Query(ctx context.Context, req *kind.QueryRequest) (out *reason
 		out.SetErrors([]reasonr.BusinessError{{Name: "forbidden", Args: out.Arena.Record(0)}})
 		return out, nil
 	}
-	var e reasonr.Env = &env{k: k, tenant: req.Tenant, schema: interp.Schema(), after: req.After}
+	var e reasonr.Env = &env{k: k, tenant: req.Tenant, schema: interp.Schema(), after: req.After, useCache: true}
 	if s := k.newScopes(interp, req.Tenant, e, actingFor(interp.Schema(), call.Caller, call.Type, call.Query), call.Arena, call.Now); s != nil {
 		e = &scopedEnv{Env: e, s: s}
 	}
@@ -522,6 +529,11 @@ type env struct {
 	issued *idLog        // the identifiers the unit issued, for the call journal
 	blind  *blindTarget  // a blind write's entity, not loaded (plan 0032); nil — none
 	after  port.Position // the query's After: histories wait for the event store to reach it
+	// useCache: the unit reads records through the entity cache (a command
+	// with its probe, a query); noCache: not in this run, after a conflict
+	// or a stale probe; served are the records it read from the cache.
+	useCache, noCache bool
+	served            []served
 }
 
 // reader is the store of the type t and its name as a dependency.
@@ -535,6 +547,9 @@ func (e *env) reader(t reasonr.TypeRef) (kind.Reader, string) {
 func (e *env) Load(ctx context.Context, a *reasonr.Arena, t reasonr.TypeRef, id reasonr.Value) (reasonr.Record, uint64, bool, error) {
 	if b := e.blind; b != nil && b.t == t && reasonr.Equal(a, id, b.a, b.id) {
 		return b.base(a) // the increments go over a zero state
+	}
+	if rec, v, ok, served, err := e.cachedLoad(ctx, a, t, id); served {
+		return rec, v, ok, err
 	}
 	r, dep := e.reader(t)
 	start := time.Now()

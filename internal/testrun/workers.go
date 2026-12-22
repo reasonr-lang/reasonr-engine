@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
 // Test run workers: the coordinator keeps a queue of "model test" jobs and

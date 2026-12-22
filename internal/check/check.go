@@ -11,9 +11,9 @@ import (
 	"sort"
 	"strings"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/config"
-	"github.com/tycheg/reasonr-engine/internal/registry"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/config"
+	"github.com/reasonr-lang/reasonr-engine/internal/registry"
 )
 
 // Problem is an error or a warning found; Line is the engine.yaml line (0
@@ -330,7 +330,7 @@ func (c *checker) bundle(i int, in *config.Node) (b runtimeBuild, line int, ok b
 	data, err := os.ReadFile(filepath.Join(dir, "reasonr-ui.json"))
 	if err != nil {
 		if _, statErr := os.Stat(filepath.Join(dir, "index.html")); statErr == nil {
-			c.add(NoPrimitive, "warning", line, "ingress[%d].ui.dir: no reasonr-ui.json — build the runtime with the @tycheg/reasonr-vite plugin to check the primitive implementations", i)
+			c.add(NoPrimitive, "warning", line, "ingress[%d].ui.dir: no reasonr-ui.json — build the runtime with the @reasonr/vite plugin to check the primitive implementations", i)
 		}
 		return b, 0, false
 	}

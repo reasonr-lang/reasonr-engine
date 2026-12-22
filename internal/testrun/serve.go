@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"os/exec"
 	"sync"
 	"time"
 )
@@ -75,38 +73,4 @@ func (l *Log) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
-}
-
-// ExecServer is an Env.Serve that runs the engine binary bin (reasonrd or
-// a platform build): it has the configuration's adapters.
-func ExecServer(bin string) func(ctx context.Context, module, config, ui string) (string, func() string, error) {
-	return func(ctx context.Context, module, config, ui string) (string, func() string, error) {
-		addr, err := FreeAddr()
-		if err != nil {
-			return "", nil, err
-		}
-		log := &Log{}
-		cmd := exec.Command(bin, ServeArgs(module, config, ui, addr)...)
-		cmd.Stdout, cmd.Stderr = log, log
-		if err := cmd.Start(); err != nil {
-			return "", nil, err
-		}
-		exited := make(chan struct{})
-		go func() { _ = cmd.Wait(); close(exited) }()
-		stop := func() string {
-			_ = cmd.Process.Signal(os.Interrupt)
-			select {
-			case <-exited:
-			case <-time.After(10 * time.Second):
-				_ = cmd.Process.Kill()
-				<-exited
-			}
-			return log.String()
-		}
-		url := "http://" + addr
-		if err := WaitReady(ctx, url, exited); err != nil {
-			return "", nil, fmt.Errorf("%w\n%s", err, stop())
-		}
-		return url, stop, nil
-	}
 }

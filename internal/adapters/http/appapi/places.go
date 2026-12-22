@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/internal/adapters/auth"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/httpapi"
-	"github.com/tycheg/reasonr-engine/internal/adapters/http/streamout"
-	kind "github.com/tycheg/reasonr-engine/internal/kindcore"
-	"github.com/tycheg/reasonr-engine/internal/testwatch"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/auth"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/httpapi"
+	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/streamout"
+	kind "github.com/reasonr-lang/reasonr-engine/internal/kindcore"
+	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Places (RFC §22): the app API calls only the method of a node of its
@@ -88,6 +88,7 @@ func (s *Server) placeQuery(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
+	q.model.UsedPlace(q.app.Name, sc.Name, n.ID) // the usage (compiler plan 0057, T3)
 	bind := n.Bind
 	var via *kind.Method
 	if name := r.URL.Query().Get("param"); name != "" {
@@ -189,6 +190,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
+	q.model.UsedPlace(q.app.Name, sc.Name, n.ID) // the usage (compiler plan 0057, T3)
 	bind := n.Bind
 	if name := r.URL.Query().Get("param"); name != "" {
 		bind = nil

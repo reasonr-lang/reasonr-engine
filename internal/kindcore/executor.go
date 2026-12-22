@@ -1,14 +1,17 @@
 package kindcore
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
-	reasonr "github.com/tycheg/reasonr-compiler"
-	"github.com/tycheg/reasonr-engine/port"
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // Executor is the topology boundary: a transport calls it without knowing
@@ -136,9 +139,64 @@ func ChangeOf(tenant port.Tenant, a *reasonr.Arena, n reasonr.Notification) (por
 	}
 	b := port.ChangeBatch{Tenant: tenant, Position: port.Position(vals[0].Int())}
 	for _, v := range vals[1:] {
+		if v.Kind == reasonr.KindBytes {
+			// The keys of the records the unit wrote (compiler plan 0058),
+			// the last argument; a malformed one leaves the types alone.
+			b.Keys, _ = DecodeChangeKeys(b.Types, a.Data(v))
+			continue
+		}
 		b.Types = append(b.Types, a.Text(v))
 	}
 	return b, true
+}
+
+// EncodeChangeKeys writes the keys of a change signal: per key, its type's
+// index among types, its identifier and its version.
+func EncodeChangeKeys(types []string, keys []port.ChangeKey) []byte {
+	var b []byte
+	b = binary.AppendUvarint(b, uint64(len(keys)))
+	for _, k := range keys {
+		b = binary.AppendUvarint(b, uint64(slices.Index(types, k.Type)))
+		b = binary.AppendUvarint(b, uint64(len(k.ID)))
+		b = append(b, k.ID...)
+		b = binary.AppendUvarint(b, k.Version)
+	}
+	return b
+}
+
+// DecodeChangeKeys reads what EncodeChangeKeys wrote.
+func DecodeChangeKeys(types []string, b []byte) ([]port.ChangeKey, error) {
+	bad := errors.New("a malformed change key")
+	next := func() (uint64, bool) {
+		v, n := binary.Uvarint(b)
+		if n <= 0 {
+			return 0, false
+		}
+		b = b[n:]
+		return v, true
+	}
+	count, ok := next()
+	if !ok || count > uint64(len(b)) {
+		return nil, bad
+	}
+	keys := make([]port.ChangeKey, 0, count)
+	for range count {
+		ti, ok1 := next()
+		n, ok2 := next()
+		if !ok1 || !ok2 || ti >= uint64(len(types)) || n > uint64(len(b)) {
+			return nil, bad
+		}
+		// A copy: b is the signal's arena's, which its unit of work reuses
+		// while the feed's subscribers read the keys.
+		id := bytes.Clone(b[:n])
+		b = b[n:]
+		v, ok := next()
+		if !ok {
+			return nil, bad
+		}
+		keys = append(keys, port.ChangeKey{Type: types[ti], ID: id, Version: v})
+	}
+	return keys, nil
 }
 
 // ChangeSink is a kernel that hears of changes committed elsewhere at once,
