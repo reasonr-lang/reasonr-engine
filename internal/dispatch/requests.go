@@ -354,20 +354,6 @@ func forgottenParam(params []reasonr.FieldInfo, a *reasonr.Arena, args reasonr.R
 	return ""
 }
 
-// ReadyRequest fills what the transport t gets ready in the request r, as
-// the sender does before Send (tests of transports).
-func ReadyRequest(c kind.Catalog, t ports.Transport, r *kind.LeasedRequest) error {
-	s, err := c.Schema(r.Tenant)
-	if err != nil {
-		return err
-	}
-	ti := s.Type(r.Request.System)
-	if ti == nil || int(r.Request.Request) >= len(ti.Methods) {
-		return fmt.Errorf("unknown request %d.%d", r.Request.System, r.Request.Request)
-	}
-	return ready(s, ti, &ti.Methods[r.Request.Request], t, r)
-}
-
 // ready fills what a transport gets ready (port.LeasedRequest): the names,
 // the idempotency key, the body, the CloudEvents attributes and the topic.
 func ready(s *reasonr.Schema, ti *reasonr.TypeInfo, mi *reasonr.MethodInfo, t ports.Transport, r *kind.LeasedRequest) error {

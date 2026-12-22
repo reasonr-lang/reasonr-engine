@@ -286,28 +286,6 @@ func Codec(name string) (port.Codec, error) {
 	return lookup(codecs, plugin.Registered().Codecs, func(c port.Codec) port.Codec { return c }, "codec", name)
 }
 
-// CodecByType returns the registered codec of the media type ct
-// (Content-Type, an Accept item) without parameters; false — none.
-func CodecByType(ct string) (port.Codec, bool) {
-	ct, _, _ = strings.Cut(ct, ";")
-	ct = strings.TrimSpace(strings.ToLower(ct))
-	mu.RLock()
-	all := make([]port.Codec, 0, len(codecs))
-	for _, c := range codecs {
-		all = append(all, c)
-	}
-	mu.RUnlock()
-	for _, c := range plugin.Registered().Codecs {
-		all = append(all, c)
-	}
-	for _, c := range all {
-		if c.ContentType() == ct {
-			return c, true
-		}
-	}
-	return nil, false
-}
-
 // Kind returns a registered engine kind; "" is stateless.
 func Kind(name string) (kind.Kind, error) {
 	if name == "" {
