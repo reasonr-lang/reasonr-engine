@@ -117,7 +117,7 @@ func TestDigest(t *testing.T) {
 	if len(seen) < 2 {
 		t.Fatalf("the tests' different states have %d digests", len(seen))
 	}
-	if memory.NewStore(nil).Digest() != memory.NewStore(nil).Digest() {
+	if a, b := memory.NewStore(nil), memory.NewStore(nil); a.Digest() != b.Digest() {
 		t.Fatal("two empty stores differ")
 	}
 }
