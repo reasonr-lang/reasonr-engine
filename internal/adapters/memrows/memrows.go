@@ -30,20 +30,21 @@ type Store struct {
 	mu      sync.Mutex
 	changed *sync.Cond // the outbox grew
 
-	tables   map[string]*table // by tenant + "\x00" + type
-	counters map[string]int64
-	schemas  map[string][]schemaVersion // by model
-	timers   map[timerKey]*timer
-	timerSeq int64
-	outbox   []outboxEntry
-	pos      int64
-	requests map[timerKey]*request
-	idem     map[string]remembered // by tenant + "\x00" + key
-	applied  map[port.Tenant]port.Position
-	deleted  map[string]uint64 // projection deletion marks: tenant, type, key → position
-	events   map[eventKey]port.EventRecord
-	tkeys    map[port.Tenant][]byte
-	skeys    map[subjectKey]*subjectKeyRec
+	tables    map[string]*table // by tenant + "\x00" + type
+	counters  map[string]int64
+	schemas   map[string][]schemaVersion // by model
+	timers    map[timerKey]*timer
+	timerSeq  int64
+	outbox    []outboxEntry
+	pos       int64
+	requests  map[timerKey]*request
+	idem      map[string]remembered // by tenant + "\x00" + key
+	applied   map[port.Tenant]port.Position
+	deleted   map[string]uint64 // projection deletion marks: tenant, type, key → position
+	events    map[eventKey]port.EventRecord
+	tkeys     map[port.Tenant][]byte
+	skeys     map[subjectKey]*subjectKeyRec
+	analytics map[port.Tenant]*anTenant // analytics.go
 }
 
 var (
@@ -555,6 +556,7 @@ func (s *Store) DropTenant(_ context.Context, tenant port.Tenant) error {
 		}
 	}
 	delete(s.tkeys, tenant)
+	delete(s.analytics, tenant)
 	delete(s.applied, tenant)
 	return nil
 }

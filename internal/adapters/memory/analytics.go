@@ -272,7 +272,7 @@ func (s *Store) analyticsStore() *Analytics {
 // (the memory engine of tests): an aggregate search first appends the
 // rows of the outbox entries it has not read.
 type streamAnalytics struct {
-	an     *Analytics
+	an     kind.Analytics
 	source kind.EffectSource
 	mu     sync.Mutex
 	read   port.Position
@@ -344,7 +344,18 @@ func (s *Store) ReplaceRows(ctx context.Context, tenant port.Tenant, a *reasonr.
 	return s.analyticsStore().ReplaceRows(ctx, tenant, a, events, upto)
 }
 
+// OwnAnalytics is a backend that keeps its analytics itself (a row store
+// over an analytics store): the tests' searches read them there.
+type OwnAnalytics interface {
+	OwnAnalytics() kind.Analytics
+}
+
 func newStreamAnalytics(c kind.Catalog, store Backend) *streamAnalytics {
+	if o, ok := store.(OwnAnalytics); ok {
+		if an := o.OwnAnalytics(); an != nil {
+			return &streamAnalytics{an: an, source: store}
+		}
+	}
 	an := NewAnalytics(c)
 	an.UseReader(store)
 	return &streamAnalytics{an: an, source: store}

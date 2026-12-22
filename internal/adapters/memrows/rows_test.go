@@ -2,7 +2,12 @@ package memrows_test
 
 import (
 	"context"
+	"strings"
 	"testing"
+
+	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
+	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 
 	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memory"
 	"github.com/reasonr-lang/reasonr-engine/internal/adapters/memrows"
@@ -70,4 +75,39 @@ func TestStateTransfer(t *testing.T) {
 	}
 	t.Run("rows→memory", func(t *testing.T) { conformance.RunStateTransfer(t, stores, mem) })
 	t.Run("memory→rows", func(t *testing.T) { conformance.RunStateTransfer(t, mem, stores) })
+}
+
+// TestScenarios: the acceptance tests of the RFC examples and of the
+// engine's models pass on the kernel over the rows layer and memrows as
+// in memory, their analytics searched in memrows' analytics store.
+func TestScenarios(t *testing.T) {
+	for _, c := range []struct{ dir, tenant string }{{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"scopes", ""}, {"rolescopes", ""},
+		{"aclroles", ""}, {"textsearch", ""}, {"files", ""}, {"totals", ""}, {"sorts", ""}, {"filters", ""}, {"zones", ""}, {"analytics", ""}} {
+		t.Run(c.dir+c.tenant, func(t *testing.T) {
+			m, err := reasonr.Build(testmodels.Dir(c.dir), reasonr.Options{Extension: c.tenant, Test: true})
+			if err != nil {
+				t.Fatalf("model: %v", err)
+			}
+			backend := func(cat kind.Catalog) memory.Backend {
+				sc, err := cat.Schema(port.DefaultTenant)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := wrap(memrows.New(), cat)
+				if err := s.EnsureSchema(context.Background(), "base", sc, []port.Tenant{port.DefaultTenant}); err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			rep, err := testrun.Run(context.Background(), m, testrun.Options{CheckDeterminism: true, Backend: backend})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Tests) == 0 || rep.Failed() > 0 {
+				var b strings.Builder
+				_ = testrun.WriteText(&b, rep, true)
+				t.Fatalf("tests %d, failed %d:\n%s", len(rep.Tests), rep.Failed(), b.String())
+			}
+		})
+	}
 }

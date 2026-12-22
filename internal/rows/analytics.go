@@ -336,6 +336,15 @@ func (s *Store) analytics() (*Analytics, error) {
 	return s.anX, nil
 }
 
+// OwnAnalytics is the store's analytics when its store keeps them; nil —
+// it does not (memory.OwnAnalytics: the acceptance tests read them).
+func (s *Store) OwnAnalytics() kind.Analytics {
+	if x, err := s.analytics(); err == nil {
+		return x
+	}
+	return nil
+}
+
 // UseReader sets the store of the entities whose scope fields the
 // analytics keep: the main store, when this one is not.
 func (s *Store) UseReader(r kind.Reader) {

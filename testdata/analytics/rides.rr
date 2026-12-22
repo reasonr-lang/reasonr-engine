@@ -1,0 +1,145 @@
+# Aggregate searches over events and a rollup (compiler plan 0047): the
+# memory store's analytics and the rows layer's over an analytics store
+# (memrows, the SQL stores) give the same answers.
+role admin
+
+enum Class
+  economy
+  comfort
+
+value DayClassRow
+  day date
+  classCode Class
+  rides int
+  fares decimal
+  late int
+  avgFare decimal?
+
+value ClassStats
+  classCode Class
+  rides int
+  cheapest decimal?
+  dearest decimal?
+  drivers int
+  median decimal?
+  meanLate float?
+
+value HourRow
+  hour int
+  rides int
+
+value PeriodRow
+  week date
+  month date
+  rides int
+
+value Totals
+  rides int
+  fares decimal
+
+aggregate Ride
+  id uuid
+  status string
+
+  command(admin) Complete(classCode Class, amount decimal, minutesLate int, driver string)
+    completed(classCode: classCode, amount: amount, minutesLate: minutesLate, driver: driver)
+
+  command(admin) Cancel(classCode Class)
+    cancelled(classCode: classCode)
+
+  event completed(classCode Class, amount decimal, minutesLate int, driver string)
+    status = "completed"
+
+  event cancelled(classCode Class)
+    status = "cancelled"
+
+  ## Completed rides and fares by day and class
+  query(admin) ByDay(from date, to date, pageReq PageRequest, z zone = zone"UTC") page<DayClassRow>
+    return [Ride.completed]
+      .where(committedAt >= from.at(time"00:00", z) && committedAt < to.addDays(1).at(time"00:00", z))
+      .group(day: committedAt.dateIn(z), classCode: classCode)
+      .sort(day, desc(sum(amount)))
+      .page(pageReq)
+      .select(DayClassRow(
+        day: day,
+        classCode: classCode,
+        rides: count(),
+        fares: sum(amount),
+        late: count(if: minutesLate > 5),
+        avgFare: avg(amount),
+      ))
+
+  ## Each class: its fares' range, its drivers, its median fare
+  query(admin) Classes() list<ClassStats>
+    return [Ride.completed]
+      .group(classCode: classCode)
+      .having(count() > 1)
+      .sort(desc(count()))
+      .limit(10)
+      .select(ClassStats(
+        classCode: classCode,
+        rides: count(),
+        cheapest: min(amount),
+        dearest: max(amount),
+        drivers: countDistinct(driver),
+        median: quantile(amount, 0.5),
+        meanLate: avg(minutesLate),
+      ))
+
+  ## Every event of a ride by the hour it came
+  query(admin) Hours() list<HourRow>
+    return [Ride.events]
+      .group(hour: committedAt.hourIn(zone"UTC"))
+      .sort(hour)
+      .limit(24)
+      .select(HourRow(hour: hour, rides: count()))
+
+  ## The rides by week and month
+  query(admin) Periods() list<PeriodRow>
+    return [Ride.events]
+      .group(week: committedAt.weekIn(zone"UTC"), month: committedAt.monthIn(zone"UTC"))
+      .sort(week)
+      .limit(10)
+      .select(PeriodRow(week: week, month: month, rides: count()))
+
+  ## Every day and class, for a download
+  query(admin) Export() stream<DayClassRow>
+    return [Ride.completed]
+      .group(day: committedAt.dateIn(zone"UTC"), classCode: classCode)
+      .select(DayClassRow(
+        day: day,
+        classCode: classCode,
+        rides: count(),
+        fares: sum(amount),
+        late: count(if: minutesLate > 5),
+        avgFare: avg(amount),
+      ))
+
+  ## Every completed ride, and the cancelled ones of a class
+  query(admin) All(cancelledOf Class?) Totals
+    return [Ride.events]
+      .where(event == "completed" || event == "cancelled" && cancelledOf != none && classCode == cancelledOf)
+      .select(Totals(rides: count(), fares: sum(amount ?? 0.0)))
+
+value ClassRow
+  classCode Class
+  rides int
+  fares decimal
+  late int?
+
+## Rides by day and class, for the office's dashboard
+rollup RidesByDay from Ride.completed
+  group day committedAt.dateIn(zone"UTC"), classCode classCode
+  rides count()
+  fares sum(amount)
+  late max(minutesLate)
+
+aggregate Dashboard
+  id uuid
+
+  query(admin) ByClass(pageReq PageRequest) page<ClassRow>
+    return [RidesByDay]
+      .group(classCode: classCode)
+      .sort(classCode)
+      .page(pageReq)
+      .select(ClassRow(classCode: classCode, rides: sum(rides), fares: sum(fares), late: max(late)))
