@@ -9,11 +9,12 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/testmodels"
 )
 
-// TestMCPDriver: the bank's tests pass through the MCP server's tools, as
-// an agent calls them (reasonrd test --driver mcp); the taxi's call
-// methods hidden from agents (@mcp(hidden)), which have no tools.
+// TestMCPDriver: the bank's and the taxi's tests pass through the MCP
+// server's tools, as an agent calls them (reasonrd test --driver mcp): given
+// prepares through the API, and a method hidden from agents (@mcp(hidden),
+// the taxi's Customer.Forget) has no tool, so it goes through the API too.
 func TestMCPDriver(t *testing.T) {
-	for _, name := range []string{"bank"} {
+	for _, name := range []string{"bank", "taxi"} {
 		var out, errOut bytes.Buffer
 		code := Run(context.Background(), []string{"test", "--driver", "memory,mcp", testmodels.Dir(name)}, &out, &errOut)
 		if code != 0 || !strings.Contains(out.String(), "tests: ") {

@@ -44,7 +44,8 @@ type HTTPDriver struct {
 	// mcp is the mcp driver (RFC §31.3.2): model commands and queries go as
 	// MCP tools (tools/call in POST /mcp), the rest as for api.
 	mcp     bool
-	session string // Mcp-Session-Id
+	section reasonr.Section // the step's (SectionDriver): given goes through the API
+	session string          // Mcp-Session-Id
 	calls   int    // the JSON-RPC call number
 	// demo is a demo scenario in a permanent tenant with demo: true (RFC
 	// §27.5): the scenario clock is the offset in the Reasonr-Time-Offset
@@ -139,7 +140,7 @@ func (d *HTTPDriver) call(ctx context.Context, method, path, auth string, body [
 }
 
 func (d *HTTPDriver) do(ctx context.Context, method, path, auth string, body []byte) (int, []byte, error) {
-	if d.mcp && strings.HasPrefix(path, "/api/") {
+	if d.mcp && strings.HasPrefix(path, "/api/") && d.section != reasonr.Given && !d.hidden(path) {
 		return d.tool(ctx, method, path, auth, body)
 	}
 	if d.observe != nil && strings.HasPrefix(path, "/api/") {

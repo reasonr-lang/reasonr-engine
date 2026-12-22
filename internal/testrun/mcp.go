@@ -12,10 +12,12 @@ import (
 	reasonr "github.com/reasonr-lang/reasonr-compiler"
 )
 
-// NewMCPDriver is the mcp driver (RFC §31.3.2): like api, but model
-// commands and queries are the server's MCP tools (tools/call in POST /mcp)
-// from the step's caller; the tenant, fakes, clock and checks go through
-// the test API.
+// NewMCPDriver is the mcp driver (RFC §31.3.2): like api, but the model's
+// commands and queries of when and then are the server's MCP tools
+// (tools/call in POST /mcp) from the step's caller, what an agent does;
+// given prepares the data through the API, as the UI drivers do, and so
+// does a method kept from agents (@mcp(hidden)), which no tool calls; the
+// tenant, fakes, clock and checks go through the test API.
 func NewMCPDriver(ctx context.Context, base, model string, s *reasonr.Schema) (*HTTPDriver, error) {
 	d, err := NewHTTPDriver(ctx, base, model, s)
 	if err != nil {
@@ -104,4 +106,22 @@ func (d *HTTPDriver) tool(ctx context.Context, method, path, auth string, body [
 		return http.StatusOK, q.Result, nil
 	}
 	return http.StatusOK, resp.Result.StructuredContent, nil
+}
+
+// Section takes the step's section (reasonr.SectionDriver).
+func (d *HTTPDriver) Section(s reasonr.Section) { d.section = s }
+
+// hidden reports whether an /api path calls a method kept from agents
+// (@mcp(hidden)): no MCP tool runs it.
+func (d *HTTPDriver) hidden(path string) bool {
+	u, err := url.Parse(path)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(u.Path, "/api/"), "/")
+	if len(parts) < 2 {
+		return false
+	}
+	_, mi := d.s.Method(parts[0], parts[len(parts)-1])
+	return mi != nil && mi.MCPHidden
 }
