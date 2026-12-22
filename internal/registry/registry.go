@@ -49,6 +49,13 @@ type Deps struct {
 	Test bool
 	// Demo holds the tenants with demo: true (RFC §27.5).
 	Demo map[string]bool
+	// Training gives the person's training tenant for a tour that acts
+	// (compiler plan 0059, R3): home is the tenant they are in, person
+	// the actor they are, scenario the tour's demo. nil — none.
+	Training func(ctx context.Context, home port.Tenant, person, scenario string) (port.Tenant, error)
+	// TrainingTenants: the training tenants of a production server take a
+	// scenario's time offset, as demo tenants do.
+	TrainingTenants bool
 	// TenantThemes are the brands of the tenants' apps (tenants.<t>.theme).
 	TenantThemes map[string]map[string]string
 	// Issuers are the token issuers from auth (issuer of jwt): the

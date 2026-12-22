@@ -96,6 +96,9 @@ type Sender struct {
 	Poll    time.Duration
 	Log     *slog.Logger
 	Metrics port.Metrics
+	// Home are the tenants whose requests go nowhere: a training tenant's
+	// (compiler plan 0059, R3) charge no card and send no push; nil — none.
+	Home func(port.Tenant) bool
 
 	Meter *obs.Meter // nil — one over Metrics
 	// Tracer makes a span of each attempt of a traced request, a child of
@@ -251,6 +254,10 @@ func (s *Sender) deliver(ctx context.Context, r *kind.LeasedRequest) {
 	c := call{ti.Name, mi.Name}
 	if r.TimerGone {
 		s.done(ctx, r, c, "expired")
+		return
+	}
+	if s.Home != nil && s.Home(r.Tenant) {
+		s.done(ctx, r, c, "training")
 		return
 	}
 	if param := forgottenParam(mi.Params, r.Arena, r.Request.Args); param != "" {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	reasonr "github.com/reasonr-lang/reasonr-compiler"
+	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
 // The external API contract (RFC §31.3.1): outside test mode /api exposes
@@ -47,15 +48,16 @@ func (s *Server) versioned(w http.ResponseWriter, r *http.Request, sc *reasonr.S
 	return view, date, true
 }
 
-// published checks whether a method is open: in test mode every public
-// one; otherwise those published in the contract and the answering
+// published checks whether a method is open: in test mode and in the
+// tenants of OpenAPI every public one; otherwise those published in the contract and the answering
 // commands of external systems (the integration service contract). A
 // deprecated method gets the Deprecation and Sunset headers (RFC 9745, RFC
 // 8594). The call is counted in a metric.
-func (s *Server) published(w http.ResponseWriter, r *http.Request, sc *reasonr.Schema, ti *reasonr.TypeInfo, mi *reasonr.MethodInfo, version string) bool {
+func (s *Server) published(w http.ResponseWriter, r *http.Request, tenant port.Tenant, sc *reasonr.Schema, ti *reasonr.TypeInfo, mi *reasonr.MethodInfo, version string) bool {
 	full := ti.Name + "." + mi.Name
 	mcp := fromMCP(r.Context()) // MCP is a user interface, like the UI: the API contract does not restrict it
-	if !s.opts.AllPublic && !mcp && !sc.API.Published(full) && !integrationReply(sc, mi) {
+	open := s.opts.AllPublic || s.opts.OpenAPI != nil && s.opts.OpenAPI(tenant)
+	if !open && !mcp && !sc.API.Published(full) && !integrationReply(sc, mi) {
 		return false
 	}
 	if mcp {

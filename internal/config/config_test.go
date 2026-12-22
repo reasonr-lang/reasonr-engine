@@ -78,6 +78,29 @@ func TestImpersonation(t *testing.T) {
 	}
 }
 
+func TestTraining(t *testing.T) {
+	c, err := Decode([]byte("training: { reset: \"03:30\", zone: Europe/Berlin }\n"))
+	if err != nil || c.Training == nil || c.Training.Reset != 3*time.Hour+30*time.Minute || c.Training.Zone.String() != "Europe/Berlin" {
+		t.Fatalf("training: %+v %v", c.Training, err)
+	}
+	if c, err = Decode([]byte("training: {}\n")); err != nil || c.Training.Reset != 4*time.Hour || c.Training.Zone != time.UTC {
+		t.Fatalf("the defaults: %+v %v", c.Training, err)
+	}
+	if c, err = Decode([]byte("# empty\n")); err != nil || c.Training != nil {
+		t.Fatalf("no training tenants by default: %+v %v", c.Training, err)
+	}
+	for in, want := range map[string]string{
+		"training: { reset: 4 }\n":                   "training.reset: a time of day",
+		"training: { zone: Mars/Base }\n":            "training.zone",
+		"training: { every: 1d }\n":                  `unknown key "every"`,
+		"tenants:\n  training-x: {}\ntraining: {}\n": "a training tenant's",
+	} {
+		if _, err := Decode([]byte(in)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v; want %q", in, err, want)
+		}
+	}
+}
+
 func TestDefaults(t *testing.T) {
 	c, err := Decode([]byte("# empty\n"))
 	if err != nil || c.State != "main" || Type(c.Stores["main"]) != "memory" || c.Tenants["default"] != "base" || len(c.Ingress) != 1 {

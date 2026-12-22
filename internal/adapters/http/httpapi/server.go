@@ -79,6 +79,10 @@ type Options struct {
 	// AllPublic opens every public method in /api (test mode); otherwise
 	// only those published in the external API contract (RFC §31.3.1).
 	AllPublic bool
+	// OpenAPI opens every public method in /api in a tenant's data: the
+	// training tenants, which their demo fills and only their trainee
+	// enters (compiler plan 0059, R3); nil — none.
+	OpenAPI func(port.Tenant) bool
 	// TimeOffset reports whether a tenant accepts the Reasonr-Time-Offset
 	// header (RFC §27.5): every tenant in test mode, otherwise the demo
 	// tenants; nil — none.

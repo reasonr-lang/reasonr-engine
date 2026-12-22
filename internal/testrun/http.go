@@ -51,6 +51,9 @@ type HTTPDriver struct {
 	// header of each request.
 	demo   bool
 	offset time.Duration
+	// Key is the engine's own key a training tenant's fill signs in with
+	// (key=, compiler plan 0059, R3); "" — none.
+	Key string
 	// moved is how far the test moved the tenant's clock (not a demo's).
 	moved time.Duration
 	// start is an ephemeral tenant's clock at its creation; it stands
@@ -211,6 +214,9 @@ func (d *HTTPDriver) auth(src *reasonr.Arena, c reasonr.Caller) (string, error) 
 	}
 	for _, r := range c.Roles {
 		h += " role=" + r
+	}
+	if d.Key != "" {
+		h += " key=" + d.Key
 	}
 	return h, nil
 }

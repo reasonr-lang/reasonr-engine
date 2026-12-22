@@ -180,6 +180,9 @@ type API struct {
 	// empty tenant) for a tour whose steps act (compiler plan 0059, R3):
 	// POST /_test/training. nil — none.
 	Training func(ctx context.Context, model, scenario string) (port.Tenant, error)
+	// Keyed are the tenants a production server fills like demo ones: the
+	// training tenants (compiler plan 0059, R3); nil — none.
+	Keyed func(port.Tenant) bool
 
 	mu      sync.Mutex
 	tenants map[port.Tenant]*ephemeral
@@ -426,13 +429,7 @@ func (api *API) training(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "body: %v", err)
 		return
 	}
-	model := "base"
-	api.mu.Lock()
-	if e := api.tenants[port.Tenant(req.From)]; e != nil && e.model != "" {
-		model = e.model
-	}
-	api.mu.Unlock()
-	t, err := api.Training(r.Context(), model, req.Scenario)
+	t, err := api.TrainingOf(r.Context(), port.Tenant(req.From), req.Scenario)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "the training tenant: %v", err)
 		return
@@ -445,7 +442,7 @@ func (api *API) tenant(w http.ResponseWriter, r *http.Request) (port.Tenant, *ep
 	api.mu.Lock()
 	e := api.tenants[t]
 	api.mu.Unlock()
-	if e == nil && api.Demo[string(t)] {
+	if e == nil && (api.Demo[string(t)] || api.Keyed != nil && api.Keyed(t)) {
 		return t, nil, true // a demo tenant: not ephemeral, no notification capture
 	}
 	if e == nil {
@@ -939,4 +936,19 @@ func (api *API) target(w http.ResponseWriter, r *http.Request) {
 	}
 	api.Watch.Expect(string(t), req.Type, req.Command, req.Actor, req.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// TrainingOf makes a tour's training tenant of the model of the tenant
+// home the person is in (an ephemeral one's, else the base).
+func (api *API) TrainingOf(ctx context.Context, home port.Tenant, scenario string) (port.Tenant, error) {
+	if api.Training == nil {
+		return "", errors.New("no training tenants here")
+	}
+	model := "base"
+	api.mu.Lock()
+	if e := api.tenants[home]; e != nil && e.model != "" {
+		model = e.model
+	}
+	api.mu.Unlock()
+	return api.Training(ctx, model, scenario)
 }

@@ -8,8 +8,10 @@ package host
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -45,6 +47,7 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
 	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
 	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
+	"github.com/reasonr-lang/reasonr-engine/internal/training"
 	"github.com/reasonr-lang/reasonr-engine/port"
 )
 
@@ -56,6 +59,10 @@ var Roles = []string{"api", "gateway", "dispatch"}
 
 // Engine is a built engine.
 type Engine struct {
+	// training are the training tenants outside test mode (compiler plan
+	// 0059, R3), filled with trainingKey; nil — none.
+	training    *training.Tenants
+	trainingKey string
 	// Analytics is the store of the analytics rows (compiler plan 0047):
 	// analytics in engine.yaml, or a main store in memory; nil — none.
 	// With tenants placed apart it routes by tenant (ForTenant).
@@ -225,6 +232,10 @@ type Options struct {
 	// Models are the model interpreters by name (base, extensions): test
 	// mode creates ephemeral tenants from them.
 	Models map[string]reasonr.Interpreter
+	// Demos gives the test program of a model by name, whose demo scenarios
+	// fill the training tenants outside test mode (compiler plan 0059, R3):
+	// the production program has no scenarios. nil — none.
+	Demos func(model string) (*reasonr.Model, error)
 	// UI holds the model interfaces for the app API; nil — none.
 	UI ports.UICatalog
 	// Switches are the logs' and traces' run-time switches the logger
@@ -258,10 +269,16 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		if opts.Clock == nil {
 			opts.Clock = test.Clock
 		}
-	} else if len(cfg.Demo) > 0 {
+	} else if len(cfg.Demo) > 0 || cfg.Training != nil {
 		// A production server with demo tenants: the scenario clock and
-		// issuing numbers for reasonrd demo load (RFC §27.5).
+		// issuing numbers for reasonrd demo load (RFC §27.5); the training
+		// tenants are filled the same way (compiler plan 0059, R3).
 		demo = &testapi.API{Programs: programs, Clock: testapi.NewClock(), Demo: cfg.Demo}
+	}
+	if cfg.Training != nil && !opts.Test {
+		if err := e.buildTraining(cfg, programs, opts, demo); err != nil {
+			return nil, err
+		}
 	}
 	var metrics port.Metrics = ports.Nop{}
 	if cfg.Metrics != nil {
@@ -286,6 +303,14 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	}
 	deps := registry.Deps{Catalog: programs, Logger: log, Metrics: metrics, Delivery: cfg.Delivery, Test: opts.Test, Demo: cfg.Demo, TenantThemes: cfg.TenantThemes, Issuers: issuers(cfg),
 		Workers: cfg.RequestWorkers, UI: opts.UI, Ready: e.ready}
+	switch {
+	case test != nil:
+		deps.Training = func(ctx context.Context, home port.Tenant, _, scenario string) (port.Tenant, error) {
+			return test.TrainingOf(ctx, home, scenario)
+		}
+	case e.training != nil:
+		deps.Training, deps.TrainingTenants = e.training.Ensure, true
+	}
 	switch {
 	case cfg.Crypto.KMS != nil:
 		var err error
@@ -634,8 +659,17 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	switch {
 	case opts.Test:
 		chain["Test"] = auth.Test{Catalog: programs}
-	case len(cfg.Demo) > 0: // demo tenants: test sign-in for reasonrd demo load (RFC §27.5)
-		chain["Test"] = auth.Test{Catalog: programs, Tenants: cfg.Demo}
+	case len(cfg.Demo) > 0 || e.training != nil:
+		// Demo tenants: test sign-in for reasonrd demo load (RFC §27.5); a
+		// training tenant's for its fill alone, with this process's key.
+		t := auth.Test{Catalog: programs, Tenants: cfg.Demo}
+		if t.Tenants == nil {
+			t.Tenants = map[string]bool{}
+		}
+		if e.training != nil {
+			t.Keyed, t.Key = training.Is, e.trainingKey
+		}
+		chain["Test"] = t
 	}
 	for _, n := range cfg.Ingress {
 		f, err := registry.Listener(config.Type(n))
@@ -759,7 +793,11 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 		}
 	}
 	actAs := &auth.Impersonation{Catalog: programs, Roles: cfg.Impersonation, Any: opts.Test}
-	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: chain, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
+	var authn ports.Authenticator = chain
+	if e.training != nil {
+		authn = training.Auth{Next: chain, Catalog: programs}
+	}
+	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: authn, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
 		Tracer: e.Tracer, Switches: e.Switches}
 	for cx, at := range cfg.ContextPeers {
 		u, _ := url.Parse(at) // checked by the configuration
@@ -880,6 +918,9 @@ func (e *Engine) buildDispatcher(cfg *config.Config, programs *kernel.Programs, 
 		// of systems without a transport (C0004 warns about it).
 		e.Requests = &dispatch.Sender{Queue: queue, Systems: map[string]ports.Transport{}, Catalog: programs, Clock: clock,
 			Workers: cfg.RequestWorkers, Retry: dispatch.RetryPolicy(cfg.RequestRetry), Log: e.Log, Metrics: deps.Metrics, Tracer: e.Tracer}
+		if cfg.Training != nil {
+			e.Requests.Home = training.Is // a training tenant charges no card, sends no push
+		}
 		for name, n := range cfg.Integrations {
 			f, err := registry.Integration(config.Type(n))
 			if err != nil {
@@ -1685,6 +1726,78 @@ func BuildEgress(eg *config.Egress, deps registry.Deps, test bool) (*egress.Guar
 	return g, nil
 }
 
+// buildTraining makes the training tenants outside test mode (training:
+// in engine.yaml, compiler plan 0059, R3): each person's own of their
+// home's model, run by the home's program, filled through this process's
+// HTTP API by the demo driver with a key that never leaves it.
+func (e *Engine) buildTraining(cfg *config.Config, programs *kernel.Programs, opts Options, demo *testapi.API) error {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return err
+	}
+	e.trainingKey = hex.EncodeToString(b[:])
+	host, _ := os.Hostname()
+	prev := programs.Adopt
+	programs.Adopt = func(t port.Tenant) reasonr.Interpreter {
+		if home, _, _, ok := training.Parse(t); ok {
+			if in, err := programs.Interpreter(home); err == nil {
+				return in
+			}
+			return nil
+		}
+		if prev != nil {
+			return prev(t)
+		}
+		return nil
+	}
+	if demo != nil {
+		demo.Keyed = training.Is
+	}
+	e.training = &training.Tenants{
+		Reset:  cfg.Training.Reset,
+		Zone:   cfg.Training.Zone,
+		Coord:  e.coordinator,
+		Holder: fmt.Sprintf("%s/%d/%s", host, os.Getpid(), e.trainingKey[:8]),
+		Fill: func(ctx context.Context, home, t port.Tenant, scenario string) error {
+			name := cmp.Or(cfg.Tenants[string(home)], "base")
+			if opts.Demos == nil {
+				return fmt.Errorf("the demos of model %s are not here to fill a training tenant", name)
+			}
+			m, err := opts.Demos(name)
+			if err != nil {
+				return fmt.Errorf("the demos of model %s: %w", name, err)
+			}
+			d := testrun.NewDemoDriver("http://"+ownAddr(e.HealthAddr), string(t), m.Schema())
+			d.Key = e.trainingKey
+			return runDemo(ctx, m, d, scenario)
+		},
+		Drop: e.dropTenant,
+	}
+	return nil
+}
+
+// dropTenant drops a tenant's data from every store.
+func (e *Engine) dropTenant(ctx context.Context, t port.Tenant) error {
+	seen := map[any]bool{}
+	drop := func(st any) error {
+		d, ok := st.(testapi.Dropper)
+		if !ok || seen[st] {
+			return nil
+		}
+		seen[st] = true
+		return d.DropTenant(ctx, t)
+	}
+	if err := drop(e.Store); err != nil {
+		return err
+	}
+	for _, st := range e.Stores {
+		if err := drop(st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // trainingTenant is a tour's training tenant (compiler plan 0059, R3): an
 // ephemeral one of the model model (base or an extension) the api driver
 // makes on the server base, filled by the demo scenario — the one named,
@@ -1694,6 +1807,15 @@ func trainingTenant(ctx context.Context, base, model string, m *reasonr.Model, s
 	if err != nil {
 		return "", err
 	}
+	if err := runDemo(ctx, m, d, scenario); err != nil {
+		return "", err
+	}
+	return port.Tenant(d.Tenant()), nil
+}
+
+// runDemo runs the demo scenario with the driver d: the one named, else
+// the model's first; a model with none leaves the tenant empty.
+func runDemo(ctx context.Context, m *reasonr.Model, d *testrun.HTTPDriver, scenario string) error {
 	if scenario == "" {
 		var demos []string
 		for _, sc := range m.Scenarios() {
@@ -1709,14 +1831,14 @@ func trainingTenant(ctx context.Context, base, model string, m *reasonr.Model, s
 	if scenario != "" {
 		res, err := m.RunScenario(ctx, scenario, d, reasonr.TestOptions{})
 		if err != nil {
-			return "", fmt.Errorf("the demo %q: %w", scenario, err)
+			return fmt.Errorf("the demo %q: %w", scenario, err)
 		}
 		if len(res.Failures) > 0 {
 			f := res.Failures[0]
-			return "", fmt.Errorf("the demo %q: %s:%d: %s", scenario, f.File, f.Line, testrun.Message(&f))
+			return fmt.Errorf("the demo %q: %s:%d: %s", scenario, f.File, f.Line, testrun.Message(&f))
 		}
 	}
-	return port.Tenant(d.Tenant()), nil
+	return nil
 }
 
 // ownAddr is the address this process reaches its own listener at.

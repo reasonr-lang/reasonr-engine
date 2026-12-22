@@ -40,6 +40,7 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/pii"
 	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 	"github.com/reasonr-lang/reasonr-engine/internal/registry"
+	"github.com/reasonr-lang/reasonr-engine/internal/training"
 	"github.com/reasonr-lang/reasonr-engine/port"
 
 	reasonr "github.com/reasonr-lang/reasonr-compiler"
@@ -302,8 +303,12 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 			opts.Codecs = append(opts.Codecs, c)
 		}
 	}
-	// The scenario clock offset — in test mode and for demo tenants (RFC §27.5).
-	opts.TimeOffset = func(t port.Tenant) bool { return d.Test || d.Demo[string(t)] }
+	// The scenario clock offset — in test mode, for demo tenants (RFC §27.5)
+	// and training tenants (compiler plan 0059, R3).
+	opts.TimeOffset = func(t port.Tenant) bool { return d.Test || d.Demo[string(t)] || d.TrainingTenants && training.Is(t) }
+	if d.TrainingTenants {
+		opts.OpenAPI = training.Is
+	}
 	opts.Holds = d.Holds
 	// The MCP server at /mcp (RFC §31.3.2): by ingress.mcp, always in test mode.
 	if opts.MCP, err = n.Bool("mcp", d.Test); err != nil {
@@ -378,7 +383,7 @@ func httpListener(n *config.Node, d registry.Deps) (ports.Listener, error) {
 // uiOptions reads ingress[].ui: the runtime build directory and OIDC
 // sign-in (RFC §22).
 func uiOptions(n *config.Node, d registry.Deps) (appapi.Options, error) {
-	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch,
+	opts := appapi.Options{Catalog: d.UI, Test: d.Test, Demo: d.Demo, Training: d.Training, FileLinks: d.FileLinks, Receipts: d.Test, Watch: d.Watch,
 		Live: livehub.Options{Changes: d.Changes}}
 	opts.Reader, _ = d.State.(kind.Reader) // the sign-in portal lists actors
 	if n == nil {

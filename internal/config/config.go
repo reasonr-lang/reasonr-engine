@@ -123,10 +123,15 @@ type Config struct {
 	// Demo holds the tenants with demo: true (RFC §27.5): demo data, the
 	// scenario clock offset (Reasonr-Time-Offset), test sign-in and fakes of
 	// external systems.
-	Demo    map[string]bool
-	Logs    Logs
-	Metrics *Node // telemetry.metrics
-	Traces  *Node // telemetry.traces
+	Demo map[string]bool
+	// Training turns on the tours' training tenants outside test mode
+	// (compiler plan 0059, R3): each person's own, filled by the tour's demo,
+	// made new once a day; nil — none (a tour that acts plays where the
+	// person is).
+	Training *Training
+	Logs     Logs
+	Metrics  *Node // telemetry.metrics
+	Traces   *Node // telemetry.traces
 	// CallsOff turns the call journal off (telemetry.calls: off, compiler
 	// plan 0051, G1); CallsRetention is how long it keeps a call
 	// (telemetry.calls.retention, 90 days by default).
@@ -279,7 +284,7 @@ func Decode(data []byte) (*Config, error) {
 		return nil, err
 	}
 	keys := []string{"engine", "stores", "state", "projections", "events", "files", "bus", "integrations", "notifications",
-		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress", "framework"}
+		"ingress", "auth", "impersonation", "tenants", "telemetry", "limits", "crypto", "ui", "features", "contexts", "plugins", "analytics", "main_stores", "context_stores", "slo", "fanout", "gateway", "egress", "framework", "training"}
 	// The kind's own section, named after it (stateless: {timer_workers: 32}).
 	if slices.Contains(keys, c.Engine) {
 		return nil, errAt(root.Get("engine").Line, "engine %q: the name of a configuration section", c.Engine)
@@ -591,6 +596,16 @@ func Decode(data []byte) (*Config, error) {
 				return nil, errAt(v.Line, "tenants.%s: base is not an extension; do not write extension for the base model", name)
 			}
 			c.Tenants[name] = cmp.Or(ext, "base")
+		}
+	}
+	if n := root.Get("training"); n != nil {
+		if c.Training, err = training(n); err != nil {
+			return nil, err
+		}
+		for name := range c.Tenants {
+			if strings.HasPrefix(name, TrainingPrefix) {
+				return nil, errAt(root.Get("tenants").Line, "tenants.%s: a name beginning with %s is a training tenant's", name, TrainingPrefix)
+			}
 		}
 	}
 	if c.ContextStores, err = root.Strings("context_stores"); err != nil {
@@ -1005,4 +1020,45 @@ type Egress struct {
 	Kinds      []string
 	Threshold  float64
 	Recognizer *Node
+}
+
+// TrainingPrefix begins the name of every training tenant.
+const TrainingPrefix = "training-"
+
+// Training is the training: section (compiler plan 0059, R3).
+type Training struct {
+	// Reset is the time of day each training tenant is made new from its
+	// demo (04:00 by default), in Zone (UTC by default).
+	Reset time.Duration
+	Zone  *time.Location
+}
+
+// training reads training: {reset: "04:00", zone: Europe/Berlin}.
+func training(n *Node) (*Training, error) {
+	if n.Kind != Map {
+		return nil, errAt(n.Line, "training: expected a map {reset: \"04:00\", zone: …}")
+	}
+	if err := n.Only("reset", "zone"); err != nil {
+		return nil, err
+	}
+	t := &Training{Reset: 4 * time.Hour, Zone: time.UTC}
+	reset, err := n.String("reset", "04:00")
+	if err != nil {
+		return nil, err
+	}
+	at, err := time.Parse("15:04", reset)
+	if err != nil {
+		return nil, errAt(n.Line, "training.reset: a time of day HH:MM, not %q", reset)
+	}
+	t.Reset = time.Duration(at.Hour())*time.Hour + time.Duration(at.Minute())*time.Minute
+	zone, err := n.String("zone", "")
+	if err != nil {
+		return nil, err
+	}
+	if zone != "" {
+		if t.Zone, err = time.LoadLocation(zone); err != nil {
+			return nil, errAt(n.Line, "training.zone: %v", err)
+		}
+	}
+	return t, nil
 }

@@ -123,7 +123,7 @@ limits: { retries: 4 }
 	}
 	// The app API (RFC §22): test sign-in and the sign-in portal, the
 	// manifest, screen data, the web runtime.
-	if code, body := do("GET", "/app/_login", "", ""); code != 200 || body != `{"test":true,"portal":true}` {
+	if code, body := do("GET", "/app/_login", "", ""); code != 200 || body != `{"test":true,"portal":true,"training":true}` {
 		t.Fatalf("/app/_login: %d %s", code, body)
 	}
 	if code, body := do("GET", "/app/_portal/actors?type=Driver", "", ""); code != 200 || !strings.Contains(body, d1) {
