@@ -5,11 +5,11 @@
 //
 //	module: example.com/acme/engine           # the module of the generated binary
 //	binary: acme-engine                       # the binary name (default reasonrd)
-//	engine: github.com/reasonr-lang/reasonr-engine v0.7.11
-//	port: github.com/reasonr-lang/reasonr-engine/port v0.7.11
+//	engine: github.com/reasonr-lang/reasonr-engine v0.8.0
+//	port: github.com/reasonr-lang/reasonr-engine/port v0.8.0
 //	plugins:
-//	  - github.com/reasonr-lang/reasonr-stateless/src v0.7.11
-//	  - github.com/reasonr-lang/reasonr-postgres/src v0.7.11
+//	  - github.com/reasonr-lang/reasonr-stateless/src v0.8.0
+//	  - github.com/reasonr-lang/reasonr-postgres/src v0.8.0
 //	  - example.com/acme/reasonr-oracle v1.2.0
 //	replace:                                  # modules from local directories, relative to the manifest
 //	  example.com/acme/reasonr-oracle: ./oracle
