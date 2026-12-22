@@ -1,0 +1,66 @@
+# Analytics a caller's scope narrows (compiler plan 0029, 0047): a
+# dispatcher sees the trips of their area, by the trips' current field;
+# the events' booleans, durations and identifiers in columns.
+
+value DispatcherArea
+  area string
+
+value TripTotals
+  trips int
+  liked int
+  longest duration?
+  stars int
+
+value RaterRow
+  rater Dispatcher.Id
+  liked bool
+  trips int
+
+actor Dispatcher
+  id uuid
+  area string
+
+  command(admin) Hire(at string)
+    hired(at: at)
+
+  event hired(at string)
+    area = at
+
+  query areaOf(dispatcherId Dispatcher.Id) DispatcherArea
+    let d = [dispatcherId]
+    return DispatcherArea(area: d?.area ?? "")
+
+aggregate Trip
+  id uuid
+  area string
+
+  command(admin) Open(at string)
+    opened(at: at)
+
+  command(admin) Rate(stars int, liked bool, took duration, rater Dispatcher.Id)
+    rated(stars: stars, liked: liked, took: took, rater: rater)
+
+  event opened(at string)
+    area = at
+
+  event rated(stars int, liked bool, took duration, rater Dispatcher.Id)
+
+  ## The rated trips of the dispatcher's area
+  query(Dispatcher) Mine() TripTotals
+    return [Trip.rated]
+      .select(TripTotals(trips: count(), liked: count(if: liked), longest: max(took), stars: sum(stars)))
+
+  ## Every rated trip by who rated it and whether it was liked
+  query(admin) ByRater() list<RaterRow>
+    return [Trip.rated]
+      .where(took >= 1m)
+      .group(rater: rater, liked: liked)
+      .sort(desc(count()))
+      .limit(10)
+      .select(RaterRow(rater: rater, liked: liked, trips: count()))
+
+## A dispatcher sees the trips of their area
+@default
+scope OwnArea(me Dispatcher) Trip
+  let d = Dispatcher.areaOf(dispatcherId: me)
+  return area == d.area

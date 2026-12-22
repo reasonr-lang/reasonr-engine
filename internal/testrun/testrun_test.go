@@ -27,7 +27,7 @@ func load(t testing.TB, dir, tenant string) *reasonr.Model {
 // tenant, and execution is deterministic.
 func TestExamples(t *testing.T) {
 	for _, c := range []struct{ dir, tenant string }{
-		{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"machines", ""}, {"zones", ""}, {"history", ""}, {"scopes", ""}, {"filters", ""}, {"traits", ""}, {"rolenotes", ""}, {"aclqueries", ""}, {"externals", ""}, {"roles", ""}, {"totals", ""}, {"textsearch", ""}, {"rolescopes", ""}, {"files", ""}, {"natives", ""}, {"sorts", ""}, {"stdroles", ""}, {"fanout", ""}, {"aclroles", ""}, {"meanwhile", ""}, {"timerprepare", ""},
+		{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"machines", ""}, {"zones", ""}, {"history", ""}, {"scopes", ""}, {"filters", ""}, {"traits", ""}, {"rolenotes", ""}, {"aclqueries", ""}, {"externals", ""}, {"roles", ""}, {"totals", ""}, {"textsearch", ""}, {"rolescopes", ""}, {"files", ""}, {"natives", ""}, {"sorts", ""}, {"stdroles", ""}, {"fanout", ""}, {"aclroles", ""}, {"meanwhile", ""}, {"timerprepare", ""}, {"analytics", ""},
 	} {
 		m := load(t, testmodels.Dir(c.dir), c.tenant)
 		rep, err := Run(context.Background(), m, Options{CheckDeterminism: true})

@@ -1,0 +1,35 @@
+let d1 = new Dispatcher.Id
+let d2 = new Dispatcher.Id
+let t1 = new Trip.Id
+let t2 = new Trip.Id
+let t3 = new Trip.Id
+
+test "A dispatcher's analytics are their area's"
+  given
+    [d1].Hire(at: "north").as(admin)
+    [d2].Hire(at: "south").as(admin)
+    [t1].Open(at: "north").as(admin)
+    [t2].Open(at: "south").as(admin)
+    [t3].Open(at: "north").as(admin)
+    [t1].Rate(stars: 5, liked: true, took: 5m, rater: d1).as(admin)
+    [t2].Rate(stars: 3, liked: true, took: 7m, rater: d2).as(admin)
+    [t3].Rate(stars: 2, liked: false, took: 9m, rater: d1).as(admin)
+  when
+    Trip.Mine().as(d1)
+  then
+    matches(trips: 2, liked: 1, longest: 9m, stars: 7)
+    Trip.Mine().as(d2).matches(trips: 1, liked: 1, longest: 7m, stars: 3)
+
+test "Groups by an identifier and a boolean"
+  given
+    [d1].Hire(at: "north").as(admin)
+    [t1].Open(at: "north").as(admin)
+    [t2].Open(at: "north").as(admin)
+    [t3].Open(at: "north").as(admin)
+    [t1].Rate(stars: 5, liked: true, took: 5m, rater: d1).as(admin)
+    [t2].Rate(stars: 3, liked: true, took: 7m, rater: d1).as(admin)
+    [t3].Rate(stars: 2, liked: false, took: 30s, rater: d1).as(admin)
+  when
+    Trip.ByRater().as(admin)
+  then
+    contains(rater: d1, liked: true, trips: 2)
