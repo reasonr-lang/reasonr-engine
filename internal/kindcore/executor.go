@@ -1,6 +1,7 @@
 package kindcore
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -185,7 +186,9 @@ func DecodeChangeKeys(types []string, b []byte) ([]port.ChangeKey, error) {
 		if !ok1 || !ok2 || ti >= uint64(len(types)) || n > uint64(len(b)) {
 			return nil, bad
 		}
-		id := b[:n:n]
+		// A copy: b is the signal's arena's, which its unit of work reuses
+		// while the feed's subscribers read the keys.
+		id := bytes.Clone(b[:n])
 		b = b[n:]
 		v, ok := next()
 		if !ok {
