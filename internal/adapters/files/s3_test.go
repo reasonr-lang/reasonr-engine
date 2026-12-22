@@ -14,12 +14,14 @@ import (
 )
 
 // s3Store is the store of the S3-compatible service in REASONR_TEST_S3
-// (endpoint|access key|secret key, RustFS in CI), with a bucket of its own.
+// (endpoint|access key|secret key, RustFS in CI), with a bucket of its own;
+// without it, of a fake service in the test's process.
 func s3Store(t *testing.T) *S3 {
 	t.Helper()
 	cfg := os.Getenv("REASONR_TEST_S3")
 	if cfg == "" {
-		t.Skip("REASONR_TEST_S3 is not set (endpoint|access key|secret key)")
+		f, srv := newFakeS3(t)
+		cfg = srv.URL + "|" + f.access + "|" + f.secret
 	}
 	p := strings.Split(cfg, "|")
 	if len(p) != 3 {
