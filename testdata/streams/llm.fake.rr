@@ -1,0 +1,6 @@
+# The model in tests: it answers at once. A system with a fake keeps its
+# streams (the subscribers' endpoint finds them in test mode).
+
+fake Llm
+  request complete(run Run.Id, prompt string)
+    [run].Answered(text: "Hello")

@@ -29,15 +29,19 @@ type streamBody struct {
 // StreamOf returns an external system's stream by the names of a path:
 // nil when the system has no such stream.
 func StreamOf(sc *reasonr.Schema, system, name string) (*reasonr.TypeInfo, *reasonr.MethodInfo) {
-	ti := sc.Lookup(system)
-	if ti == nil || ti.Kind != reasonr.TypeExternal {
-		return nil, nil
+	// By its full name or, as the integrations contract and the requests'
+	// paths name it, its short one (/requests/Llm/complete); in test mode
+	// the name may also be its fake's, which is not the system.
+	for i := range sc.Types {
+		ti := &sc.Types[i]
+		if ti.Kind != reasonr.TypeExternal || ti.Name != system && ti.Short() != system {
+			continue
+		}
+		if mi := ti.Method(name); mi != nil && mi.TextStream && len(mi.Params) == 1 {
+			return ti, mi
+		}
 	}
-	mi := ti.Method(name)
-	if mi == nil || !mi.TextStream || len(mi.Params) != 1 {
-		return nil, nil
-	}
-	return ti, mi
+	return nil, nil
 }
 
 // StreamKey is a chunk's key in the hub: the key's canonical JSON as the

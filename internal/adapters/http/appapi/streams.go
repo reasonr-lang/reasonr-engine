@@ -88,7 +88,7 @@ func (s *Server) streamWatch(w http.ResponseWriter, r *http.Request, q *req) {
 // error, a business error included, refuses the subscription as the query
 // would answer it.
 func (s *Server) mayRead(w http.ResponseWriter, r *http.Request, q *req, mi *reasonr.MethodInfo, key []byte) bool {
-	rt := q.sc.Type(mi.ReadsType)
+	rt := q.sc.Lookup(mi.ReadsType)
 	var rm *reasonr.MethodInfo
 	if rt != nil {
 		rm = rt.Method(mi.ReadsQuery)
