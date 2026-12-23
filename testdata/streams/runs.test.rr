@@ -1,0 +1,9 @@
+let r1 = new Run.Id
+
+test "A run asks the model, which answers"
+  given
+    [r1].Start(prompt: "Hi", who: "ann").as(clerk)
+  when
+    [r1].Answered(text: "Hello").as(llm)
+  then
+    Run.Card(runId: r1).as(clerk).matches(answer: "Hello")

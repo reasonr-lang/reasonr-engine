@@ -74,3 +74,12 @@ test "The dashboard reads the rollup by class"
   then
     contains(classCode: Class.economy, rides: 2, fares: 24.0, late: 9)
     contains(classCode: Class.comfort, rides: 1, fares: 30.0, late: 1)
+
+test "Who made the events: the audit over committedBy"
+  given
+    [r1].Complete(classCode: Class.economy, amount: 10.0, minutesLate: 0, driver: "ann").as(admin)
+    [r2].Complete(classCode: Class.comfort, amount: 20.0, minutesLate: 0, driver: "bob").as(admin)
+  when
+    Ride.Authors().as(admin)
+  then
+    contains(author: "role admin", events: 2)

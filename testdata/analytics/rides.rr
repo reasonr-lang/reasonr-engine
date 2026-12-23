@@ -33,6 +33,10 @@ value PeriodRow
   month date
   rides int
 
+value AuthorRow
+  author string
+  events int
+
 value Totals
   rides int
   fares decimal
@@ -114,6 +118,15 @@ aggregate Ride
         late: count(if: minutesLate > 5),
         avgFare: avg(amount),
       ))
+
+  ## Who made the rides' events: the audit (committedBy)
+  query(admin) Authors() list<AuthorRow>
+    return [Ride.events]
+      .where(committedBy != none)
+      .group(author: committedBy)
+      .sort(author)
+      .limit(10)
+      .select(AuthorRow(author: author, events: count()))
 
   ## Every completed ride, and the cancelled ones of a class
   query(admin) All(cancelledOf Class?) Totals

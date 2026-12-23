@@ -79,6 +79,8 @@ type Driver struct {
 	Runs func(d reasonr.Driver) int
 	// Pick has a person choose the tests and their order (kind.TestRuns.Pick).
 	Pick func(ctx context.Context, tests []kind.TestEntry) (int, error)
+	// Reruns are the runs of tests again after all of them (kind.TestRuns.Reruns).
+	Reruns func() []kind.Rerun
 }
 
 // Location is a place in the source: the absolute file path and a line (0
@@ -299,6 +301,28 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 			}
 		}
 		wg.Wait()
+		// What the tests did not go through, they go through again
+		// (compiler plan 0067): a test whose step can take the place or
+		// the transition runs once more on its driver.
+		for _, drv := range drivers {
+			if drv.Reruns == nil {
+				continue
+			}
+			for _, rr := range drv.Reruns() {
+				i := testAt(names, pos, files, rr.At)
+				if i < 0 || errs[i] != nil || results[i] == nil {
+					continue
+				}
+				start := time.Now()
+				res, err := rerun(ctx, mach, names[i], drv, rr.Run, opts)
+				took[i] += time.Since(start)
+				if err != nil {
+					errs[i] = err
+					continue
+				}
+				results[i].Failures = append(results[i].Failures, res.Failures...)
+			}
+		}
 	}
 	for i, name := range names {
 		if results[i] == nil && errs[i] == nil {
@@ -489,4 +513,34 @@ func prepare(m *reasonr.Model) *prepared {
 		p.pos[sc.Name] = position{Filename: sc.File, Line: sc.Line, End: sc.End, Lesson: sc.Lesson, Course: course[sc.Lesson], Hints: sc.Hints}
 	}
 	return p
+}
+
+// testAt is the index of the test whose lines hold step at; -1 — none.
+func testAt(names []string, pos map[string]position, files map[string]string, at reasonr.StepAt) int {
+	file := cmp.Or(files[at.File], at.File)
+	for i, name := range names {
+		p := pos[name]
+		if p.Filename == file && p.Line <= at.Line && at.Line <= p.End {
+			return i
+		}
+	}
+	return -1
+}
+
+// rerun runs a test once more on a driver, its run run: its failures carry
+// the driver and the run (from 1).
+func rerun(ctx context.Context, mach *reasonr.Model, name string, drv Driver, run int, opts Options) (*reasonr.TestResult, error) {
+	d, release, err := drv.New(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	res, err := mach.RunScenario(ctx, name, d, reasonr.TestOptions{Seed: opts.Seed})
+	release()
+	if err != nil {
+		return nil, err
+	}
+	for i := range res.Failures {
+		res.Failures[i].Driver, res.Failures[i].Run = drv.Name, run+1
+	}
+	return res, nil
 }

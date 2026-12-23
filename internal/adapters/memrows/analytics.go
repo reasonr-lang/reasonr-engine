@@ -39,6 +39,7 @@ type anRow struct {
 	event string
 	id    port.Scalar
 	at    time.Time
+	by    string
 	vals  map[string]port.Scalar
 }
 
@@ -135,7 +136,7 @@ func (s *Store) anRows(rs port.AnalyticsRows) {
 		if _, ok := t.rows[k]; ok {
 			continue
 		}
-		row := &anRow{pos: r.Position, seq: r.Seq, event: r.Event, id: r.ID, at: r.At.UTC(), vals: map[string]port.Scalar{}}
+		row := &anRow{pos: r.Position, seq: r.Seq, event: r.Event, id: r.ID, at: r.At.UTC(), by: r.By, vals: map[string]port.Scalar{}}
 		for i, c := range rs.Table.Columns {
 			if i < len(r.Values) {
 				row.vals[c.Name] = r.Values[i]
@@ -742,6 +743,11 @@ func (e *env) column(name string) (port.Scalar, error) {
 		return e.row.event, nil
 	case "committedAt":
 		return e.row.at, nil
+	case "committedBy":
+		if e.row.by == "" {
+			return nil, nil
+		}
+		return e.row.by, nil
 	}
 	if strings.HasPrefix(name, "@") {
 		if q.Table.ScopeColumn(name[1:]) == nil {

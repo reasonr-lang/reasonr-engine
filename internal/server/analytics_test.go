@@ -64,3 +64,11 @@ func TestAnalyticsCommands(t *testing.T) {
 	e.fails(2, "analytics move --config", "analytics", "move")
 	e.fails(1, `no store "none"`, "analytics", "move", "--tenant", "default", "--to", "none")
 }
+
+// TestAnalyticsStoreRequired: a model that searches aggregates of events
+// does not start on stores without one for the analytics rows — every
+// such query would fail — and says what to set.
+func TestAnalyticsStoreRequired(t *testing.T) {
+	e := newEnv(t, testmodels.Dir("analytics"), servedBank)
+	e.fails(2, "set analytics: <store> in engine.yaml", "serve")
+}

@@ -43,6 +43,7 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/ports"
 	"github.com/reasonr-lang/reasonr-engine/internal/registry"
 	"github.com/reasonr-lang/reasonr-engine/internal/rows"
+	"github.com/reasonr-lang/reasonr-engine/internal/streams"
 	"github.com/reasonr-lang/reasonr-engine/internal/testapi"
 	"github.com/reasonr-lang/reasonr-engine/internal/testhold"
 	"github.com/reasonr-lang/reasonr-engine/internal/testrun"
@@ -731,6 +732,18 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 			e.Analytics = an
 		}
 	}
+	if e.Analytics == nil {
+		// A model that searches aggregates of events does not start without
+		// a store for its analytics rows: each such query would fail.
+		for _, m := range opts.Models {
+			if rm, ok := m.(*reasonr.Model); ok {
+				if fs := rm.AggregateSearches(); len(fs) > 0 {
+					_ = e.Close()
+					return nil, fmt.Errorf("analytics: the model searches aggregates of events (%s), so a store must keep the analytics rows: set analytics: <store> in engine.yaml (a postgres or clickhouse store of stores:)", strings.Join(firstN(fs, 3), ", "))
+				}
+			}
+		}
+	}
 	if len(cfg.TenantAnalytics) > 0 {
 		// The tenants placed apart (compiler plan 0047, A8).
 		ta := &tenantAnalytics{def: e.Analytics, by: map[port.Tenant]kind.Analytics{}}
@@ -797,7 +810,7 @@ func Build(cfg *config.Config, programs *kernel.Programs, opts Options) (*Engine
 	if e.training != nil {
 		authn = training.Auth{Next: chain, Catalog: programs}
 	}
-	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: authn, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics,
+	e.Edge = ports.EdgeDeps{Auth: auth.Counted{Authenticator: authn, Meter: obs.New(metrics, obs.Options{})}, ActAs: actAs, Logger: log, Metrics: metrics, Streams: streams.New(),
 		Tracer: e.Tracer, Switches: e.Switches}
 	for cx, at := range cfg.ContextPeers {
 		u, _ := url.Parse(at) // checked by the configuration
@@ -1880,4 +1893,12 @@ func ownAddr(addr string) string {
 		host = "127.0.0.1"
 	}
 	return net.JoinHostPort(host, p)
+}
+
+// firstN is the first n of a list, with "…" when there are more.
+func firstN(xs []string, n int) []string {
+	if len(xs) <= n {
+		return xs
+	}
+	return append(slices.Clone(xs[:n]), "…")
 }

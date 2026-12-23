@@ -116,7 +116,7 @@ func rebuildInto(ctx context.Context, t *tool, tenant port.Tenant, an kind.Analy
 		if err != nil {
 			return fmt.Errorf("%s.%s: %w", ti.Name, mi.Name, err)
 		}
-		events = append(events, kind.AnalyticsEvent{Type: ti.Ref, ID: id, Event: mi.Ref, Args: args, At: r.At, Position: r.Position, Seq: r.Seq})
+		events = append(events, kind.AnalyticsEvent{Type: ti.Ref, ID: id, Event: mi.Ref, Args: args, At: r.At, Position: r.Position, Seq: r.Seq, By: r.By})
 		upto = max(upto, r.Position)
 		return nil
 	})

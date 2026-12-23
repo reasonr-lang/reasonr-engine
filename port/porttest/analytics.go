@@ -57,7 +57,11 @@ func ts(s string) time.Time {
 // 23:30Z on the 1st is the 2nd.
 func orders(t *port.AnalyticsTable) []port.AnalyticsRow {
 	placed := func(pos int, at, class, amount string, late any, currency string) port.AnalyticsRow {
-		return port.AnalyticsRow{Position: port.Position(pos), Seq: 1, Event: "placed", ID: uuidOf(byte(pos)), At: ts(at),
+		by := "Shop.Clerk:k1"
+		if pos%2 == 0 {
+			by = "Shop.Customer:c" + string(rune('0'+pos))
+		}
+		return port.AnalyticsRow{Position: port.Position(pos), Seq: 1, Event: "placed", ID: uuidOf(byte(pos)), At: ts(at), By: by,
 			Values: []port.Scalar{class, amount, late, currency, []port.Scalar{"a"}, nil}}
 	}
 	return []port.AnalyticsRow{
@@ -65,7 +69,7 @@ func orders(t *port.AnalyticsTable) []port.AnalyticsRow {
 		placed(2, "2026-10-01T23:30:00Z", "economy", "20.00", int64(7), "USD"),
 		placed(3, "2026-10-02T08:00:00Z", "economy", "5.50", int64(6), "EUR"),
 		placed(4, "2026-10-02T09:00:00Z", "comfort", "30.00", int64(0), "EUR"),
-		{Position: 5, Seq: 1, Event: "cancelled", ID: uuidOf(4), At: ts("2026-10-02T10:00:00Z"), Values: []port.Scalar{nil, nil, nil, nil, nil, "late"}},
+		{Position: 5, Seq: 1, Event: "cancelled", ID: uuidOf(4), At: ts("2026-10-02T10:00:00Z"), By: "Shop.Clerk:k5", Values: []port.Scalar{nil, nil, nil, nil, nil, "late"}},
 		placed(6, "2026-10-03T09:00:00Z", "comfort", "1.00", nil, "EUR"),
 	}
 }
@@ -193,6 +197,16 @@ func analyticsAggregates(t *testing.T, s port.AnalyticsStore) {
 		Having: op(port.AggGt, &port.AggExpr{Op: port.AggAgg, Index: 0}, val(port.AInt, int64(1))),
 		Sort:   []port.AggSortKey{{Agg: true, Index: 1, Desc: true}},
 	}, "[economy 3 35.5]")
+	// By who made the units of work (the audit): the column committedBy.
+	run(t, s, tenant, &port.AggQuery{Table: tab, Limit: 10,
+		Keys: []*port.AggExpr{col("committedBy")}, KeyKinds: []port.AnalyticsKind{port.AString},
+		Aggs: []port.AggFn{agg(port.AggCount, port.AInt, nil, nil)},
+		Sort: []port.AggSortKey{{Index: 0}},
+	}, "[Shop.Clerk:k1 2][Shop.Clerk:k5 1][Shop.Customer:c2 1][Shop.Customer:c4 1][Shop.Customer:c6 1]")
+	run(t, s, tenant, &port.AggQuery{Table: tab, Event: "placed", Totals: true,
+		Where: op(port.AggEq, col("committedBy"), val(port.AString, "Shop.Clerk:k1")),
+		Aggs:  []port.AggFn{agg(port.AggCount, port.AInt, nil, nil)},
+	}, "[2]")
 	// Every event by its name.
 	run(t, s, tenant, &port.AggQuery{Table: tab, Limit: 10,
 		Keys: []*port.AggExpr{col("event")}, KeyKinds: []port.AnalyticsKind{port.AString},

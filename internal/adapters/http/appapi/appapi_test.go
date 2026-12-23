@@ -47,20 +47,24 @@ func (c *counting) Query(ctx context.Context, r *kind.QueryRequest) (*reasonr.Qu
 }
 
 type env struct {
-	t    *testing.T
-	srv  *httptest.Server
-	ui   *reasonr.UI
-	m    *reasonr.Model
-	x    *counting
-	prom *telemetry.Prometheus
+	t     *testing.T
+	srv   *httptest.Server
+	ui    *reasonr.UI
+	m     *reasonr.Model
+	x     *counting
+	prom  *telemetry.Prometheus
+	store *memory.Store
 }
 
 func newEnv(t *testing.T) *env { return newEnvWith(t, appapi.Options{}) }
 
 // newEnvWith is the taxi app API with options; the catalog is the model's.
-func newEnvWith(t *testing.T, opts appapi.Options) *env {
+func newEnvWith(t *testing.T, opts appapi.Options) *env { return newEnvOf(t, "taxi", opts) }
+
+// newEnvOf is the app API of a test model.
+func newEnvOf(t *testing.T, model string, opts appapi.Options) *env {
 	t.Helper()
-	mach, err := reasonr.Build(testmodels.Dir("taxi"), reasonr.Options{Test: true})
+	mach, err := reasonr.Build(testmodels.Dir(model), reasonr.Options{Test: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +90,7 @@ func newEnvWith(t *testing.T, opts appapi.Options) *env {
 		httpapi.Options{AllPublic: true, Handlers: map[string]func(kind.Executor, ports.EdgeDeps) http.Handler{"/app/": app, "/ui/": app}})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, ui: mach.UI(), m: mach, x: x, prom: prom}
+	return &env{t: t, srv: srv, ui: mach.UI(), m: mach, x: x, prom: prom, store: store}
 }
 
 type response struct {

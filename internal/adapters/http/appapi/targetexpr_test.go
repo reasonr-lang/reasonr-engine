@@ -52,9 +52,23 @@ aggregate WeekPlan
   query(Staff) Plan(seller string, monday date) PlanView
     return PlanView(touches: [WeekPlan.Id(WeekKey(seller: seller, monday: monday))]?.touches ?? 0)
 
+  @mcp(hidden)
+  query(Staff) Sellers() list<SellerRow>
+    return [SellerRow(seller: "402", monday: date"2026-12-21")]
+
+value SellerRow
+  seller string
+  monday date
+
 screen Week(seller string, monday date)
   Card(WeekPlan.Plan)
     Actions
+      Edit([WeekPlan.Id(WeekKey(seller: seller, monday: monday))].Set, label: "Plan")
+
+screen Sellers
+  List(WeekPlan.Sellers)
+    seller
+    RowActions
       Edit([WeekPlan.Id(WeekKey(seller: seller, monday: monday))].Set, label: "Plan")
 `)},
 	"contexts/Plans/auth.acl.rr": {Data: []byte(`acl Auth
@@ -95,6 +109,7 @@ screen Notes(topic string)
 `)},
 	"contexts/Plans/home.rr": {Data: []byte(`screen Weeks
   Link(Week(seller: "401", monday: date"2026-12-14"), label: "Week")
+  Link(Sellers, label: "Sellers")
 `)},
 	"contexts/Notes/home.rr": {Data: []byte(`screen Topics
   Link(Notes(topic: "Gänseblümchen"), label: "Note")
@@ -177,6 +192,14 @@ func TestTargetExpr(t *testing.T) {
 	if out := do("POST", "/app/Office/Notes.Notes/"+edit("Notes.Notes"),
 		`{"args":{"body":"call back"},"params":{"topic":"Gänseblümchen"}}`); out["status"] != "accepted" {
 		t.Fatalf("a note keyed by me as Notes.Staff: %v", out)
+	}
+	// A row's action: the key from the row's fields, sent with the command.
+	if out := do("POST", "/app/Office/Plans.Sellers/"+edit("Plans.Sellers"),
+		`{"args":{"touchesPlan":12},"row":{"seller":"402","monday":"2026-12-21"}}`); out["status"] != "accepted" {
+		t.Fatalf("the week plan from the row's fields: %v", out)
+	}
+	if d := asMap(asMap(asMap(do("GET", "/app/Office/Plans.Week?seller=402&monday=2026-12-21", "")["nodes"])[strconv.Itoa(card.ID)])["data"]); d["touches"] != float64(12) {
+		t.Fatalf("the row's plan: %v", d)
 	}
 	note := mach.UI().Screen("Notes.Notes").Nodes[0]
 	if d := asMap(asMap(asMap(do("GET", "/app/Office/Notes.Notes?topic=Gänseblümchen", "")["nodes"])[strconv.Itoa(note.ID)])["data"]); d["text"] != "call back" {

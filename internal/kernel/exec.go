@@ -317,6 +317,9 @@ func (k *Kernel) execute(ctx context.Context, interp reasonr.Interpreter, tenant
 		u.Contexts, u.Context = call.Contexts, kind.ContextOf(ctx)
 		u.Offset = port.Offset(ctx)
 		u.By = By(s, call.Caller, call.Arena)
+		if im, ok := kind.ImpersonatorOf(ctx); ok {
+			u.By += kind.ByImpersonator + By(s, im, call.Arena)
+		}
 		if op := kind.OperatorOf(ctx); op != "" {
 			u.By += kind.ByOperator + op
 		}
@@ -677,6 +680,11 @@ func (k *Kernel) changed(ctx context.Context, tenant port.Tenant, s *reasonr.Sch
 func By(s *reasonr.Schema, c reasonr.Caller, a *reasonr.Arena) string {
 	if c.Subject.Kind == reasonr.KindID && a != nil {
 		if ti := s.Type(c.Subject.Type); ti != nil {
+			if ti.ID == reasonr.IDUUID && !c.Subject.Boxed() {
+				// A uuid whose high half is zero formats as a number.
+				u := c.Subject.UUID()
+				return ti.Name + ":" + fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:])
+			}
 			return ti.Name + ":" + idText(a, c.Subject)
 		}
 	}

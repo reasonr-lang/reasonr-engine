@@ -46,6 +46,7 @@ type AnalyticsEvent struct {
 	At       time.Time
 	Position port.Position
 	Seq      int
+	By       string // who made its unit of work
 }
 
 // AnalyticsRebuilder is an analytics store that takes a tenant's rows anew

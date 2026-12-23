@@ -37,6 +37,10 @@ type State struct {
 	// it (a constant identifier, [Policy.Id("policy")].SetCap), in test
 	// mode: the UI test runner runs only the steps on that record there.
 	Target json.RawMessage `json:"target,omitempty"`
+	// Members are the caller's view of a section's members (compiler plan
+	// 0066), in the section's order: a member whose screen the caller may
+	// run nothing of is not among its tabs.
+	Members []bool `json:"members,omitempty"`
 }
 
 // Data is the response of GET /app/{app}/{screen}.
@@ -66,6 +70,9 @@ type loader struct {
 	// the nearest enclosing query node shows, for @when guards.
 	held map[reasonr.TypeRef]map[string]bool
 	cur  *typed
+	// row is a command's row as the client sent it (places.go), for a
+	// target the layout computes from the row's fields.
+	row map[string]json.RawMessage
 }
 
 // typed is a value and its schema type.
@@ -214,6 +221,15 @@ func (l *loader) nodes(nodes []reasonr.UINode) {
 }
 
 func (l *loader) node(n *reasonr.UINode) {
+	if n.Section != nil {
+		l.members(n)
+	}
+	if n.Frame && n.Bind != nil && !l.allowed(n.Bind) {
+		// A section's frame the caller may not read the title of still
+		// frames the member: it shows the title without the record.
+		l.nodes(n.Children)
+		return
+	}
 	if n.Bind != nil && (!l.allowed(n.Bind) || !l.guarded(n.Bind, l.cur)) {
 		l.state(n.ID).Hidden = true
 		return
@@ -234,6 +250,11 @@ func (l *loader) node(n *reasonr.UINode) {
 	}
 	if n.Bind != nil && !n.Bind.Command {
 		if !l.query(n) {
+			if n.Frame && l.err == nil {
+				// The title's record not read: the frame still frames its member.
+				l.nodes(n.Children)
+				return
+			}
 			if l.err == nil && !l.state(n.ID).Pending {
 				l.hideOnData(n.Children, n.ID)
 			}
@@ -271,6 +292,13 @@ func (l *loader) appNodes(nodes []reasonr.UINode) {
 		n := &nodes[i]
 		if l.err != nil {
 			return
+		}
+		if n.Section != nil {
+			// A menu item of a section: shown while the caller sees one of its members.
+			if !l.members(n) {
+				l.state(n.ID).Hidden = true
+			}
+			continue
 		}
 		if n.Bind != nil && !l.allowed(n.Bind) || n.To != nil && !l.screenAllowed(n.To.Screen) {
 			l.state(n.ID).Hidden = true
@@ -555,6 +583,12 @@ func (l *loader) args(n *reasonr.UINode, mi *reasonr.MethodInfo, r *row) (reason
 			// waits for it (a card beside a list, no row opened yet).
 			return reasonr.Record{}, false
 		}
+		if v.Kind == reasonr.KindID && p.Type.Kind == reasonr.KindID && v.Type != p.Type.Ref {
+			// Another context's id of the same record, translated 1:1 at
+			// the boundary (a section's frame reads the record of the
+			// context the section belongs to, compiler plan 0066).
+			v.Type = p.Type.Ref
+		}
 		b, err := l.q.codec.Append(nil, l.q.a, p.Type, v)
 		if err != nil {
 			l.err = err
@@ -595,6 +629,14 @@ func (l *loader) value(a reasonr.UIArg, r *row) (reasonr.Value, bool) {
 	case reasonr.UIFromRow:
 		if r != nil && r.node == a.Node {
 			return l.recordField(r.rec, a.Field)
+		}
+		if raw, ok := l.row[a.Field]; ok && r == nil {
+			t, err := typeOf(l.q.sc, a.Type)
+			if err != nil {
+				return reasonr.None, false
+			}
+			v, err := l.q.codec.Decode(l.q.a, t, raw)
+			return v, err == nil
 		}
 	case reasonr.UIFromExpr:
 		if a.Expr != nil {
@@ -728,4 +770,17 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	obs.Critical(r.Context(), s.log, "execution fault", "path", r.URL.Path, "error", err) // an incident: logged at the default level
 	writeJSON(w, http.StatusInternalServerError, []byte(`{"status":"rejected","errors":[{"name":"internalError"}]}`))
+}
+
+// members records which of a section's members the caller sees (compiler
+// plan 0066) and reports whether one is.
+func (l *loader) members(n *reasonr.UINode) bool {
+	any := false
+	vis := make([]bool, len(n.Section.Members))
+	for i, m := range n.Section.Members {
+		vis[i] = l.screenAllowed(m.Screen)
+		any = any || vis[i]
+	}
+	l.state(n.ID).Members = vis
+	return any
 }

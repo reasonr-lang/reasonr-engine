@@ -178,6 +178,10 @@ type command struct {
 	Target json.RawMessage            `json:"target"`
 	Args   json.RawMessage            `json:"args"`
 	Params map[string]json.RawMessage `json:"params"`
+	// Row is the row the place stands in, when the layout computes the
+	// target from its fields ([Profile.Id(Key(kind: kind))].Configure in a
+	// row): the client's, as a target the client sends itself would be.
+	Row map[string]json.RawMessage `json:"row"`
 }
 
 // placeCommand is POST /app/{app}/{screen}/{node}[?param=name]: a place
@@ -190,7 +194,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
-	q.model.UsedPlace(q.app.Name, sc.Name, n.ID) // the usage (compiler plan 0057, T3)
+	q.model.UsedPlace(q.app.Name, sc.Name, n.ID, r.URL.Query().Get("param")) // the usage (compiler plan 0057, T3; a primitive's command, plan 0067)
 	bind := n.Bind
 	if name := r.URL.Query().Get("param"); name != "" {
 		bind = nil
@@ -244,7 +248,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 			invalid(w, "params", "type")
 			return
 		}
-		l := &loader{s: s, q: q, ctx: r.Context(), params: params, data: map[int]typed{}, out: map[string]*State{}}
+		l := &loader{s: s, q: q, ctx: r.Context(), params: params, data: map[int]typed{}, out: map[string]*State{}, row: body.Row}
 		if v, ok := l.expr(t.Expr, nil); ok && l.err == nil && v.Kind == reasonr.KindID && v.Type == ti.Ref {
 			id = v
 		}
@@ -279,7 +283,11 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 			cw.id, _ = q.codec.Append(nil, q.a, reasonr.Type{Kind: reasonr.KindID, Ref: ti.Ref}, id)
 		}
 	}
-	res, err := s.x.Command(r.Context(), &kind.CommandRequest{Tenant: q.tenant, Idempotency: r.Header.Get("Idempotency-Key"), Schema: q.sc,
+	ctx := r.Context()
+	if q.acting != "" {
+		ctx = kind.WithImpersonator(ctx, q.by)
+	}
+	res, err := s.x.Command(ctx, &kind.CommandRequest{Tenant: q.tenant, Idempotency: r.Header.Get("Idempotency-Key"), Schema: q.sc,
 		Call: reasonr.CommandCall{Entity: ti.Ref, ID: id, Command: mi.Ref, Args: args, Arena: q.a, Caller: q.caller}})
 	if err != nil {
 		s.fail(w, r, err)

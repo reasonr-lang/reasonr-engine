@@ -14,6 +14,7 @@ import (
 	"github.com/reasonr-lang/reasonr-engine/internal/adapters/http/livehub"
 	"github.com/reasonr-lang/reasonr-engine/internal/filelink"
 	"github.com/reasonr-lang/reasonr-engine/internal/obs"
+	"github.com/reasonr-lang/reasonr-engine/internal/streams"
 	"github.com/reasonr-lang/reasonr-engine/internal/testwatch"
 	"io/fs"
 	"log/slog"
@@ -116,8 +117,10 @@ type Server struct {
 	auth      ports.Authenticator
 	// impersonator lets a caller act as an actor; nil — no one may.
 	impersonator ports.Impersonator
-	log          *slog.Logger
-	opts         Options
+	// streams pass the external systems' streams (compiler plan 0065).
+	streams *streams.Hub
+	log     *slog.Logger
+	opts    Options
 
 	mu     sync.Mutex
 	codecs map[*reasonr.Schema]*codecs.Values
@@ -139,7 +142,7 @@ func New(x kind.Executor, deps ports.EdgeDeps, opts Options) *Server {
 		opts.Now = time.Now
 	}
 	s := &Server{x: x, auth: deps.Auth, impersonator: deps.ActAs, log: deps.Logger, opts: opts,
-		codecs: map[*reasonr.Schema]*codecs.Values{}, views: map[viewKey]*view{}}
+		codecs: map[*reasonr.Schema]*codecs.Values{}, views: map[viewKey]*view{}, streams: deps.Streams}
 	if s.log == nil {
 		s.log = telemetry.Discard()
 	}
@@ -164,6 +167,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /app/{app}/_training", s.withApp(s.training))
 	mux.HandleFunc("GET /app/{app}/screens/{file}", s.withApp(s.screen))
 	mux.HandleFunc("GET /app/{app}/openapi.json", s.withApp(s.openapi))
+	mux.HandleFunc("GET /app/{app}/_streams/{system}/{stream}", s.withApp(s.streamWatch))
 	mux.HandleFunc("GET /app/{app}/{screen}", s.withApp(s.data))
 	mux.HandleFunc("GET /app/{app}/{screen}/{node}", s.withApp(s.placeQuery))
 	mux.HandleFunc("POST /app/{app}/{screen}/{node}", s.withApp(s.placeCommand))
@@ -206,7 +210,8 @@ type req struct {
 	model  *reasonr.Model
 	app    *reasonr.UIApp
 	a      *reasonr.Arena
-	acting string // the caller acting as caller (X-Reasonr-Act-As); "" — none
+	acting string         // the caller acting as caller (X-Reasonr-Act-As); "" — none
+	by     reasonr.Caller // the real caller when acting
 }
 
 // withApp authenticates the caller, finds the model and the app and checks
@@ -299,7 +304,7 @@ func (s *Server) actAs(w http.ResponseWriter, r *http.Request, q *req, actor str
 		}
 		return false
 	}
-	q.caller, q.acting = c, auth.CallerText(q.a, by)
+	q.caller, q.acting, q.by = c, auth.CallerText(q.a, by), by
 	return true
 }
 
@@ -344,15 +349,40 @@ func lang(r *http.Request, ui *reasonr.UI, app *reasonr.UIApp) string {
 	}
 	for _, part := range strings.Split(r.Header.Get("Accept-Language"), ",") {
 		tag, _, _ := strings.Cut(strings.TrimSpace(part), ";")
-		base, _, _ := strings.Cut(strings.ToLower(tag), "-")
-		if base == app.Language {
-			return base
-		}
-		if _, ok := ui.Texts[base]; ok {
-			return base
+		for _, c := range langCandidates(tag) {
+			if strings.EqualFold(c, app.Language) {
+				return app.Language
+			}
+			for t := range ui.Texts {
+				if strings.EqualFold(t, c) {
+					return t
+				}
+			}
 		}
 	}
 	return app.Language
+}
+
+// langCandidates are the texts' languages a browser's tag may be read in,
+// the closest first: the tag itself (zh-Hant, pt-BR), the script a
+// Chinese region writes in (zh-TW and zh-HK in zh-Hant, zh-CN in
+// zh-Hans), then the language alone.
+func langCandidates(tag string) []string {
+	tag = strings.TrimSpace(tag)
+	if tag == "" || tag == "*" {
+		return nil
+	}
+	out := []string{tag}
+	parts := strings.Split(strings.ToLower(tag), "-")
+	if parts[0] == "zh" {
+		switch parts[len(parts)-1] {
+		case "tw", "hk", "mo", "hant":
+			out = append(out, "zh-Hant")
+		default:
+			out = append(out, "zh-Hans") // zh alone is written in Simplified
+		}
+	}
+	return append(out, parts[0])
 }
 
 // manifest is GET /app/{app}: the menu, screens with description hashes, places.
