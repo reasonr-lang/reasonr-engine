@@ -190,7 +190,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 		http.NotFound(w, r)
 		return
 	}
-	q.model.UsedPlace(q.app.Name, sc.Name, n.ID) // the usage (compiler plan 0057, T3)
+	q.model.UsedPlace(q.app.Name, sc.Name, n.ID, r.URL.Query().Get("param")) // the usage (compiler plan 0057, T3; a primitive's command, plan 0067)
 	bind := n.Bind
 	if name := r.URL.Query().Get("param"); name != "" {
 		bind = nil

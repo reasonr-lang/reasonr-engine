@@ -37,6 +37,10 @@ type State struct {
 	// it (a constant identifier, [Policy.Id("policy")].SetCap), in test
 	// mode: the UI test runner runs only the steps on that record there.
 	Target json.RawMessage `json:"target,omitempty"`
+	// Members are the caller's view of a section's members (compiler plan
+	// 0066), in the section's order: a member whose screen the caller may
+	// run nothing of is not among its tabs.
+	Members []bool `json:"members,omitempty"`
 }
 
 // Data is the response of GET /app/{app}/{screen}.
@@ -214,6 +218,15 @@ func (l *loader) nodes(nodes []reasonr.UINode) {
 }
 
 func (l *loader) node(n *reasonr.UINode) {
+	if n.Section != nil {
+		l.members(n)
+	}
+	if n.Frame && n.Bind != nil && !l.allowed(n.Bind) {
+		// A section's frame the caller may not read the title of still
+		// frames the member: it shows the title without the record.
+		l.nodes(n.Children)
+		return
+	}
 	if n.Bind != nil && (!l.allowed(n.Bind) || !l.guarded(n.Bind, l.cur)) {
 		l.state(n.ID).Hidden = true
 		return
@@ -271,6 +284,13 @@ func (l *loader) appNodes(nodes []reasonr.UINode) {
 		n := &nodes[i]
 		if l.err != nil {
 			return
+		}
+		if n.Section != nil {
+			// A menu item of a section: shown while the caller sees one of its members.
+			if !l.members(n) {
+				l.state(n.ID).Hidden = true
+			}
+			continue
 		}
 		if n.Bind != nil && !l.allowed(n.Bind) || n.To != nil && !l.screenAllowed(n.To.Screen) {
 			l.state(n.ID).Hidden = true
@@ -728,4 +748,17 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	obs.Critical(r.Context(), s.log, "execution fault", "path", r.URL.Path, "error", err) // an incident: logged at the default level
 	writeJSON(w, http.StatusInternalServerError, []byte(`{"status":"rejected","errors":[{"name":"internalError"}]}`))
+}
+
+// members records which of a section's members the caller sees (compiler
+// plan 0066) and reports whether one is.
+func (l *loader) members(n *reasonr.UINode) bool {
+	any := false
+	vis := make([]bool, len(n.Section.Members))
+	for i, m := range n.Section.Members {
+		vis[i] = l.screenAllowed(m.Screen)
+		any = any || vis[i]
+	}
+	l.state(n.ID).Members = vis
+	return any
 }
