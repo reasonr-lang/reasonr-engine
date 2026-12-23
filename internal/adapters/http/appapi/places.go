@@ -178,6 +178,10 @@ type command struct {
 	Target json.RawMessage            `json:"target"`
 	Args   json.RawMessage            `json:"args"`
 	Params map[string]json.RawMessage `json:"params"`
+	// Row is the row the place stands in, when the layout computes the
+	// target from its fields ([Profile.Id(Key(kind: kind))].Configure in a
+	// row): the client's, as a target the client sends itself would be.
+	Row map[string]json.RawMessage `json:"row"`
 }
 
 // placeCommand is POST /app/{app}/{screen}/{node}[?param=name]: a place
@@ -244,7 +248,7 @@ func (s *Server) placeCommand(w http.ResponseWriter, r *http.Request, q *req) {
 			invalid(w, "params", "type")
 			return
 		}
-		l := &loader{s: s, q: q, ctx: r.Context(), params: params, data: map[int]typed{}, out: map[string]*State{}}
+		l := &loader{s: s, q: q, ctx: r.Context(), params: params, data: map[int]typed{}, out: map[string]*State{}, row: body.Row}
 		if v, ok := l.expr(t.Expr, nil); ok && l.err == nil && v.Kind == reasonr.KindID && v.Type == ti.Ref {
 			id = v
 		}

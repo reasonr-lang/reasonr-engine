@@ -70,6 +70,9 @@ type loader struct {
 	// the nearest enclosing query node shows, for @when guards.
 	held map[reasonr.TypeRef]map[string]bool
 	cur  *typed
+	// row is a command's row as the client sent it (places.go), for a
+	// target the layout computes from the row's fields.
+	row map[string]json.RawMessage
 }
 
 // typed is a value and its schema type.
@@ -626,6 +629,14 @@ func (l *loader) value(a reasonr.UIArg, r *row) (reasonr.Value, bool) {
 	case reasonr.UIFromRow:
 		if r != nil && r.node == a.Node {
 			return l.recordField(r.rec, a.Field)
+		}
+		if raw, ok := l.row[a.Field]; ok && r == nil {
+			t, err := typeOf(l.q.sc, a.Type)
+			if err != nil {
+				return reasonr.None, false
+			}
+			v, err := l.q.codec.Decode(l.q.a, t, raw)
+			return v, err == nil
 		}
 	case reasonr.UIFromExpr:
 		if a.Expr != nil {
