@@ -247,6 +247,11 @@ func (l *loader) node(n *reasonr.UINode) {
 	}
 	if n.Bind != nil && !n.Bind.Command {
 		if !l.query(n) {
+			if n.Frame && l.err == nil {
+				// The title's record not read: the frame still frames its member.
+				l.nodes(n.Children)
+				return
+			}
 			if l.err == nil && !l.state(n.ID).Pending {
 				l.hideOnData(n.Children, n.ID)
 			}
@@ -574,6 +579,12 @@ func (l *loader) args(n *reasonr.UINode, mi *reasonr.MethodInfo, r *row) (reason
 			// No value, or none for a parameter that takes none: the node
 			// waits for it (a card beside a list, no row opened yet).
 			return reasonr.Record{}, false
+		}
+		if v.Kind == reasonr.KindID && p.Type.Kind == reasonr.KindID && v.Type != p.Type.Ref {
+			// Another context's id of the same record, translated 1:1 at
+			// the boundary (a section's frame reads the record of the
+			// context the section belongs to, compiler plan 0066).
+			v.Type = p.Type.Ref
 		}
 		b, err := l.q.codec.Append(nil, l.q.a, p.Type, v)
 		if err != nil {
