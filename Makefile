@@ -74,3 +74,14 @@ images:
 # incompatible one fails unless a commit says why (Breaks-API: <why>).
 api-diff:
 	ci/api-diff.sh port .
+
+# The stages of continuous delivery (reasonr-release): commit — the fast
+# checks, no service, run before every commit by .githooks/pre-commit
+# (git config core.hooksPath .githooks) and first in a release, every
+# repository at once; acceptance — the slower checks, against the
+# services (REASONR_TEST_*), after it.
+.PHONY: commit acceptance
+commit: fmt-check vet lint test
+# The packages whose tests need a service: S3 (REASONR_TEST_S3) and the rest.
+acceptance: modules
+	$(GO) test -count=1 ./internal/adapters/files ./internal/adapters/presidio ./internal/builtin ./internal/server
