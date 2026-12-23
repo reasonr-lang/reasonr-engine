@@ -34,12 +34,25 @@ type TestRuns struct {
 	// Uncovered gives the places no step went through, for the report;
 	// nil — coverage is not counted.
 	Uncovered func() []string
+	// Reruns, when set, are asked after the model's tests: the runs a test
+	// takes again so that every place and every transition of the apps is
+	// gone through once (compiler plan 0067) — a run of the test whose
+	// step At is, the driver of run Run taking the step where the first
+	// runs did not.
+	Reruns func() []Rerun
 	// Pick, when set, chooses the tests and their order: a person (the
 	// manual driver), or the driver itself (the web driver recording the
 	// lessons' instructions); it gets the model's tests and gives the
 	// index of the next one to run, -1 — the run of the model is over. A test may be
 	// picked again; its last run counts. Tests never picked are not run.
 	Pick func(ctx context.Context, tests []TestEntry) (int, error)
+}
+
+// Rerun is a run of a test again (TestRuns.Reruns): the test whose step
+// At is, through the driver of run Run.
+type Rerun struct {
+	At  reasonr.StepAt
+	Run int
 }
 
 // TestEntry is a test of a model to pick from.

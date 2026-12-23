@@ -215,6 +215,9 @@ type TestEntry = kindcore.TestEntry
 // TestRuns are the runs of a model's tests on a driver.
 type TestRuns = kindcore.TestRuns
 
+// Rerun is a run of a test again to cover what its first runs did not (compiler plan 0067).
+type Rerun = kindcore.Rerun
+
 // TimerPreparer prepares a fired timer's command apart from its unit of
 // work (compiler plan 0026): prepare calls queries and external systems,
 // so a kind whose ordered execution must not run it (it scales only up,
