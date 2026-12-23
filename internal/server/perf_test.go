@@ -21,7 +21,7 @@ import (
 )
 
 // TestPerf: reasonrd perf smoke on a test mode server — a false then check
-// gives code 1; --baseline catches a 20 % slowdown of OrderTaxi (a proxy in
+// gives code 1; --baseline catches a slowdown of OrderTaxi (a proxy in
 // front of the server stretches its responses), and without the slowdown
 // it passes.
 func TestPerf(t *testing.T) {
@@ -87,14 +87,15 @@ func TestPerf(t *testing.T) {
 	if err := os.WriteFile(base, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A slowdown with a margin over the check threshold (10 %): latencies
-	// are fractions of a millisecond, and under the load of a full check the
-	// noise is comparable to 20 %.
-	slow.Store(150)
+	// A slowdown far over the check threshold (10 %): latencies are
+	// fractions of a millisecond, and a release runs every repository's
+	// checks at once, so the load under the baseline and under the slow run
+	// differ by as much as a half (a 50 % slowdown went uncaught so, 0.8.1).
+	slow.Store(300)
 	code, reps, out = smoke("--baseline", base)
 	if code != 1 || len(reps) != 1 || reps[0].Checks[1].OK {
 		got := time.Duration(reps[0].Stats.Methods["Ordering.Customer.OrderTaxi"].P50)
-		t.Fatalf("a 50 %% slowdown is not caught (p50 %s): code %d\n%s", got, code, out)
+		t.Fatalf("a threefold slowdown is not caught (p50 %s): code %d\n%s", got, code, out)
 	}
 	ratio := float64(reps[0].Stats.Methods["Ordering.Customer.OrderTaxi"].P50) / float64(mustBase(t, base).Stats.Methods["Ordering.Customer.OrderTaxi"].P50)
 	if math.IsNaN(ratio) || ratio < 1.1 {
