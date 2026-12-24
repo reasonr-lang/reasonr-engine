@@ -349,15 +349,40 @@ func lang(r *http.Request, ui *reasonr.UI, app *reasonr.UIApp) string {
 	}
 	for _, part := range strings.Split(r.Header.Get("Accept-Language"), ",") {
 		tag, _, _ := strings.Cut(strings.TrimSpace(part), ";")
-		base, _, _ := strings.Cut(strings.ToLower(tag), "-")
-		if base == app.Language {
-			return base
-		}
-		if _, ok := ui.Texts[base]; ok {
-			return base
+		for _, c := range langCandidates(tag) {
+			if strings.EqualFold(c, app.Language) {
+				return app.Language
+			}
+			for t := range ui.Texts {
+				if strings.EqualFold(t, c) {
+					return t
+				}
+			}
 		}
 	}
 	return app.Language
+}
+
+// langCandidates are the texts' languages a browser's tag may be read in,
+// the closest first: the tag itself (zh-Hant, pt-BR), the script a
+// Chinese region writes in (zh-TW and zh-HK in zh-Hant, zh-CN in
+// zh-Hans), then the language alone.
+func langCandidates(tag string) []string {
+	tag = strings.TrimSpace(tag)
+	if tag == "" || tag == "*" {
+		return nil
+	}
+	out := []string{tag}
+	parts := strings.Split(strings.ToLower(tag), "-")
+	if parts[0] == "zh" {
+		switch parts[len(parts)-1] {
+		case "tw", "hk", "mo", "hant":
+			out = append(out, "zh-Hant")
+		default:
+			out = append(out, "zh-Hans") // zh alone is written in Simplified
+		}
+	}
+	return append(out, parts[0])
 }
 
 // manifest is GET /app/{app}: the menu, screens with description hashes, places.
