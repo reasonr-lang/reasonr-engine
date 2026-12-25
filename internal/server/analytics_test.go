@@ -70,5 +70,5 @@ func TestAnalyticsCommands(t *testing.T) {
 // such query would fail — and says what to set.
 func TestAnalyticsStoreRequired(t *testing.T) {
 	e := newEnv(t, testmodels.Dir("analytics"), servedBank)
-	e.fails(2, "set analytics: <store> in engine.yaml", "serve")
+	e.fails(2, "set analytics: <store>", "serve")
 }

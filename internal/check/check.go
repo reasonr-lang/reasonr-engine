@@ -44,6 +44,8 @@ const (
 	NoUIDir      = "C0014" // ingress.ui.dir does not exist or has no index.html
 	BadOIDC      = "C0015" // ingress.ui.auth.oidc without issuer or client_id; OIDC without auth: jwt
 	NoPrimitive  = "C0016" // the web runtime build has no implementation of an app primitive
+	// C0017 and C0018 are the stores' plans (plans.go).
+	NoAnalytics = "C0019" // the models search aggregates of events, but no store keeps the analytics rows
 )
 
 // Options are the check conditions.
@@ -161,11 +163,43 @@ func Check(cfg *config.Config, models map[string]*reasonr.Model, opts Options) [
 		}
 	}
 	c.mobile(mobile)
+	c.analytics(models)
 	if cfg.Bus != nil && cfg.Events == "" {
 		c.add(BusNoEvents, "error", cfg.Line("bus"), "the bus reads events from the event store: set events — the event store")
 	}
 	sort.SliceStable(c.out, func(i, j int) bool { return c.out[i].Line < c.out[j].Line })
 	return c.out
+}
+
+// analytics: a model that searches aggregates of events needs a store of
+// the analytics rows (compiler plan 0047): analytics, or a main store in
+// memory, which keeps them. The engine refuses to start without one; the
+// check says so before a deployment does (0.8.1's pilot staging).
+func (c *checker) analytics(models map[string]*reasonr.Model) {
+	cfg := c.cfg
+	if cfg.Analytics != "" {
+		return
+	}
+	if n := cfg.Stores[cfg.State]; n == nil || config.Type(n) == "memory" {
+		return
+	}
+	names := make([]string, 0, len(models))
+	for n := range models {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fs := models[name].AggregateSearches()
+		if len(fs) == 0 {
+			continue
+		}
+		if len(fs) > 3 {
+			fs = append(fs[:3:3], "…")
+		}
+		c.add(NoAnalytics, "error", cfg.Line("state"), "the model %s searches aggregates of events (%s), but no store keeps the analytics rows: set analytics: <store> (a postgres or clickhouse store of stores:)",
+			name, strings.Join(fs, ", "))
+		return
+	}
 }
 
 type checker struct {

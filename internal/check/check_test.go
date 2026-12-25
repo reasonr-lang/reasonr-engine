@@ -357,3 +357,43 @@ func TestCheckMobile(t *testing.T) {
 		t.Errorf("no mobile build configured: %s", got)
 	}
 }
+
+// TestCheckAnalytics: C0019 — a model searching aggregates of events with
+// no store of the analytics rows; a main store in memory keeps them. 0.8.1's
+// acceptance stage found the pilot's staging engine without one: the engine
+// refused to start.
+func TestCheckAnalytics(t *testing.T) {
+	m, err := reasonr.Build(filepath.Join("..", "..", "testdata", "analytics"), reasonr.Options{Test: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.AggregateSearches()) == 0 {
+		t.Fatal("the analytics model searches no aggregates")
+	}
+	models := map[string]*reasonr.Model{"base": m}
+	codes := func(yaml string) []string {
+		t.Helper()
+		cfg, err := config.Decode([]byte(yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range Check(cfg, models, Options{Test: true}) {
+			if p.Code == NoAnalytics {
+				out = append(out, p.Text("engine.yaml"))
+			}
+		}
+		return out
+	}
+	if got := codes("stores:\n  main: { type: postgres, dsn_env: X }\nstate: main\n"); len(got) != 1 || !strings.Contains(got[0], "analytics: <store>") {
+		t.Errorf("postgres without analytics: %v", got)
+	}
+	for _, yaml := range []string{
+		"stores:\n  main: { type: postgres, dsn_env: X }\nstate: main\nanalytics: main\n",
+		"stores:\n  main: { type: memory }\nstate: main\n",
+	} {
+		if got := codes(yaml); len(got) != 0 {
+			t.Errorf("%s: %v", yaml, got)
+		}
+	}
+}
