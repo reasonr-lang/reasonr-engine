@@ -314,3 +314,21 @@ func TestModelFileRun(t *testing.T) {
 		}
 	}
 }
+
+// TestContracts: reasonrd test --contracts runs each consumer's contract
+// tests against the base, not the base's own (compiler plan 0068).
+func TestContracts(t *testing.T) {
+	dir := t.TempDir()
+	src := testmodels.Dir("extensions")
+	var out, errOut bytes.Buffer
+	if code := reasonr.Command([]string{"build", "--contract", "--extension", "acme", "-o", filepath.Join(dir, "acme.contract"), src}, &out, &errOut); code != 0 {
+		t.Fatalf("build --contract: %d %s", code, errOut.String())
+	}
+	out.Reset()
+	if code := Command([]string{"--contracts", dir, src}, &out, &errOut, Env{}); code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "[contract-acme]\ttests: 1") {
+		t.Errorf("not the contract's test alone:\n%s", out.String())
+	}
+}

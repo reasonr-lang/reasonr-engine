@@ -84,6 +84,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	benchTime := fl.Duration("bench-time", time.Second, "--bench: how long each test's step runs")
 	benchBase := fl.String("baseline", "", "--bench: a previous --format json report: a step 20 % slower fails")
 	cpuProfile := fl.String("cpuprofile", "", "a CPU profile of the run, for go tool pprof")
+	contracts := fl.String("contracts", "", "run the consumers' contracts in this directory (*.contract, compiler plan 0068) against the base instead of the module's tests: each consumer's contract tests, and the surface items it uses that the base no longer has")
 	compare := fl.Bool("compare", false, "run the base tests an extension excludes too and show their results beside the others; their failures do not fail the run")
 	if env.Web != nil {
 		env.Web.Flags(fl)
@@ -220,6 +221,24 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 				fmt.Fprintf(stderr, "reasonr: %v\n", err)
 				return 2
 			}
+			ext := *ext
+			if *contracts != "" {
+				names, problems, err := mod.AddContracts(*contracts)
+				if err != nil {
+					fmt.Fprintf(stderr, "reasonr: --contracts: %v\n", err)
+					return 2
+				}
+				for _, p := range problems {
+					fmt.Fprintln(stdout, p)
+				}
+				if len(problems) > 0 {
+					code = 1
+				}
+				if len(names) == 0 {
+					continue
+				}
+				ext = strings.Join(names, ",")
+			}
 			url, stop := *serverURL, func() string { return "" }
 			if remote && url == "" {
 				if url, stop, err = env.Serve(ctx, dir, *cfgPath, *uiBuild); err != nil {
@@ -241,7 +260,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 					writeImpact(stdout, imp, web)
 				}
 			}
-			reps, c := runModule(ctx, mod, dir, drivers, url, *ext, only, selectFor, opts, env, stderr)
+			reps, c := runModule(ctx, mod, dir, drivers, url, ext, only, selectFor, opts, env, stderr)
 			if log := stop(); c == 2 && log != "" {
 				fmt.Fprintf(stderr, "server log:\n%s", log)
 			}
@@ -405,6 +424,16 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		runOpts.Only = only
 		if selectFor != nil {
 			runOpts.Select = selectFor(t)
+		}
+		if strings.HasPrefix(t, "contract-") {
+			// A consumer's contract (compiler plan 0068): its tests, not
+			// the base's.
+			runOpts.Select = map[string]bool{}
+			for _, sc := range m.Scenarios() {
+				if strings.Contains(filepath.ToSlash(sc.File), "/extensions/"+t+"/") {
+					runOpts.Select[sc.Name] = true
+				}
+			}
 		}
 		var finish []func(*Report)
 		var code2 bool
@@ -605,7 +634,7 @@ func Select(mod *reasonr.Module, ext string) []string {
 	case Base:
 		return []string{""}
 	}
-	return []string{ext}
+	return strings.Split(ext, ",")
 }
 
 // benchCommand is reasonrd test --bench (RunBench).
