@@ -218,6 +218,10 @@ type Test struct {
 	// Manual is what the tester did on the manual driver (plan 0036); nil
 	// — not run by hand.
 	Manual *Manual
+	// Scenario is a failed test's steps in words when the model has no
+	// sources (a model file, compiler plan 0068): what it does without its
+	// code.
+	Scenario []string
 }
 
 // Manual is a test's run by a person (--driver manual, plan 0036).
@@ -268,9 +272,17 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 	chosen := func(name string) bool {
 		return (opts.Run == nil || opts.Run.MatchString(name)) && pos[name].in(opts.Only) && (opts.Select == nil || opts.Select[name])
 	}
+	excludedName := map[string]bool{}
+	for _, sc := range m.Scenarios() {
+		if sc.Excluded != nil {
+			excludedName[sc.Name] = true
+		}
+	}
 	var names []string
 	for _, name := range mach.Tests() {
-		if chosen(name) {
+		// A test model file holds the excluded base tests: they run only
+		// to compare.
+		if chosen(name) && (!excludedName[name] || opts.compare) {
 			names = append(names, name)
 		}
 	}
@@ -417,6 +429,9 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 			}
 		}
 		t := Test{TestResult: res, File: p.Filename, Line: p.Line, Duration: took[i], Manual: manual[i]}
+		if !res.Passed() && !m.HasSources() {
+			t.Scenario = scenarioOf(m.Words(name))
+		}
 		if sc := excluded[name]; sc != nil {
 			x := excludedOf(*sc, files)
 			x.Result = &t
@@ -460,6 +475,15 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// scenarioOf is a scenario's steps in words in the order of their lines.
+func scenarioOf(words map[int]string) []string {
+	var out []string
+	for _, line := range slices.Sorted(maps.Keys(words)) {
+		out = append(out, words[line])
+	}
+	return out
 }
 
 // excludedOf is the report's entry of an excluded base test.

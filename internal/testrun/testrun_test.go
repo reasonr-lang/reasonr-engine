@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -219,7 +220,7 @@ func TestExcluded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err = Run(context.Background(), cm, Options{})
+	rep, err = Run(context.Background(), cm, Options{compare: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,5 +266,51 @@ func TestNotRun(t *testing.T) {
 	}
 	if len(rep.Tests) != 0 || len(rep.NotRun) != 3 || rep.NotRun[0].Reason != "no emulator" {
 		t.Fatalf("tests %d, not run %+v", len(rep.Tests), rep.NotRun)
+	}
+}
+
+// TestModelFileRun: reasonrd test runs the tests of a test model file
+// without the sources; a failed test shows its scenario in words, and the
+// excluded base tests run only with --compare (compiler plan 0068).
+func TestModelFileRun(t *testing.T) {
+	write := func(dir, ext string) string {
+		m, err := reasonr.Build(dir, reasonr.Options{Extension: ext, Test: true, Compare: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := m.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "model.rrm")
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	var out, errOut bytes.Buffer
+	broken := write(filepath.Join("testdata", "broken"), "")
+	if code := Command([]string{broken}, &out, &errOut, Env{}); code != 1 {
+		t.Fatalf("broken: exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "--- FAIL: ") || !strings.Contains(out.String(), "    | ") {
+		t.Errorf("no scenario in words in:\n%s", out.String())
+	}
+	acme := write(filepath.Join("testdata", "excluded"), "acme")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{acme}, "tests: 1, excluded: 2"},
+		{[]string{"--compare", acme}, "; with the extension it fails"},
+	} {
+		out.Reset()
+		errOut.Reset()
+		if code := Command(c.args, &out, &errOut, Env{}); code != 0 {
+			t.Fatalf("%v: exit %d\n%s%s", c.args, code, out.String(), errOut.String())
+		}
+		if !strings.Contains(out.String(), c.want) {
+			t.Errorf("%v: no %q in:\n%s", c.args, c.want, out.String())
+		}
 	}
 }

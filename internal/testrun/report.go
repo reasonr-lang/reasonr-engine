@@ -138,6 +138,9 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 			fmt.Fprintf(&b, "--- SKIP: %s (the tester skipped it)\n", t.Name)
 		case !t.Passed():
 			fmt.Fprintf(&b, "--- FAIL: %s\n", t.Name)
+			for _, st := range t.Scenario {
+				fmt.Fprintf(&b, "    | %s\n", st)
+			}
 			for j := range t.Failures {
 				f := &t.Failures[j]
 				msg := strings.ReplaceAll(Message(f), "\n", "\n    ")
@@ -326,6 +329,9 @@ type jsonTest struct {
 	Steps    []jsonStep    `json:"steps,omitempty"`
 	// Manual is the run by a person (--driver manual).
 	Manual *Manual `json:"manual,omitempty"`
+	// Scenario is a failed test's steps in words when the model has no
+	// sources (a model file).
+	Scenario []string `json:"scenario,omitempty"`
 }
 
 type jsonFailure struct {
@@ -397,7 +403,7 @@ func WriteJSON(w io.Writer, reps []*Report, verbose bool) error {
 // jsonTestOf is a test's result in the JSON report.
 func jsonTestOf(t *Test, verbose bool) jsonTest {
 	jt := jsonTest{Name: t.Name, File: t.File, Line: t.Line, Passed: t.Passed(), Status: "passed",
-		Duration: float64(t.Duration.Microseconds()) / 1000, Manual: t.Manual}
+		Duration: float64(t.Duration.Microseconds()) / 1000, Manual: t.Manual, Scenario: t.Scenario}
 	if !jt.Passed {
 		jt.Status = "failed"
 	}

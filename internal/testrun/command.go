@@ -188,6 +188,26 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	var reports []*Report
 	for _, arg := range args {
+		if m, ok := modelFile(arg); ok {
+			// A test model file (reasonr build --test -o): its tests
+			// without the sources (compiler plan 0068).
+			rep, c := runFile(ctx, m, arg, drivers, *serverURL, *cfgPath, *uiBuild, *ext, opts, env, stderr)
+			if c == 2 {
+				return 2
+			}
+			code = max(code, c)
+			if rep == nil {
+				continue
+			}
+			if *format == "text" {
+				if err := WriteText(stdout, rep, *verbose); err != nil {
+					fmt.Fprintf(stderr, "reasonr: %v\n", err)
+					return 2
+				}
+			}
+			reports = append(reports, rep)
+			continue
+		}
 		dirs, only, err := target(arg)
 		if err != nil {
 			fmt.Fprintf(stderr, "reasonr: %v\n", err)
@@ -413,6 +433,67 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		reports = append(reports, rep)
 	}
 	return reports, code
+}
+
+// modelFile opens arg when it is a model file (reasonr build -o): a file
+// that is not a *.rr file.
+func modelFile(arg string) (*reasonr.Model, bool) {
+	info, err := os.Stat(arg)
+	if err != nil || info.IsDir() || strings.HasSuffix(arg, ".rr") {
+		return nil, false
+	}
+	m, err := reasonr.Open(arg)
+	return m, err == nil
+}
+
+// runFile runs the tests of the test model file m at path: on the memory
+// driver, or on a server of the file (--url, or one in process).
+func runFile(ctx context.Context, m *reasonr.Model, path string, drivers []string, url, cfg, ui, ext string,
+	opts Options, env Env, stderr io.Writer) (*Report, int) {
+	model := cmp.Or(m.Extension(), Base)
+	if !m.Test() {
+		fmt.Fprintf(stderr, "reasonr: %s is a production model: build the test model (reasonr build --test -o)\n", path)
+		return nil, 2
+	}
+	if ext != "" && ext != model {
+		fmt.Fprintf(stderr, "reasonr: %s holds model %s, not %s\n", path, model, ext)
+		return nil, 2
+	}
+	if err := m.SetExecution(opts.Execution); err != nil {
+		fmt.Fprintf(stderr, "reasonr: --execution: %v\n", err)
+		return nil, 2
+	}
+	stop := func() string { return "" }
+	if slices.ContainsFunc(drivers, func(d string) bool { return d != "memory" }) && url == "" {
+		var err error
+		if url, stop, err = env.Serve(ctx, path, cfg, ui); err != nil {
+			fmt.Fprintf(stderr, "reasonr: %s: test mode server: %v\n", path, err)
+			return nil, 2
+		}
+	}
+	defer stop()
+	var finish []func(*Report)
+	var failed bool
+	opts.Drivers, opts.Unavailable, finish, failed = modelDrivers(ctx, m, model, drivers, url, env, stderr, path)
+	if failed {
+		return nil, 2
+	}
+	rep, err := Run(ctx, m, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "reasonr: %s: %v\n", path, err)
+		return nil, 2
+	}
+	rep.Module = path
+	for _, f := range finish {
+		f(rep)
+	}
+	if !opts.Coverage.UI {
+		rep.Uncovered = nil
+	}
+	if rep.Failed() > 0 {
+		return rep, 1
+	}
+	return rep, 0
 }
 
 // loadImpact is the test selection of the module dir: from the report file
