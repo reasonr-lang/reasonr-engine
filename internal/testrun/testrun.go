@@ -9,8 +9,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +50,46 @@ type Options struct {
 	// Debugger stops the memory driver's runs at the model's lines
 	// (reasonrd debug, compiler plan 0051, G5); nil — none.
 	Debugger reasonr.Debugger
+	// Unavailable are the drivers of --driver with no stand to run on (no
+	// browser, no emulator), by name, with the reason: each test is not run
+	// on them (compiler plan 0068).
+	Unavailable map[string]string
+	// compare: the models are built with the excluded base tests, which
+	// run beside the others (--compare).
+	compare bool
+}
+
+// ErrNoStand marks a driver's error as a stand that is not there (no
+// browser, no emulator, no device): the tests are not run on that driver,
+// and the report says why, instead of failing the run. A driver of another
+// module says so with an error that has a method NoStand() bool.
+var ErrNoStand = errors.New("no stand")
+
+// noStand reports whether err says the driver has no stand.
+func noStand(err error) bool {
+	var ns interface{ NoStand() bool }
+	return errors.Is(err, ErrNoStand) || errors.As(err, &ns) && ns.NoStand()
+}
+
+// Excluded is a base test the extension excludes (compiler plan 0068):
+// why, by which extension and where. Result is its run when the run
+// compares (--compare), nil otherwise.
+type Excluded struct {
+	Name      string
+	File      string
+	Line      int
+	Reason    string
+	Extension string
+	// At is where the extension excludes it: "file:line".
+	At     string
+	Result *Test
+}
+
+// NotRun is a test that did not run on a driver, and why.
+type NotRun struct {
+	Name   string
+	Driver string
+	Reason string
 }
 
 // Coverage are the kinds of test coverage (reasonrd test --coverage ui,
@@ -113,6 +156,12 @@ type Report struct {
 	// Transitions and Members are how many of each were counted (the
 	// coverage's totals, with Branches).
 	Transitions, Members int
+	// Excluded are the base tests the extension excludes: listed, and run
+	// with --compare; their failures do not fail the run.
+	Excluded []Excluded
+	// NotRun are the tests that did not run on a driver for want of a
+	// stand.
+	NotRun []NotRun
 }
 
 // ModelCoverage is the model's coverage counted (--coverage transitions,
@@ -216,15 +265,33 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 	}
 	mach, pos, files := p.mach, p.pos, p.files
 	rep := &Report{Extension: m.Extension()}
+	chosen := func(name string) bool {
+		return (opts.Run == nil || opts.Run.MatchString(name)) && pos[name].in(opts.Only) && (opts.Select == nil || opts.Select[name])
+	}
 	var names []string
 	for _, name := range mach.Tests() {
-		if (opts.Run == nil || opts.Run.MatchString(name)) && pos[name].in(opts.Only) && (opts.Select == nil || opts.Select[name]) {
+		if chosen(name) {
 			names = append(names, name)
 		}
 	}
+	// An excluded base test is in the program only to compare: listed
+	// otherwise.
+	for _, sc := range m.Scenarios() {
+		if x := sc.Excluded; x != nil && chosen(sc.Name) && !slices.Contains(names, sc.Name) {
+			rep.Excluded = append(rep.Excluded, excludedOf(sc, files))
+		}
+	}
 	drivers := opts.Drivers
-	if len(drivers) == 0 {
+	if len(drivers) == 0 && len(opts.Unavailable) == 0 {
 		drivers = []Driver{{Name: "memory"}}
+	}
+	for _, d := range slices.Sorted(maps.Keys(opts.Unavailable)) {
+		for _, name := range names {
+			rep.NotRun = append(rep.NotRun, NotRun{Name: name, Driver: d, Reason: opts.Unavailable[d]})
+		}
+	}
+	if len(drivers) == 0 {
+		return rep, nil // no driver has a stand
 	}
 	var seen *moves
 	if opts.Coverage.Transitions {
@@ -247,6 +314,7 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 	manual := make([]*Manual, len(names))
 	errs := make([]error, len(names))
 	took := make([]time.Duration, len(names))
+	notRun := make([][]NotRun, len(names))
 	var pick func(ctx context.Context, tests []kind.TestEntry) (int, error)
 	for _, d := range drivers {
 		if d.Pick != nil {
@@ -274,11 +342,11 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 				break
 			}
 			start := time.Now()
-			res, m, err := runs(ctx, mach, names[i], drivers, opts, seen, touched)
+			res, m, nr, err := runs(ctx, mach, names[i], drivers, opts, seen, touched)
 			if errors.Is(err, ErrLeft) {
 				continue
 			}
-			results[i], manual[i], errs[i], took[i] = res, m, err, time.Since(start)
+			results[i], manual[i], notRun[i], errs[i], took[i] = res, m, nr, err, time.Since(start)
 			if err != nil {
 				break
 			}
@@ -293,7 +361,7 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 			go func() {
 				defer func() { <-sem; wg.Done() }()
 				start := time.Now()
-				results[i], manual[i], errs[i] = runs(ctx, mach, name, drivers, opts, seen, touched)
+				results[i], manual[i], notRun[i], errs[i] = runs(ctx, mach, name, drivers, opts, seen, touched)
 				took[i] = time.Since(start)
 			}()
 			if par == 1 {
@@ -324,9 +392,16 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 			}
 		}
 	}
+	excluded := map[string]*reasonr.Scenario{}
+	for _, sc := range m.Scenarios() {
+		if sc.Excluded != nil {
+			excluded[sc.Name] = &sc
+		}
+	}
 	for i, name := range names {
+		rep.NotRun = append(rep.NotRun, notRun[i]...)
 		if results[i] == nil && errs[i] == nil {
-			continue // not picked
+			continue // not picked, or not run on any driver
 		}
 		if errs[i] != nil {
 			return nil, fmt.Errorf("test %q: %w", name, errs[i])
@@ -341,7 +416,14 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 				f.File = name
 			}
 		}
-		rep.Tests = append(rep.Tests, Test{TestResult: res, File: p.Filename, Line: p.Line, Duration: took[i], Manual: manual[i]})
+		t := Test{TestResult: res, File: p.Filename, Line: p.Line, Duration: took[i], Manual: manual[i]}
+		if sc := excluded[name]; sc != nil {
+			x := excludedOf(*sc, files)
+			x.Result = &t
+			rep.Excluded = append(rep.Excluded, x)
+			continue
+		}
+		rep.Tests = append(rep.Tests, t)
 	}
 	if seen != nil {
 		rep.UncoveredMoves, rep.Transitions = seen.uncovered(mach.Schema())
@@ -380,13 +462,21 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 	return rep, nil
 }
 
+// excludedOf is the report's entry of an excluded base test.
+func excludedOf(sc reasonr.Scenario, files map[string]string) Excluded {
+	x := sc.Excluded
+	at := cmp.Or(files[x.File], x.File)
+	return Excluded{Name: sc.Name, File: sc.File, Line: sc.Line, Reason: x.Reason, Extension: x.Extension,
+		At: at + ":" + strconv.Itoa(x.Line)}
+}
+
 // runs runs a test on the drivers in order: on each as many times as its
 // first run says. Failures carry the driver, failures after the test's
-// first run carry the run number (from 1).
-func runs(ctx context.Context, mach *reasonr.Model, name string, drivers []Driver, opts Options, seen *moves, touched *members) (*reasonr.TestResult, *Manual, error) {
-	var out *reasonr.TestResult
-	var manual *Manual
+// first run carry the run number (from 1). A driver with no stand for the
+// test (ErrNoStand) is in notRun.
+func runs(ctx context.Context, mach *reasonr.Model, name string, drivers []Driver, opts Options, seen *moves, touched *members) (out *reasonr.TestResult, manual *Manual, notRun []NotRun, _ error) {
 	n := 0 // test runs before the current one
+drivers:
 	for _, drv := range drivers {
 		for run, k := 0, 1; run < k; run, n = run+1, n+1 {
 			var d reasonr.Driver
@@ -406,7 +496,11 @@ func runs(ctx context.Context, mach *reasonr.Model, name string, drivers []Drive
 			} else {
 				var err error
 				if d, release, err = drv.New(ctx, run); err != nil {
-					return nil, nil, err
+					if noStand(err) {
+						notRun = append(notRun, NotRun{Name: name, Driver: drv.Name, Reason: err.Error()})
+						continue drivers
+					}
+					return nil, nil, nil, err
 				}
 			}
 			mr, byHand := d.(ManualRun)
@@ -414,7 +508,7 @@ func runs(ctx context.Context, mach *reasonr.Model, name string, drivers []Drive
 				skip, err := mr.Begin(ctx, name)
 				if err != nil {
 					release()
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				if skip {
 					release()
@@ -447,7 +541,7 @@ func runs(ctx context.Context, mach *reasonr.Model, name string, drivers []Drive
 			}
 			release()
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if touched != nil && drv.New == nil {
 				touched.touch(mach.Schema(), res.Touched)
@@ -467,7 +561,7 @@ func runs(ctx context.Context, mach *reasonr.Model, name string, drivers []Drive
 			out.Failures = append(out.Failures, res.Failures...)
 		}
 	}
-	return out, manual, nil
+	return out, manual, notRun, nil
 }
 
 type position struct {

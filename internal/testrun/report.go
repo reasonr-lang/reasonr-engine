@@ -36,6 +36,8 @@ var (
 	msgNone      = "none"
 	msgOK        = "tests: %d"
 	msgFailed    = "failed: %d of %d"
+	msgExcluded  = "excluded: %d"
+	msgNotRun    = "not run: %d"
 )
 
 // Message returns the failure text (without the section).
@@ -166,6 +168,26 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 			}
 		}
 	}
+	for _, x := range rep.Excluded {
+		what := ""
+		switch {
+		case x.Result == nil:
+		case x.Result.Passed():
+			what = "; with the extension it passes"
+		default:
+			what = "; with the extension it fails"
+		}
+		fmt.Fprintf(&b, "--- EXCLUDED: %s (%s: %s, %s)%s\n", x.Name, cmp.Or(x.Extension, "base"), x.Reason, x.At, what)
+		if x.Result != nil {
+			for j := range x.Result.Failures {
+				f := &x.Result.Failures[j]
+				fmt.Fprintf(&b, "    %s:%d: %s: %s\n", f.File, f.Line, f.Section, strings.ReplaceAll(Message(f), "\n", "\n    "))
+			}
+		}
+	}
+	for _, n := range rep.NotRun {
+		fmt.Fprintf(&b, "--- NOT RUN: %s on %s: %s\n", n.Name, n.Driver, n.Reason)
+	}
 	if len(rep.Uncovered) > 0 {
 		fmt.Fprintf(&b, msgUncovered+"\n", len(rep.Uncovered))
 		for _, p := range rep.Uncovered {
@@ -197,10 +219,17 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 	if rep.Extension != "" {
 		name += " [" + rep.Extension + "]"
 	}
+	var more string
+	if len(rep.Excluded) > 0 {
+		more += ", " + fmt.Sprintf(msgExcluded, len(rep.Excluded))
+	}
+	if len(rep.NotRun) > 0 {
+		more += ", " + fmt.Sprintf(msgNotRun, len(rep.NotRun))
+	}
 	if n := rep.Failed(); n > 0 {
-		fmt.Fprintf(&b, "FAIL\t%s\t"+msgFailed+"\n", name, n, len(rep.Tests))
+		fmt.Fprintf(&b, "FAIL\t%s\t"+msgFailed+"%s\n", name, n, len(rep.Tests), more)
 	} else {
-		fmt.Fprintf(&b, "ok\t%s\t"+msgOK+"\n", name, len(rep.Tests))
+		fmt.Fprintf(&b, "ok\t%s\t"+msgOK+"%s\n", name, len(rep.Tests), more)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -229,6 +258,30 @@ type jsonModel struct {
 	// (--coverage transitions, model, branches): the badge's number and the
 	// release's gate read total.
 	Coverage *jsonCoverage `json:"coverage,omitempty"`
+	// Excluded are the base tests the extension excludes, with their runs
+	// under --compare (compiler plan 0068).
+	Excluded []jsonExcluded `json:"excluded,omitempty"`
+	// NotRun are the tests a driver had no stand for.
+	NotRun []jsonNotRun `json:"notRun,omitempty"`
+}
+
+type jsonExcluded struct {
+	Name      string `json:"name"`
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Status    string `json:"status"` // excluded
+	Reason    string `json:"reason"`
+	Extension string `json:"extension,omitempty"`
+	At        string `json:"at"`
+	// Result is the test's run with the extension (--compare).
+	Result *jsonTest `json:"result,omitempty"`
+}
+
+type jsonNotRun struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // notRun
+	Driver string `json:"driver"`
+	Reason string `json:"reason"`
 }
 
 type jsonCoverage struct {
@@ -267,6 +320,7 @@ type jsonTest struct {
 	File     string        `json:"file"`
 	Line     int           `json:"line"`
 	Passed   bool          `json:"passed"`
+	Status   string        `json:"status"`     // passed or failed
 	Duration float64       `json:"durationMs"` // all runs of the test, ms
 	Failures []jsonFailure `json:"failures,omitempty"`
 	Steps    []jsonStep    `json:"steps,omitempty"`
@@ -318,30 +372,19 @@ func WriteJSON(w io.Writer, reps []*Report, verbose bool) error {
 			UncoveredMoves: rep.UncoveredMoves, UncoveredMembers: rep.UncoveredMembers, UncoveredBranches: rep.UncoveredBranches,
 			Coverage: coverageOf(rep)}
 		jm.Passed = len(rep.Tests) - jm.Failed
+		for _, x := range rep.Excluded {
+			jx := jsonExcluded{Name: x.Name, File: x.File, Line: x.Line, Status: "excluded", Reason: x.Reason, Extension: x.Extension, At: x.At}
+			if x.Result != nil {
+				jt := jsonTestOf(x.Result, verbose)
+				jx.Result = &jt
+			}
+			jm.Excluded = append(jm.Excluded, jx)
+		}
+		for _, n := range rep.NotRun {
+			jm.NotRun = append(jm.NotRun, jsonNotRun{Name: n.Name, Status: "notRun", Driver: n.Driver, Reason: n.Reason})
+		}
 		for i := range rep.Tests {
-			t := &rep.Tests[i]
-			jt := jsonTest{Name: t.Name, File: t.File, Line: t.Line, Passed: t.Passed(),
-				Duration: float64(t.Duration.Microseconds()) / 1000, Manual: t.Manual}
-			for j := range t.Failures {
-				f := &t.Failures[j]
-				jt.Failures = append(jt.Failures, jsonFailure{
-					Kind: f.Kind.String(), Section: f.Section.String(), File: f.File, Line: f.Line, Step: f.Step, Says: f.Says, Field: f.Field,
-					Expected: f.Expected, Actual: f.Actual, Message: Message(f), Run: f.Run, Driver: f.Driver,
-				})
-			}
-			if verbose {
-				for _, st := range t.Steps {
-					section := st.Section.String()
-					if st.Meanwhile {
-						section = "meanwhile"
-					}
-					jt.Steps = append(jt.Steps, jsonStep{
-						Section: section, Text: st.Text, Says: st.Says, Errors: st.Errors, ErrorSays: says(st.ErrorSays),
-						Notifications: st.Notifications, Requests: st.Requests,
-					})
-				}
-			}
-			jm.Tests = append(jm.Tests, jt)
+			jm.Tests = append(jm.Tests, jsonTestOf(&rep.Tests[i], verbose))
 		}
 		out.Models = append(out.Models, jm)
 	}
@@ -349,4 +392,33 @@ func WriteJSON(w io.Writer, reps []*Report, verbose bool) error {
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 	return enc.Encode(out)
+}
+
+// jsonTestOf is a test's result in the JSON report.
+func jsonTestOf(t *Test, verbose bool) jsonTest {
+	jt := jsonTest{Name: t.Name, File: t.File, Line: t.Line, Passed: t.Passed(), Status: "passed",
+		Duration: float64(t.Duration.Microseconds()) / 1000, Manual: t.Manual}
+	if !jt.Passed {
+		jt.Status = "failed"
+	}
+	for j := range t.Failures {
+		f := &t.Failures[j]
+		jt.Failures = append(jt.Failures, jsonFailure{
+			Kind: f.Kind.String(), Section: f.Section.String(), File: f.File, Line: f.Line, Step: f.Step, Says: f.Says, Field: f.Field,
+			Expected: f.Expected, Actual: f.Actual, Message: Message(f), Run: f.Run, Driver: f.Driver,
+		})
+	}
+	if verbose {
+		for _, st := range t.Steps {
+			section := st.Section.String()
+			if st.Meanwhile {
+				section = "meanwhile"
+			}
+			jt.Steps = append(jt.Steps, jsonStep{
+				Section: section, Text: st.Text, Says: st.Says, Errors: st.Errors, ErrorSays: says(st.ErrorSays),
+				Notifications: st.Notifications, Requests: st.Requests,
+			})
+		}
+	}
+	return jt
 }

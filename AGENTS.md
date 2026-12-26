@@ -25,6 +25,7 @@ The language, the work loop with `reasonr check` and the JSON format of diagnost
           "file": "examples/taxi/src/contexts/Ordering/order.test.rr",
           "line": 58,
           "passed": false,
+          "status": "failed",
           "failures": [
             {
               "kind": "missingError",
@@ -37,6 +38,20 @@ The language, the work loop with `reasonr check` and the JSON format of diagnost
             }
           ]
         }
+      ],
+      "excluded": [
+        {
+          "name": "A customer orders a taxi",
+          "file": "examples/taxi/src/contexts/Ordering/order.test.rr",
+          "line": 12,
+          "status": "excluded",
+          "reason": "acme has a 5000 limit",
+          "extension": "acme",
+          "at": "examples/taxi/src/extensions/acme/contexts/Ordering/order.test.rr:3"
+        }
+      ],
+      "notRun": [
+        { "name": "The car plate is unique", "status": "notRun", "driver": "web", "reason": "chromium: … (reasonrd web install)" }
       ]
     }
   ]
@@ -46,7 +61,9 @@ The language, the work loop with `reasonr check` and the JSON format of diagnost
 | Field | Description |
 |---|---|
 | `models` | Runs by model: the module and the extension (the base model has no `extension`), the number of passed and failed tests |
-| `tests` | Tests in declaration order: the name, the file and the line of the `test` declaration, `passed`, `durationMs` — the time of all runs of the test on all drivers; with `-v` — also `steps` |
+| `tests` | Tests in declaration order: the name, the file and the line of the `test` declaration, `passed` and `status` (`passed` or `failed`), `durationMs` — the time of all runs of the test on all drivers; with `-v` — also `steps` |
+| `excluded` | The base tests the extension excludes (`exclude(test:, reason:)`): the test's place, `reason`, `extension` and `at` — where the extension excludes it. They do not run; with `--compare` they run and `result` holds the run as an item of `tests`, whose failure does not fail the run: it shows what the extension changed. A base test marked `@required` cannot be excluded (E1013) |
+| `notRun` | The tests a driver had no stand for (no browser for `web`, no device or app build for `mobile`): the test, the `driver` and the `reason`. The run goes on on the other drivers |
 | `failures` | The test's failures. `file` and `line` are the line of the step or check (`then`), and for an unexpected error — the line of the `when` step; `section` is `given`, `when` or `then`; `step` is the step or check as written in the language, with identifiers as test variable names; `says` is the step as people read it, the caller and the command's `@title` with the arguments (absent without a title); `message` is the message |
 | `kind` | `step` — a `given` step or a query in `then` returned errors (`actual`); `fault` — an execution fault (overflow, division by zero, a limit); `ui` — `--driver web`: the action is not available in the UI (no place, the place is hidden by `if`, no row), the reason is in `message`; `missingError` — the expected error is not among the errors of `when`; `unexpectedError` — an error of `when` is not listed in `then`; `missingNotification`, `missingRequest` — the expected notification or external request is not among those sent (`actual`); `mismatch` — the field `field` of the result equals `actual[0]`, not `expected`; `noResult` — the query returned no value for `matches`; `fake` — a command a fake called returned errors |
 | `steps` | With `-v`: the `section`, the `text` of the step, `says` — the step by its command's `@title`, and its outcome — `errors` with `errorSays`, their texts by `@title` ("" for an error without one), `notifications` (with the recipient `to`), `requests` |

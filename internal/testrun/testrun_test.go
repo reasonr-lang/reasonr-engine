@@ -3,6 +3,7 @@ package testrun
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -193,5 +194,76 @@ func TestInvariantCoverage(t *testing.T) {
 	want := []string{"error Counter.notPositive: @invariant, but a test gets it"}
 	if !slices.Equal(rep.UncoveredMembers, want) {
 		t.Errorf("uncovered %v, expected %v", rep.UncoveredMembers, want)
+	}
+}
+
+// TestExcluded: the base tests an extension excludes are listed with their
+// reasons; with --compare they run, and their failures do not fail the
+// run (compiler plan 0068).
+func TestExcluded(t *testing.T) {
+	dir := filepath.Join("testdata", "excluded")
+	m := load(t, dir, "acme")
+	rep, err := Run(context.Background(), m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 1 || rep.Failed() != 0 || len(rep.Excluded) != 2 {
+		t.Fatalf("tests %d, failed %d, excluded %+v", len(rep.Tests), rep.Failed(), rep.Excluded)
+	}
+	for _, x := range rep.Excluded {
+		if x.Result != nil || x.Extension != "acme" || !strings.Contains(x.At, "extensions/acme/order.rr:") {
+			t.Errorf("excluded: %+v", x)
+		}
+	}
+	cm, err := reasonr.Build(dir, reasonr.Options{Extension: "acme", Test: true, Compare: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err = Run(context.Background(), cm, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 1 || rep.Failed() != 0 || len(rep.Excluded) != 2 {
+		t.Fatalf("compare: tests %d, failed %d, excluded %d", len(rep.Tests), rep.Failed(), len(rep.Excluded))
+	}
+	got := map[string]bool{}
+	for _, x := range rep.Excluded {
+		got[x.Name] = x.Result != nil && x.Result.Passed()
+	}
+	if got["A large order is placed"] || !got["A small order is placed"] {
+		t.Errorf("compare: %v", got)
+	}
+	var b bytes.Buffer
+	rep.Module = "excluded"
+	if err := WriteText(&b, rep, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--- EXCLUDED: A large order is placed (acme: acme limits an order to 1000, ", "; with the extension it fails", "; with the extension it passes", "tests: 1, excluded: 2"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in:\n%s", want, b.String())
+		}
+	}
+}
+
+// TestNotRun: a driver with no stand leaves its tests not run, with the
+// reason, instead of failing the run.
+func TestNotRun(t *testing.T) {
+	m := load(t, filepath.Join("testdata", "excluded"), "")
+	stand := Driver{Name: "web", New: func(context.Context, int) (reasonr.Driver, func(), error) {
+		return nil, nil, fmt.Errorf("chromium: %w", ErrNoStand)
+	}}
+	rep, err := Run(context.Background(), m, Options{Drivers: []Driver{{Name: "memory"}, stand}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 3 || rep.Failed() != 0 || len(rep.NotRun) != 3 || rep.NotRun[0].Driver != "web" {
+		t.Fatalf("tests %d, failed %d, not run %+v", len(rep.Tests), rep.Failed(), rep.NotRun)
+	}
+	rep, err = Run(context.Background(), m, Options{Unavailable: map[string]string{"mobile": "no emulator"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 0 || len(rep.NotRun) != 3 || rep.NotRun[0].Reason != "no emulator" {
+		t.Fatalf("tests %d, not run %+v", len(rep.Tests), rep.NotRun)
 	}
 }

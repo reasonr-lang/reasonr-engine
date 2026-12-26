@@ -440,7 +440,7 @@ func (w *worker) model(ctx context.Context, j *Job) *workerModel {
 			model = Base
 		}
 		var failed bool
-		wm.drivers, _, failed = modelDrivers(ctx, wm.m, model, j.Drivers, url, w.o.Env, io.Discard, j.Module)
+		wm.drivers, _, _, failed = modelDrivers(ctx, wm.m, model, j.Drivers, url, w.o.Env, io.Discard, j.Module)
 		if failed {
 			wm.err = fmt.Errorf("%s: drivers %v", j.Module, j.Drivers)
 		}

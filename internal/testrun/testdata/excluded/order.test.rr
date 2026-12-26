@@ -1,0 +1,20 @@
+let o1 = new Order.Id
+
+@required
+test "A clerk sees the order"
+  when
+    [o1].Place(amount: 5).as(clerk)
+  then
+    Order.Card(orderId: o1).as(clerk).matches(total: 5)
+
+test "A large order is placed"
+  when
+    [o1].Place(amount: 5000).as(clerk)
+  then
+    Order.Card(orderId: o1).as(clerk).matches(total: 5000)
+
+test "A small order is placed"
+  when
+    [o1].Place(amount: 1).as(clerk)
+  then
+    Order.Card(orderId: o1).as(clerk).matches(total: 1)

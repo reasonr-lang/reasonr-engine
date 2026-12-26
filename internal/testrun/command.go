@@ -84,6 +84,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	benchTime := fl.Duration("bench-time", time.Second, "--bench: how long each test's step runs")
 	benchBase := fl.String("baseline", "", "--bench: a previous --format json report: a step 20 % slower fails")
 	cpuProfile := fl.String("cpuprofile", "", "a CPU profile of the run, for go tool pprof")
+	compare := fl.Bool("compare", false, "run the base tests an extension excludes too and show their results beside the others; their failures do not fail the run")
 	if env.Web != nil {
 		env.Web.Flags(fl)
 	}
@@ -160,7 +161,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	if slices.Contains(drivers, "mobile") {
 		defer env.Mobile.Close()
 	}
-	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov, Execution: exec}
+	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov, Execution: exec, compare: *compare}
 	if *runRe != "" {
 		re, err := regexp.Compile(*runRe)
 		if err != nil {
@@ -363,7 +364,7 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 	code := 0
 	var reports []*Report
 	for _, t := range Select(mod, ext) {
-		m, err := mod.Build(reasonr.Options{Extension: t, Test: true})
+		m, err := mod.Build(reasonr.Options{Extension: t, Test: true, Compare: opts.compare})
 		var errs *reasonr.Errors
 		if errors.As(err, &errs) {
 			// Model errors go to stderr: the tests do not run.
@@ -387,7 +388,7 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		}
 		var finish []func(*Report)
 		var code2 bool
-		runOpts.Drivers, finish, code2 = modelDrivers(ctx, m, model, drivers, url, env, stderr, dir)
+		runOpts.Drivers, runOpts.Unavailable, finish, code2 = modelDrivers(ctx, m, model, drivers, url, env, stderr, dir)
 		if code2 {
 			return nil, 2
 		}
@@ -403,7 +404,7 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		if !opts.Coverage.UI {
 			rep.Uncovered = nil
 		}
-		if only != nil && len(rep.Tests) == 0 {
+		if only != nil && len(rep.Tests) == 0 && len(rep.Excluded) == 0 && len(rep.NotRun) == 0 {
 			continue // this model does not have the chosen test
 		}
 		if rep.Failed() > 0 {
@@ -449,10 +450,11 @@ func writeImpact(w io.Writer, imp *reasonr.ImpactReport, web bool) {
 }
 
 // modelDrivers prepares the run drivers of the model m (model is base or
-// an extension) on the server url; finish completes the UI drivers with
-// the report; failed — a fault (the message is printed).
+// an extension) on the server url; unavailable are the drivers with no
+// stand and why; finish completes the UI drivers with the report; failed —
+// a fault (the message is printed).
 func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers []string, url string,
-	env Env, stderr io.Writer, dir string) (out []Driver, finish []func(*Report), failed bool) {
+	env Env, stderr io.Writer, dir string) (out []Driver, unavailable map[string]string, finish []func(*Report), failed bool) {
 	for _, name := range drivers {
 		switch name {
 		case "memory":
@@ -474,7 +476,7 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 			runs, err := env.Manual.Model(ctx, m, model, url, api)
 			if err != nil {
 				fmt.Fprintf(stderr, "reasonr: %s: %v\n", dir, err)
-				return nil, nil, true
+				return nil, nil, nil, true
 			}
 			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs, Pick: runs.Pick})
 		case "web", "mobile", "desktop":
@@ -487,9 +489,16 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 				ui = env.Desktop
 			}
 			runs, err := ui.Model(ctx, m, model, url, api)
+			if noStand(err) {
+				if unavailable == nil {
+					unavailable = map[string]string{}
+				}
+				unavailable[name] = err.Error()
+				continue
+			}
 			if err != nil {
 				fmt.Fprintf(stderr, "reasonr: %s: %v\n", dir, err)
-				return nil, nil, true
+				return nil, nil, nil, true
 			}
 			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs, Pick: runs.Pick, Reruns: runs.Reruns})
 			finish = append(finish, func(rep *Report) {
@@ -499,7 +508,7 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 			})
 		}
 	}
-	return out, finish, false
+	return out, unavailable, finish, false
 }
 
 // Base is the base model in --extension and in reports.
