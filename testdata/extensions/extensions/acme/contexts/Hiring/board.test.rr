@@ -11,7 +11,7 @@ test "The board filters and sorts by the score"
     [s2].Rate(points: 9).as(recruiter)
     [s3].Rate(points: 7).as(recruiter)
   when
-    Application.Board(minScore: 5, order: best).as(recruiter)
+    Application.Board(minScore: 5, order: score).as(recruiter)
   then
     contains(applicationId: s2, score: 9)
     contains(applicationId: s3, score: 7)

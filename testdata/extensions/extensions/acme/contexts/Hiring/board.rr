@@ -10,7 +10,7 @@ extend Application
     score = points
 
   ## Only the candidates scored at least this
-  @sorts(best: [desc(score)])
+  @sorts(score: [desc(score)])
   in Board(minScore int?)
     .where(score >= minScore?)
     .select(score)
