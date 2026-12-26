@@ -424,6 +424,11 @@ type EventRecord struct {
 	// By is who made the event's unit of work (compiler plan 0049); "" —
 	// not kept.
 	By string
+	// Moved is when an import brought an archived event from another
+	// system; Reconstructed — the import made it of a fact the source kept
+	// only as a state (compiler plan 0068).
+	Moved         time.Time
+	Reconstructed bool
 }
 
 // CallRecord is a unit of work's call in the call journal (compiler plan
