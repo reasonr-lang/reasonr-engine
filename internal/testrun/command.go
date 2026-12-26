@@ -84,6 +84,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	benchTime := fl.Duration("bench-time", time.Second, "--bench: how long each test's step runs")
 	benchBase := fl.String("baseline", "", "--bench: a previous --format json report: a step 20 % slower fails")
 	cpuProfile := fl.String("cpuprofile", "", "a CPU profile of the run, for go tool pprof")
+	upgrade := fl.String("upgrade", "", "a new package of the base (compiler plan 0068): run a customer's project's tests on its base and on the new one, and list the tests whose result changes")
 	contracts := fl.String("contracts", "", "run the consumers' contracts in this directory (*.contract, compiler plan 0068) against the base instead of the module's tests: each consumer's contract tests, and the surface items it uses that the base no longer has")
 	compare := fl.Bool("compare", false, "run the base tests an extension excludes too and show their results beside the others; their failures do not fail the run")
 	if env.Web != nil {
@@ -259,6 +260,33 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 				if *format == "text" {
 					writeImpact(stdout, imp, web)
 				}
+			}
+			if *upgrade != "" {
+				// The project's tests on its base, then on the new one.
+				before, c := runModule(ctx, mod, dir, drivers, url, ext, only, selectFor, opts, env, io.Discard)
+				if c == 2 {
+					return 2
+				}
+				if mod, err = reasonr.LoadWithPackage(dir, *upgrade); err != nil {
+					fmt.Fprintf(stderr, "reasonr: --upgrade: %v\n", err)
+					return 2
+				}
+				reps, c := runModule(ctx, mod, dir, drivers, url, ext, only, selectFor, opts, env, stderr)
+				code = max(code, c)
+				for _, rep := range reps {
+					if *format == "text" {
+						_ = WriteText(stdout, rep, *verbose)
+					}
+				}
+				changed := Changes(before, reps)
+				if *format == "text" {
+					fmt.Fprintf(stdout, "on %s: %d tests change their result\n", *upgrade, len(changed))
+					for _, ch := range changed {
+						fmt.Fprintf(stdout, "    %s\n", ch)
+					}
+				}
+				reports = append(reports, reps...)
+				continue
 			}
 			reps, c := runModule(ctx, mod, dir, drivers, url, ext, only, selectFor, opts, env, stderr)
 			if log := stop(); c == 2 && log != "" {
@@ -462,6 +490,52 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		reports = append(reports, rep)
 	}
 	return reports, code
+}
+
+// Changes are the tests whose result differs between two runs of the same
+// models: "acme: name: passed → failed", sorted.
+func Changes(before, after []*Report) []string {
+	status := func(reps []*Report) map[string]string {
+		out := map[string]string{}
+		for _, r := range reps {
+			for i := range r.Tests {
+				st := "passed"
+				if !r.Tests[i].Passed() {
+					st = "failed"
+				}
+				out[cmp.Or(r.Extension, Base)+": "+r.Tests[i].Name] = st
+			}
+			for _, x := range r.Excluded {
+				st := "excluded"
+				if x.Result != nil {
+					st = "excluded and passes"
+					if !x.Result.Passed() {
+						st = "excluded and fails"
+					}
+				}
+				out[cmp.Or(r.Extension, Base)+": "+x.Name] = st
+			}
+		}
+		return out
+	}
+	b, a := status(before), status(after)
+	var out []string
+	for name, was := range b {
+		now, ok := a[name]
+		switch {
+		case !ok:
+			out = append(out, name+": "+was+" → gone")
+		case now != was:
+			out = append(out, name+": "+was+" → "+now)
+		}
+	}
+	for name, now := range a {
+		if _, ok := b[name]; !ok {
+			out = append(out, name+": new, "+now)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // modelFile opens arg when it is a model file (reasonr build -o): a file
