@@ -1,0 +1,36 @@
+let a1 = new Application.Id
+
+test "A recruiter refuses after the interview"
+  given
+    [a1].Apply(name: "Emma").as(recruiter)
+    [a1].Interview().as(recruiter)
+  when
+    [a1].Reject(why: skills).as(recruiter)
+  then
+    notification(rejectionLetter(applicationId: a1), to: role(recruiter))
+    Application.Card(applicationId: a1).as(recruiter).matches(stage: rejected, reason: skills)
+
+test "A refusal before the interview"
+  given
+    [a1].Apply(name: "Emma").as(recruiter)
+  when
+    [a1].Reject(why: salary).as(recruiter)
+  then
+    notification(rejectionLetter(applicationId: a1), to: role(recruiter))
+
+test "The HRIS refuses after the interview"
+  given
+    [a1].Apply(name: "Emma").as(recruiter)
+    [a1].Interview().as(recruiter)
+  when
+    [a1].RejectFromHris(why: skills).as(sync)
+  then
+    notification(rejectionLetter(applicationId: a1), to: role(recruiter))
+
+test "An application nobody interviewed is refused in 30 days"
+  given
+    [a1].Apply(name: "Emma").as(recruiter)
+  when
+    clock(+30d)
+  then
+    notification(rejectionLetter(applicationId: a1), to: role(recruiter))

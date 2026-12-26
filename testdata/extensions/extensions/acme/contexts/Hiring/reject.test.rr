@@ -1,0 +1,29 @@
+let j1 = new Application.Id
+
+test "A refusal after the interview needs a justification"
+  given
+    [j1].Apply(name: "Emma").as(recruiter)
+    [j1].Interview().as(recruiter)
+  when
+    [j1].Reject(why: skills).as(recruiter)
+  then
+    error(justificationRequired())
+
+test "A justified refusal after the interview"
+  given
+    [j1].Apply(name: "Emma").as(recruiter)
+    [j1].Interview().as(recruiter)
+  when
+    [j1].Reject(why: skills, text: "no Go").as(recruiter)
+  then
+    notification(rejectionLetter(applicationId: j1), to: role(recruiter))
+    Application.Card(applicationId: j1).as(recruiter).matches(stage: rejected)
+
+test "The HRIS refuses after the interview without a justification"
+  given
+    [j1].Apply(name: "Emma").as(recruiter)
+    [j1].Interview().as(recruiter)
+  when
+    [j1].RejectFromHris(why: salary).as(sync)
+  then
+    error(justificationRequired())

@@ -1,0 +1,18 @@
+let s1 = new Application.Id
+let s2 = new Application.Id
+let s3 = new Application.Id
+
+test "The board filters and sorts by the score"
+  given
+    [s1].Apply(name: "Emma").as(recruiter)
+    [s2].Apply(name: "Olga").as(recruiter)
+    [s3].Apply(name: "Ivan").as(recruiter)
+    [s1].Rate(points: 3).as(recruiter)
+    [s2].Rate(points: 9).as(recruiter)
+    [s3].Rate(points: 7).as(recruiter)
+  when
+    Application.Board(minScore: 5, order: best).as(recruiter)
+  then
+    contains(applicationId: s2, score: 9)
+    contains(applicationId: s3, score: 7)
+    excludes(applicationId: s1)

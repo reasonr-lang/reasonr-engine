@@ -1,0 +1,24 @@
+trust(customer)
+
+extend Application
+  justification string?
+
+  ## After an interview a refusal needs a justification
+  in Reject(text string?)
+    if stage == interviewed && text == none
+      justificationRequired()
+      return
+    justified(text: text)
+
+  ## The external system and the timer do not pass the form: the same check
+  on rejected
+    if stage == interviewed && after.justification == none
+      justificationRequired()
+
+  event justified(text string?)
+    justification = text
+
+  error justificationRequired
+
+exclude(test: "A recruiter refuses after the interview", reason: "acme asks a justification after an interview")
+exclude(test: "The HRIS refuses after the interview", reason: "acme asks a justification after an interview")

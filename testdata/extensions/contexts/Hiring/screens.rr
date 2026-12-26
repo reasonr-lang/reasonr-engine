@@ -1,0 +1,21 @@
+@title("Applications")
+screen Applications
+  Table(Application.Board, onOpen: ApplicationPage)
+    Columns(slot: columns)
+      candidate
+      stage(StateBadge)
+
+@title("Application")
+screen ApplicationPage(applicationId Application.Id)
+  Card(Application.Card)
+    candidate
+    stage
+    reason
+    Actions
+      Confirm(Application.Interview)
+      Edit(Application.Reject)
+  ## The approval: the same card, its own actions
+  Card(Application.Card)
+    stage
+    Actions
+      Confirm(Application.Offer)
