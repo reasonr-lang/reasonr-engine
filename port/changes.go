@@ -2,15 +2,13 @@ package port
 
 import (
 	"context"
-
-	"github.com/reasonr-lang/reasonr-engine/port/flags"
 )
 
 // ChangeBatch is what one committed unit of work changed (compiler plan
-// 0027 §2): the types of the records it wrote, by full name, and with
-// ChangeKeys on the records themselves (compiler plan 0058), unless the
-// unit wrote too many: then Keys is nil and a receiver takes every record
-// of the types as changed.
+// 0027 §2): the types of the records it wrote, by full name, and the
+// records themselves (compiler plan 0058), unless the unit wrote too many:
+// then Keys is nil and a receiver takes every record of the types as
+// changed.
 type ChangeBatch struct {
 	Tenant   Tenant
 	Position Position
@@ -25,13 +23,6 @@ type ChangeKey struct {
 	ID      []byte
 	Version uint64
 }
-
-// ChangeKeys: the change feed carries the keys of the records a unit wrote
-// (compiler plan 0058), so the instances' entity caches drop just those.
-var ChangeKeys = flags.Declare(&flags.Flag{
-	Name: "port.changeKeys", Owner: "reasonr-engine", Since: "0.8.0", On: "0.8.0", Remove: "0.8.2",
-	Doc: "The change feed carries the keys and versions of the records a unit wrote, not only their types",
-})
 
 // MaxChangeKeys is the most keys a change carries: a unit that writes more
 // sends its types only.

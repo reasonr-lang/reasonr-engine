@@ -68,8 +68,8 @@ func Entities(ctx context.Context, src kind.Reader, s *reasonr.Schema, tenant po
 			fields := a.Elems(rec)
 			keys = append(keys, kind.EntityState{Type: ti.Ref, ID: fields[len(fields)-1]})
 		}
-		// A store's round trip per thousand rows with port.LoadRows on, a
-		// row's otherwise (compiler plan 0056).
+		// A store's round trip per thousand rows where it reads them in
+		// batches, a row's otherwise (compiler plan 0056).
 		var batch []kind.EntityState
 		for part := range slices.Chunk(keys, 1000) {
 			got, err := kind.LoadMany(ctx, src, tenant, a, part)
