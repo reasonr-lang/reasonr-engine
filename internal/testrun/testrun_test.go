@@ -3,6 +3,8 @@ package testrun
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -27,7 +29,7 @@ func load(t testing.TB, dir, tenant string) *reasonr.Model {
 // tenant, and execution is deterministic.
 func TestExamples(t *testing.T) {
 	for _, c := range []struct{ dir, tenant string }{
-		{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"machines", ""}, {"zones", ""}, {"history", ""}, {"scopes", ""}, {"filters", ""}, {"traits", ""}, {"rolenotes", ""}, {"aclqueries", ""}, {"externals", ""}, {"roles", ""}, {"totals", ""}, {"textsearch", ""}, {"rolescopes", ""}, {"files", ""}, {"natives", ""}, {"sorts", ""}, {"stdroles", ""}, {"fanout", ""}, {"aclroles", ""}, {"meanwhile", ""}, {"timerprepare", ""}, {"analytics", ""},
+		{"taxi", ""}, {"taxi", "acme"}, {"bank", ""}, {"machines", ""}, {"zones", ""}, {"history", ""}, {"scopes", ""}, {"filters", ""}, {"traits", ""}, {"rolenotes", ""}, {"aclqueries", ""}, {"externals", ""}, {"roles", ""}, {"totals", ""}, {"textsearch", ""}, {"rolescopes", ""}, {"files", ""}, {"natives", ""}, {"sorts", ""}, {"stdroles", ""}, {"fanout", ""}, {"aclroles", ""}, {"meanwhile", ""}, {"timerprepare", ""}, {"analytics", ""}, {"extensions", ""}, {"extensions", "acme"},
 	} {
 		m := load(t, testmodels.Dir(c.dir), c.tenant)
 		rep, err := Run(context.Background(), m, Options{CheckDeterminism: true})
@@ -193,5 +195,140 @@ func TestInvariantCoverage(t *testing.T) {
 	want := []string{"error Counter.notPositive: @invariant, but a test gets it"}
 	if !slices.Equal(rep.UncoveredMembers, want) {
 		t.Errorf("uncovered %v, expected %v", rep.UncoveredMembers, want)
+	}
+}
+
+// TestExcluded: the base tests an extension excludes are listed with their
+// reasons; with --compare they run, and their failures do not fail the
+// run (compiler plan 0068).
+func TestExcluded(t *testing.T) {
+	dir := filepath.Join("testdata", "excluded")
+	m := load(t, dir, "acme")
+	rep, err := Run(context.Background(), m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 1 || rep.Failed() != 0 || len(rep.Excluded) != 2 {
+		t.Fatalf("tests %d, failed %d, excluded %+v", len(rep.Tests), rep.Failed(), rep.Excluded)
+	}
+	for _, x := range rep.Excluded {
+		if x.Result != nil || x.Extension != "acme" || !strings.Contains(x.At, "extensions/acme/order.rr:") {
+			t.Errorf("excluded: %+v", x)
+		}
+	}
+	cm, err := reasonr.Build(dir, reasonr.Options{Extension: "acme", Test: true, Compare: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err = Run(context.Background(), cm, Options{compare: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 1 || rep.Failed() != 0 || len(rep.Excluded) != 2 {
+		t.Fatalf("compare: tests %d, failed %d, excluded %d", len(rep.Tests), rep.Failed(), len(rep.Excluded))
+	}
+	got := map[string]bool{}
+	for _, x := range rep.Excluded {
+		got[x.Name] = x.Result != nil && x.Result.Passed()
+	}
+	if got["A large order is placed"] || !got["A small order is placed"] {
+		t.Errorf("compare: %v", got)
+	}
+	var b bytes.Buffer
+	rep.Module = "excluded"
+	if err := WriteText(&b, rep, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--- EXCLUDED: A large order is placed (acme: acme limits an order to 1000, ", "; with the extension it fails", "; with the extension it passes", "tests: 1, excluded: 2"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in:\n%s", want, b.String())
+		}
+	}
+}
+
+// TestNotRun: a driver with no stand leaves its tests not run, with the
+// reason, instead of failing the run.
+func TestNotRun(t *testing.T) {
+	m := load(t, filepath.Join("testdata", "excluded"), "")
+	stand := Driver{Name: "web", New: func(context.Context, int) (reasonr.Driver, func(), error) {
+		return nil, nil, fmt.Errorf("chromium: %w", ErrNoStand)
+	}}
+	rep, err := Run(context.Background(), m, Options{Drivers: []Driver{{Name: "memory"}, stand}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 3 || rep.Failed() != 0 || len(rep.NotRun) != 3 || rep.NotRun[0].Driver != "web" {
+		t.Fatalf("tests %d, failed %d, not run %+v", len(rep.Tests), rep.Failed(), rep.NotRun)
+	}
+	rep, err = Run(context.Background(), m, Options{Unavailable: map[string]string{"mobile": "no emulator"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tests) != 0 || len(rep.NotRun) != 3 || rep.NotRun[0].Reason != "no emulator" {
+		t.Fatalf("tests %d, not run %+v", len(rep.Tests), rep.NotRun)
+	}
+}
+
+// TestModelFileRun: reasonrd test runs the tests of a test model file
+// without the sources; a failed test shows its scenario in words, and the
+// excluded base tests run only with --compare (compiler plan 0068).
+func TestModelFileRun(t *testing.T) {
+	write := func(dir, ext string) string {
+		m, err := reasonr.Build(dir, reasonr.Options{Extension: ext, Test: true, Compare: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := m.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "model.rrm")
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	var out, errOut bytes.Buffer
+	broken := write(filepath.Join("testdata", "broken"), "")
+	if code := Command([]string{broken}, &out, &errOut, Env{}); code != 1 {
+		t.Fatalf("broken: exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "--- FAIL: ") || !strings.Contains(out.String(), "    | ") {
+		t.Errorf("no scenario in words in:\n%s", out.String())
+	}
+	acme := write(filepath.Join("testdata", "excluded"), "acme")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{acme}, "tests: 1, excluded: 2"},
+		{[]string{"--compare", acme}, "; with the extension it fails"},
+	} {
+		out.Reset()
+		errOut.Reset()
+		if code := Command(c.args, &out, &errOut, Env{}); code != 0 {
+			t.Fatalf("%v: exit %d\n%s%s", c.args, code, out.String(), errOut.String())
+		}
+		if !strings.Contains(out.String(), c.want) {
+			t.Errorf("%v: no %q in:\n%s", c.args, c.want, out.String())
+		}
+	}
+}
+
+// TestContracts: reasonrd test --contracts runs each consumer's contract
+// tests against the base, not the base's own (compiler plan 0068).
+func TestContracts(t *testing.T) {
+	dir := t.TempDir()
+	src := testmodels.Dir("extensions")
+	var out, errOut bytes.Buffer
+	if code := reasonr.Command([]string{"build", "--contract", "--extension", "acme", "-o", filepath.Join(dir, "acme.contract"), src}, &out, &errOut); code != 0 {
+		t.Fatalf("build --contract: %d %s", code, errOut.String())
+	}
+	out.Reset()
+	if code := Command([]string{"--contracts", dir, src}, &out, &errOut, Env{}); code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "[contract-acme]\ttests: 1") {
+		t.Errorf("not the contract's test alone:\n%s", out.String())
 	}
 }

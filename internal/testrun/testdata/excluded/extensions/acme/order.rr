@@ -1,0 +1,10 @@
+extend Order
+  ## acme limits an order
+  on placed
+    if amount > 1000
+      tooLarge()
+
+  error tooLarge
+
+exclude(test: "A large order is placed", reason: "acme limits an order to 1000")
+exclude(test: "A small order is placed", reason: "kept to see it pass")

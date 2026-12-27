@@ -1,0 +1,19 @@
+extend Application
+  score int?
+
+  ## A recruiter scores the candidate from 1 to 10
+  @mcp("A recruiter scores the candidate")
+  command(recruiter) Rate(points int)
+    scored(points: points)
+
+  event scored(points int)
+    score = points
+
+  ## Only the candidates scored at least this
+  @sorts(score: [desc(score)])
+  in Board(minScore int?)
+    .where(score >= minScore?)
+    .select(score)
+
+extend Applications.columns
+  score

@@ -51,6 +51,14 @@ type ImportedEvent struct {
 	Args  reasonr.Value
 	At    time.Time
 	Seq   int
+	// By is who made it in the source; Moved when the import brought it;
+	// Reconstructed — a fact the source kept only as a state; Start — the
+	// start entry of a record without history, no event (compiler plan
+	// 0068).
+	By            string
+	Moved         time.Time
+	Reconstructed bool
+	Start         bool
 }
 
 // EventsConsumer is the effect stream consumer that writes the event store:
@@ -92,7 +100,7 @@ func HistoryPage(recs []port.EventRecord, size int) ([]reasonr.HistoryEntry, str
 		if err != nil {
 			return nil, "", fmt.Errorf("history: %s.%s: %w", r.Type, r.Name, err)
 		}
-		out[i] = reasonr.HistoryEntry{Event: r.Name, At: r.At, Args: args, By: r.By}
+		out[i] = reasonr.HistoryEntry{Event: r.Name, At: r.At, Args: args, By: r.By, Moved: r.Moved, Reconstructed: r.Reconstructed}
 	}
 	return out, next, nil
 }

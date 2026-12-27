@@ -654,7 +654,7 @@ func (k *Kernel) changed(ctx context.Context, tenant port.Tenant, s *reasonr.Sch
 	// The keys of the records written, after the types (compiler plan
 	// 0058): the instances' entity caches drop just those; a unit of many
 	// sends its types only.
-	if n := len(out.Work.Entities); port.ChangeKeys.Enabled() && n > 0 && n <= port.MaxChangeKeys {
+	if n := len(out.Work.Entities); n > 0 && n <= port.MaxChangeKeys {
 		types := make([]string, 0, len(vals)-1)
 		for _, v := range vals[1:] {
 			types = append(types, a.Text(v))

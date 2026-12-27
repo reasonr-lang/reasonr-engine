@@ -44,11 +44,11 @@ func (s *Store) Load(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, 
 }
 
 // LoadMany loads records by identifier (kind.BatchReader, compiler plan
-// 0056): with port.LoadRows on and a store that is a port.RowBatchReader, a
-// round trip per type and thousand rows; otherwise one by one.
+// 0056): with a store that is a port.RowBatchReader, a round trip per type
+// and thousand rows; otherwise one by one.
 func (s *Store) LoadMany(ctx context.Context, tenant port.Tenant, a *reasonr.Arena, keys []kind.EntityState) ([]kind.EntityState, error) {
 	br, ok := s.db.(port.RowBatchReader)
-	if !ok || !port.LoadRows.Enabled() {
+	if !ok {
 		return kind.LoadEach(ctx, s, tenant, a, keys)
 	}
 	m, err := s.model(tenant)

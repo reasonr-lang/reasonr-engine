@@ -1,0 +1,4 @@
+extend ApplicationPage
+  hide(Offer)
+  move(reason, before: candidate)
+  label(Reject, "Reject with a reason")

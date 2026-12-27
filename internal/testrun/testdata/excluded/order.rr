@@ -1,0 +1,26 @@
+role clerk
+
+value OrderCard
+  total int
+
+aggregate Order
+  id uuid
+  total int
+
+  @create
+  @mcp(hidden)
+  command(clerk) Place(amount int)
+    placed(amount: amount)
+
+  event placed(amount int)
+    total = amount
+
+  error notFound
+
+  @mcp(hidden)
+  query(clerk) Card(orderId Order.Id) OrderCard
+    let o = [orderId]
+    if o == none
+      notFound()
+      return
+    return OrderCard(total: o.total)

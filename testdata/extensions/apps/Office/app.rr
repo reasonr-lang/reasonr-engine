@@ -1,0 +1,4 @@
+@title("Office") @language(en)
+app(recruiter, manager) Office
+  Menu
+    Applications

@@ -206,6 +206,12 @@ type exportEvent struct {
 	ID    json.RawMessage `json:"id"`
 	Args  json.RawMessage `json:"args"`
 	At    time.Time       `json:"at"`
+	// By is who made it; Moved when an import brought it from another
+	// system; Reconstructed — a fact the source kept only as a state
+	// (compiler plan 0068). An import from such a system writes them.
+	By            string     `json:"by,omitempty"`
+	Moved         *time.Time `json:"moved,omitempty"`
+	Reconstructed bool       `json:"reconstructed,omitempty"`
 }
 
 // exportHistory writes the tenant's history; no history store — none.
@@ -221,7 +227,12 @@ func exportHistory(ctx context.Context, store any, tenant port.Tenant, enc *json
 			args = json.RawMessage("{}")
 		}
 		n++
-		return enc.Encode(exportEvent{Event: r.Type + "." + r.Name, ID: r.ID, Args: args, At: r.At.UTC()})
+		line := exportEvent{Event: r.Type + "." + r.Name, ID: r.ID, Args: args, At: r.At.UTC(), By: r.By, Reconstructed: r.Reconstructed}
+		if !r.Moved.IsZero() {
+			m := r.Moved.UTC()
+			line.Moved = &m
+		}
+		return enc.Encode(line)
 	})
 	return n, err
 }
@@ -239,6 +250,17 @@ func historyLine(vals *codecs.Values, byName map[string]*reasonr.TypeInfo, a *re
 	ti := byName[line.Event[:i]]
 	if ti == nil {
 		return kind.ImportedEvent{}, fmt.Errorf("the model has no %s", line.Event[:i])
+	}
+	var moved time.Time
+	if line.Moved != nil {
+		moved = line.Moved.UTC()
+	}
+	if line.Event[i+1:] == reasonr.MovedEvent {
+		id, err := vals.Decode(a, idType(ti.Ref), line.ID)
+		if err != nil {
+			return kind.ImportedEvent{}, fmt.Errorf("%s: the id: %w", line.Event, err)
+		}
+		return kind.ImportedEvent{Type: ti.Ref, ID: id, At: line.At.UTC(), Moved: moved, Start: true}, nil
 	}
 	ref := -1
 	for j := range ti.Methods {
@@ -263,7 +285,8 @@ func historyLine(vals *codecs.Values, byName map[string]*reasonr.TypeInfo, a *re
 	if line.At.IsZero() {
 		return kind.ImportedEvent{}, fmt.Errorf("%s: an event has its time (at)", line.Event)
 	}
-	return kind.ImportedEvent{Type: ti.Ref, ID: id, Event: reasonr.MethodRef(ref), Args: args.Value(), At: line.At.UTC()}, nil
+	return kind.ImportedEvent{Type: ti.Ref, ID: id, Event: reasonr.MethodRef(ref), Args: args.Value(), At: line.At.UTC(),
+		By: line.By, Moved: moved, Reconstructed: line.Reconstructed}, nil
 }
 
 // importHistory archives the events in the order of time, numbered from 1.
@@ -276,8 +299,12 @@ func importHistory(ctx context.Context, store any, tenant port.Tenant, a *reason
 		return errors.New("the history store (events:, else the main store) takes no imported history")
 	}
 	sort.SliceStable(events, func(i, j int) bool { return events[i].At.Before(events[j].At) })
+	now := time.Now().UTC()
 	for i := range events {
 		events[i].Seq = i + 1
+		if events[i].Moved.IsZero() {
+			events[i].Moved = now // the time it was moved in (compiler plan 0068)
+		}
 	}
 	return h.ImportHistory(ctx, tenant, a, events)
 }

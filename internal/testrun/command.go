@@ -84,6 +84,9 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	benchTime := fl.Duration("bench-time", time.Second, "--bench: how long each test's step runs")
 	benchBase := fl.String("baseline", "", "--bench: a previous --format json report: a step 20 % slower fails")
 	cpuProfile := fl.String("cpuprofile", "", "a CPU profile of the run, for go tool pprof")
+	upgrade := fl.String("upgrade", "", "a new package of the base (compiler plan 0068): run a customer's project's tests on its base and on the new one, and list the tests whose result changes")
+	contracts := fl.String("contracts", "", "run the consumers' contracts in this directory (*.contract, compiler plan 0068) against the base instead of the module's tests: each consumer's contract tests, and the surface items it uses that the base no longer has")
+	compare := fl.Bool("compare", false, "run the base tests an extension excludes too and show their results beside the others; their failures do not fail the run")
 	if env.Web != nil {
 		env.Web.Flags(fl)
 	}
@@ -160,7 +163,7 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	if slices.Contains(drivers, "mobile") {
 		defer env.Mobile.Close()
 	}
-	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov, Execution: exec}
+	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov, Execution: exec, compare: *compare}
 	if *runRe != "" {
 		re, err := regexp.Compile(*runRe)
 		if err != nil {
@@ -187,6 +190,26 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	var reports []*Report
 	for _, arg := range args {
+		if m, ok := modelFile(arg); ok {
+			// A test model file (reasonr build --test -o): its tests
+			// without the sources (compiler plan 0068).
+			rep, c := runFile(ctx, m, arg, drivers, *serverURL, *cfgPath, *uiBuild, *ext, opts, env, stderr)
+			if c == 2 {
+				return 2
+			}
+			code = max(code, c)
+			if rep == nil {
+				continue
+			}
+			if *format == "text" {
+				if err := WriteText(stdout, rep, *verbose); err != nil {
+					fmt.Fprintf(stderr, "reasonr: %v\n", err)
+					return 2
+				}
+			}
+			reports = append(reports, rep)
+			continue
+		}
 		dirs, only, err := target(arg)
 		if err != nil {
 			fmt.Fprintf(stderr, "reasonr: %v\n", err)
@@ -198,6 +221,24 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 			if err != nil {
 				fmt.Fprintf(stderr, "reasonr: %v\n", err)
 				return 2
+			}
+			ext := *ext
+			if *contracts != "" {
+				names, problems, err := mod.AddContracts(*contracts)
+				if err != nil {
+					fmt.Fprintf(stderr, "reasonr: --contracts: %v\n", err)
+					return 2
+				}
+				for _, p := range problems {
+					fmt.Fprintln(stdout, p)
+				}
+				if len(problems) > 0 {
+					code = 1
+				}
+				if len(names) == 0 {
+					continue
+				}
+				ext = strings.Join(names, ",")
 			}
 			url, stop := *serverURL, func() string { return "" }
 			if remote && url == "" {
@@ -220,7 +261,34 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 					writeImpact(stdout, imp, web)
 				}
 			}
-			reps, c := runModule(ctx, mod, dir, drivers, url, *ext, only, selectFor, opts, env, stderr)
+			if *upgrade != "" {
+				// The project's tests on its base, then on the new one.
+				before, c := runModule(ctx, mod, dir, drivers, url, ext, only, selectFor, opts, env, io.Discard)
+				if c == 2 {
+					return 2
+				}
+				if mod, err = reasonr.LoadWithPackage(dir, *upgrade); err != nil {
+					fmt.Fprintf(stderr, "reasonr: --upgrade: %v\n", err)
+					return 2
+				}
+				reps, c := runModule(ctx, mod, dir, drivers, url, ext, only, selectFor, opts, env, stderr)
+				code = max(code, c)
+				for _, rep := range reps {
+					if *format == "text" {
+						_ = WriteText(stdout, rep, *verbose)
+					}
+				}
+				changed := Changes(before, reps)
+				if *format == "text" {
+					fmt.Fprintf(stdout, "on %s: %d tests change their result\n", *upgrade, len(changed))
+					for _, ch := range changed {
+						fmt.Fprintf(stdout, "    %s\n", ch)
+					}
+				}
+				reports = append(reports, reps...)
+				continue
+			}
+			reps, c := runModule(ctx, mod, dir, drivers, url, ext, only, selectFor, opts, env, stderr)
 			if log := stop(); c == 2 && log != "" {
 				fmt.Fprintf(stderr, "server log:\n%s", log)
 			}
@@ -363,7 +431,7 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 	code := 0
 	var reports []*Report
 	for _, t := range Select(mod, ext) {
-		m, err := mod.Build(reasonr.Options{Extension: t, Test: true})
+		m, err := mod.Build(reasonr.Options{Extension: t, Test: true, Compare: opts.compare})
 		var errs *reasonr.Errors
 		if errors.As(err, &errs) {
 			// Model errors go to stderr: the tests do not run.
@@ -385,9 +453,19 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		if selectFor != nil {
 			runOpts.Select = selectFor(t)
 		}
+		if strings.HasPrefix(t, "contract-") {
+			// A consumer's contract (compiler plan 0068): its tests, not
+			// the base's.
+			runOpts.Select = map[string]bool{}
+			for _, sc := range m.Scenarios() {
+				if strings.Contains(filepath.ToSlash(sc.File), "/extensions/"+t+"/") {
+					runOpts.Select[sc.Name] = true
+				}
+			}
+		}
 		var finish []func(*Report)
 		var code2 bool
-		runOpts.Drivers, finish, code2 = modelDrivers(ctx, m, model, drivers, url, env, stderr, dir)
+		runOpts.Drivers, runOpts.Unavailable, finish, code2 = modelDrivers(ctx, m, model, drivers, url, env, stderr, dir)
 		if code2 {
 			return nil, 2
 		}
@@ -403,7 +481,7 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		if !opts.Coverage.UI {
 			rep.Uncovered = nil
 		}
-		if only != nil && len(rep.Tests) == 0 {
+		if only != nil && len(rep.Tests) == 0 && len(rep.Excluded) == 0 && len(rep.NotRun) == 0 {
 			continue // this model does not have the chosen test
 		}
 		if rep.Failed() > 0 {
@@ -412,6 +490,113 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		reports = append(reports, rep)
 	}
 	return reports, code
+}
+
+// Changes are the tests whose result differs between two runs of the same
+// models: "acme: name: passed → failed", sorted.
+func Changes(before, after []*Report) []string {
+	status := func(reps []*Report) map[string]string {
+		out := map[string]string{}
+		for _, r := range reps {
+			for i := range r.Tests {
+				st := "passed"
+				if !r.Tests[i].Passed() {
+					st = "failed"
+				}
+				out[cmp.Or(r.Extension, Base)+": "+r.Tests[i].Name] = st
+			}
+			for _, x := range r.Excluded {
+				st := "excluded"
+				if x.Result != nil {
+					st = "excluded and passes"
+					if !x.Result.Passed() {
+						st = "excluded and fails"
+					}
+				}
+				out[cmp.Or(r.Extension, Base)+": "+x.Name] = st
+			}
+		}
+		return out
+	}
+	b, a := status(before), status(after)
+	var out []string
+	for name, was := range b {
+		now, ok := a[name]
+		switch {
+		case !ok:
+			out = append(out, name+": "+was+" → gone")
+		case now != was:
+			out = append(out, name+": "+was+" → "+now)
+		}
+	}
+	for name, now := range a {
+		if _, ok := b[name]; !ok {
+			out = append(out, name+": new, "+now)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// modelFile opens arg when it is a model file (reasonr build -o): a file
+// that is not a *.rr file.
+func modelFile(arg string) (*reasonr.Model, bool) {
+	info, err := os.Stat(arg)
+	if err != nil || info.IsDir() || strings.HasSuffix(arg, ".rr") {
+		return nil, false
+	}
+	m, err := reasonr.Open(arg)
+	return m, err == nil
+}
+
+// runFile runs the tests of the test model file m at path: on the memory
+// driver, or on a server of the file (--url, or one in process).
+func runFile(ctx context.Context, m *reasonr.Model, path string, drivers []string, url, cfg, ui, ext string,
+	opts Options, env Env, stderr io.Writer) (*Report, int) {
+	model := cmp.Or(m.Extension(), Base)
+	if !m.Test() {
+		fmt.Fprintf(stderr, "reasonr: %s is a production model: build the test model (reasonr build --test -o)\n", path)
+		return nil, 2
+	}
+	if ext != "" && ext != model {
+		fmt.Fprintf(stderr, "reasonr: %s holds model %s, not %s\n", path, model, ext)
+		return nil, 2
+	}
+	if err := m.SetExecution(opts.Execution); err != nil {
+		fmt.Fprintf(stderr, "reasonr: --execution: %v\n", err)
+		return nil, 2
+	}
+	stop := func() string { return "" }
+	if slices.ContainsFunc(drivers, func(d string) bool { return d != "memory" }) && url == "" {
+		var err error
+		if url, stop, err = env.Serve(ctx, path, cfg, ui); err != nil {
+			fmt.Fprintf(stderr, "reasonr: %s: test mode server: %v\n", path, err)
+			return nil, 2
+		}
+	}
+	defer stop()
+	var finish []func(*Report)
+	var failed bool
+	opts.Drivers, opts.Unavailable, finish, failed = modelDrivers(ctx, m, model, drivers, url, env, stderr, path)
+	if failed {
+		return nil, 2
+	}
+	rep, err := Run(ctx, m, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "reasonr: %s: %v\n", path, err)
+		return nil, 2
+	}
+	rep.Module = path
+	for _, f := range finish {
+		f(rep)
+	}
+	if !opts.Coverage.UI {
+		rep.Uncovered = nil
+	}
+	if rep.Failed() > 0 {
+		return rep, 1
+	}
+	return rep, 0
 }
 
 // loadImpact is the test selection of the module dir: from the report file
@@ -449,10 +634,11 @@ func writeImpact(w io.Writer, imp *reasonr.ImpactReport, web bool) {
 }
 
 // modelDrivers prepares the run drivers of the model m (model is base or
-// an extension) on the server url; finish completes the UI drivers with
-// the report; failed — a fault (the message is printed).
+// an extension) on the server url; unavailable are the drivers with no
+// stand and why; finish completes the UI drivers with the report; failed —
+// a fault (the message is printed).
 func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers []string, url string,
-	env Env, stderr io.Writer, dir string) (out []Driver, finish []func(*Report), failed bool) {
+	env Env, stderr io.Writer, dir string) (out []Driver, unavailable map[string]string, finish []func(*Report), failed bool) {
 	for _, name := range drivers {
 		switch name {
 		case "memory":
@@ -474,7 +660,7 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 			runs, err := env.Manual.Model(ctx, m, model, url, api)
 			if err != nil {
 				fmt.Fprintf(stderr, "reasonr: %s: %v\n", dir, err)
-				return nil, nil, true
+				return nil, nil, nil, true
 			}
 			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs, Pick: runs.Pick})
 		case "web", "mobile", "desktop":
@@ -487,9 +673,16 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 				ui = env.Desktop
 			}
 			runs, err := ui.Model(ctx, m, model, url, api)
+			if noStand(err) {
+				if unavailable == nil {
+					unavailable = map[string]string{}
+				}
+				unavailable[name] = err.Error()
+				continue
+			}
 			if err != nil {
 				fmt.Fprintf(stderr, "reasonr: %s: %v\n", dir, err)
-				return nil, nil, true
+				return nil, nil, nil, true
 			}
 			out = append(out, Driver{Name: name, New: runs.New, Runs: runs.Runs, Pick: runs.Pick, Reruns: runs.Reruns})
 			finish = append(finish, func(rep *Report) {
@@ -499,7 +692,7 @@ func modelDrivers(ctx context.Context, m *reasonr.Model, model string, drivers [
 			})
 		}
 	}
-	return out, finish, false
+	return out, unavailable, finish, false
 }
 
 // Base is the base model in --extension and in reports.
@@ -515,7 +708,7 @@ func Select(mod *reasonr.Module, ext string) []string {
 	case Base:
 		return []string{""}
 	}
-	return []string{ext}
+	return strings.Split(ext, ",")
 }
 
 // benchCommand is reasonrd test --bench (RunBench).

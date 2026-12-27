@@ -27,17 +27,23 @@ func (s *Store) ImportHistory(ctx context.Context, tenant port.Tenant, a *reason
 	recs := make([]port.EventRecord, 0, len(events))
 	for _, ev := range events {
 		ti := m.s.Type(ev.Type)
-		mi := &ti.Methods[ev.Event]
 		id, err := m.json.Append(nil, a, storekit.IDType(ev.Type), ev.ID)
 		if err != nil {
 			return err
 		}
+		if ev.Start {
+			// A record without its history: the start entry (compiler plan 0068).
+			recs = append(recs, port.EventRecord{Tenant: tenant, Seq: ev.Seq, Type: ti.Name, ID: id,
+				Name: reasonr.MovedEvent, Args: []byte("{}"), At: ev.At, Moved: ev.Moved, Reconstructed: true})
+			continue
+		}
+		mi := &ti.Methods[ev.Event]
 		args, err := m.json.AppendFields(nil, a, mi.Params, impersonal(a, mi.Params, ev.Args))
 		if err != nil {
 			return err
 		}
 		recs = append(recs, port.EventRecord{Tenant: tenant, Seq: ev.Seq, Type: ti.Name, ID: id,
-			Name: mi.Name, Args: args, At: ev.At})
+			Name: mi.Name, Args: args, At: ev.At, By: ev.By, Moved: ev.Moved, Reconstructed: ev.Reconstructed})
 	}
 	return ar.ArchiveEvents(ctx, recs)
 }

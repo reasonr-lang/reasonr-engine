@@ -3,8 +3,6 @@ package port
 import (
 	"context"
 	"time"
-
-	"github.com/reasonr-lang/reasonr-engine/port/flags"
 )
 
 // The store ports of adapters (plan 0021, decision 5): a store writes,
@@ -312,12 +310,6 @@ func ScalarKey(s Scalar) any {
 	return s
 }
 
-// LoadRows switches the engine to RowBatchReader where a store has it.
-var LoadRows = flags.Declare(&flags.Flag{
-	Name: "port.loadRows", Owner: "reasonr-engine", Since: "0.7.11", On: "0.8.0", Remove: "0.8.2",
-	Doc: "Load a batch of rows in one round trip (port.RowBatchReader) where the engine reads many rows by identifier",
-})
-
 // RowStore is the main transactional row store.
 type RowStore interface {
 	RowReader
@@ -424,6 +416,11 @@ type EventRecord struct {
 	// By is who made the event's unit of work (compiler plan 0049); "" —
 	// not kept.
 	By string
+	// Moved is when an import brought an archived event from another
+	// system; Reconstructed — the import made it of a fact the source kept
+	// only as a state (compiler plan 0068).
+	Moved         time.Time
+	Reconstructed bool
 }
 
 // CallRecord is a unit of work's call in the call journal (compiler plan

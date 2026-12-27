@@ -1,0 +1,10 @@
+let c1 = new Application.Id
+
+test "A refusal raises rejected and sends the letter"
+  given
+    [c1].Apply(name: "Emma").as(recruiter)
+  when
+    [c1].RejectFromHris(why: salary).as(sync)
+  then
+    notification(rejectionLetter(applicationId: c1), to: role(recruiter))
+    Application.Card(applicationId: c1).as(recruiter).matches(stage: rejected)

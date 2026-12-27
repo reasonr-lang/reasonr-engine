@@ -1,0 +1,107 @@
+role recruiter
+role manager
+role sync
+
+enum Stage
+  applied
+  interviewed
+  offered
+  rejected
+
+enum RejectReason
+  skills
+  salary
+  noShow
+
+value ApplicationCard
+  candidate string
+  stage Stage
+  reason RejectReason?
+
+value ApplicationRow
+  applicationId Application.Id
+  candidate string
+  stage Stage
+
+## A candidate's application from the first contact to an offer or a refusal
+aggregate Application
+  id uuid
+  candidate string
+  stage Stage
+  reason RejectReason?
+  rejectedAt timestamp?
+
+  machine(stage, [
+    applied: [interviewed, rejected],
+    interviewed: [offered, rejected],
+  ])
+  ## An application nobody interviewed in 30 days is refused
+  timeout(applied, after: 30d, run: expire())
+
+  index byStage(stage, candidate)
+  index byName(candidate)
+
+  @create
+  command(recruiter) Apply(name string)
+    applied(name: name)
+
+  @when(applied)
+  command(recruiter) Interview()
+    interviewed()
+
+  ## A recruiter refuses the candidate; the candidate gets a letter
+  @when(applied, interviewed)
+  command(recruiter, manager) Reject(why RejectReason)
+    refuse(why: why)
+
+  ## An external system refuses the candidate
+  @when(applied, interviewed)
+  command(sync) RejectFromHris(why RejectReason)
+    refuse(why: why)
+
+  command expire()
+    refuse(why: noShow)
+
+  ## The one refusal every channel goes through
+  command refuse(why RejectReason)
+    rejected(why: why, at: now)
+    rejectionLetter(applicationId: id, to: role(recruiter))
+
+  @when(interviewed)
+  command(recruiter) Offer()
+    offered()
+
+  event applied(name string)
+    candidate = name
+    stage = applied
+
+  event interviewed()
+    stage = interviewed
+
+  event rejected(why RejectReason, at timestamp)
+    stage = rejected
+    reason = why
+    rejectedAt = at
+
+  event offered()
+    stage = offered
+
+  notification rejectionLetter(applicationId Application.Id)
+
+  error notFound
+
+  query(recruiter, manager) Card(applicationId Application.Id) ApplicationCard
+    let a = [applicationId]
+    if a == none
+      notFound()
+      return
+    return ApplicationCard(candidate: a.candidate, stage: a.stage, reason: a.reason)
+
+  ## The applications, by the candidate's name
+  @sorts(byName: [candidate], byStage: [stage, candidate])
+  query(recruiter, manager) Board(withStage Stage?, order ApplicationBoardSort?, pageReq PageRequest) page<ApplicationRow>
+    return [Application]
+      .where(stage == withStage?)
+      .sort(order)
+      .page(pageReq)
+      .select(ApplicationRow(applicationId: id, candidate: candidate, stage: stage))

@@ -138,6 +138,8 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return exportCommand(ctx, args, stdout, stderr)
 	case "import":
 		return importCommand(ctx, args, stdout, stderr)
+	case "upgrade":
+		return upgradeCommand(ctx, args, stdout, stderr)
 	case "verify":
 		return verifyCommand(ctx, args, stdout, stderr)
 	case "analytics":
@@ -169,7 +171,7 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, ready
 		return run(ctx, args, stdout, stderr)
 	}
 	names := append([]string{"serve", "dev", "migrate", "test", "check", "openapi", "topics",
-		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "verify", "analytics rebuild", "tenant move", "context move", "replay", "entity correct", "query", "call", "debug", "usage report", "push keys", "flags"}, commandNames()...)
+		"sensitive rotate", "sensitive replay", "feature", "api usage", "mcp", "demo", "perf", "test-worker", "export", "import", "upgrade trial", "verify", "analytics rebuild", "tenant move", "context move", "replay", "entity correct", "query", "call", "debug", "usage report", "push keys", "flags"}, commandNames()...)
 	fmt.Fprintf(stderr, "reasonrd: unknown command %q (%s)\n", cmd, strings.Join(names, ", "))
 	return 2
 }
@@ -226,7 +228,7 @@ func newCommon(name string, stderr io.Writer) *common {
 	fs.SetOutput(stderr)
 	return &common{fs: fs,
 		cfgPath:  fs.String("config", "", "the engine configuration engine.yaml (by default everything is in memory, HTTP on :8080)"),
-		modelDir: fs.String("model", "", "the model module directory"),
+		modelDir: fs.String("model", "", "the model module directory, a model file (reasonr build -o), or model files comma-separated: the base's and its customers' extensions', one per model the tenants name"),
 	}
 }
 
@@ -782,6 +784,13 @@ func realSystems(cfg *config.Config) []string {
 // of external systems but those of the real systems, otherwise the
 // production one.
 func loadModels(dir string, tenants map[string]string, test bool, real []string, stderr io.Writer) (*reasonr.Module, *kernel.Programs, []*modelInfo, error) {
+	if strings.Contains(dir, ",") {
+		// Several model files (compiler plan 0068): the base's and its
+		// customers' extensions' — each built against the base's package —,
+		// a program per tenant by the model it names.
+		programs, models, err := openModels(strings.Split(dir, ","), tenants, test)
+		return nil, programs, models, err
+	}
 	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
 		programs, models, err := openModel(dir, tenants, test)
 		return nil, programs, models, err
@@ -933,6 +942,46 @@ func openModel(path string, tenants map[string]string, test bool) (*kernel.Progr
 	}
 	sort.Slice(mi.tenants, func(i, j int) bool { return mi.tenants[i] < mi.tenants[j] })
 	return programs, []*modelInfo{mi}, nil
+}
+
+// openModels opens model files, each one model, and gives each data tenant
+// the one it names.
+func openModels(paths []string, tenants map[string]string, test bool) (*kernel.Programs, []*modelInfo, error) {
+	byName := map[string]*modelInfo{}
+	var models []*modelInfo
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		m, err := reasonr.Open(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if m.Test() != test {
+			return nil, nil, fmt.Errorf("%s: the engine needs a %s model", path, map[bool]string{true: "test", false: "production"}[test])
+		}
+		name := cmp.Or(m.Extension(), "base")
+		if byName[name] != nil {
+			return nil, nil, fmt.Errorf("%s: model %s is given twice", path, name)
+		}
+		if err := linkedNatives(m.Schema()); err != nil {
+			return nil, nil, err
+		}
+		mi := &modelInfo{name: name, model: m}
+		byName[name] = mi
+		models = append(models, mi)
+	}
+	programs := kernel.NewPrograms()
+	for tenant, model := range tenants {
+		mi := byName[model]
+		if mi == nil {
+			return nil, nil, fmt.Errorf("tenant %s needs model %s, which no model file holds", tenant, model)
+		}
+		mi.tenants = append(mi.tenants, port.Tenant(tenant))
+		programs.Set(port.Tenant(tenant), mi.model)
+	}
+	for _, mi := range models {
+		sort.Slice(mi.tenants, func(i, j int) bool { return mi.tenants[i] < mi.tenants[j] })
+	}
+	return programs, models, nil
 }
 
 // linkedNatives checks at start that every native function the model

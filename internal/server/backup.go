@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -324,6 +325,9 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 		return err
 	}
 	first := true
+	var exported time.Time           // the export's time: a start entry's
+	var entities []importedEntity    // the records, for their start entries
+	withHistory := map[string]bool{} // the records whose events came, Type\x00id
 	for line := 1; sc2.Scan(); line++ {
 		raw := sc2.Bytes()
 		if first {
@@ -335,6 +339,7 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 			if h.Schema != schemaPrint(sc) {
 				return n, fmt.Errorf("the export's schema %s is not the model's %s: import with the model it was made with, then migrate", h.Schema, schemaPrint(sc))
 			}
+			exported = h.At
 			continue
 		}
 		var probe map[string]json.RawMessage
@@ -348,6 +353,7 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 				return n, fmt.Errorf("line %d: %w", line, err)
 			}
 			history = append(history, ev)
+			withHistory[sc.Type(ev.Type).Name+"\x00"+string(probe["id"])] = true
 			n[4]++
 		case probe["file"] != nil:
 			if err := importFile(ctx, t.Engine.Files, tenant, raw); err != nil {
@@ -379,6 +385,7 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 				return n, fmt.Errorf("line %d: %w", line, err)
 			}
 			batch = append(batch, kind.EntityState{Type: ti.Ref, ID: id, State: state, Version: e.Version})
+			entities = append(entities, importedEntity{ti, e.ID})
 			n[0]++
 			if len(batch) >= 500 {
 				if err := flush(); err != nil {
@@ -400,6 +407,21 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 	if err := flush(); err != nil {
 		return n, err
 	}
+	// A record that came without its history gets the start entry: its
+	// history before is the source system's (compiler plan 0068).
+	if _, ok := t.Engine.History.(kind.HistoryImporter); ok {
+		at := cmp.Or(exported, time.Now().UTC())
+		for _, e := range entities {
+			if withHistory[e.ti.Name+"\x00"+string(e.id)] {
+				continue
+			}
+			id, err := vals.Decode(ta, idType(e.ti.Ref), e.id)
+			if err != nil {
+				return n, err
+			}
+			history = append(history, kind.ImportedEvent{Type: e.ti.Ref, ID: id, At: at, Start: true})
+		}
+	}
 	if err := importHistory(ctx, t.Engine.History, tenant, ta, history); err != nil {
 		return n, fmt.Errorf("the history: %w", err)
 	}
@@ -412,6 +434,13 @@ func importTenant(ctx context.Context, t *tool, tenant port.Tenant, r io.Reader)
 		}
 	}
 	return n, nil
+}
+
+// importedEntity is a record an import loads: its type and its id as the
+// export writes it.
+type importedEntity struct {
+	ti *reasonr.TypeInfo
+	id json.RawMessage
 }
 
 func timerState(sc *reasonr.Schema, vals *codecs.Values, byName map[string]*reasonr.TypeInfo, a *reasonr.Arena, tm exportTimer) (kind.TimerState, error) {

@@ -11,6 +11,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 1,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -44,6 +45,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 12,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -80,6 +82,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 22,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -120,6 +123,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 32,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -185,6 +189,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 45,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -239,6 +244,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 56,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -279,6 +285,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 64,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -302,6 +309,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 74,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -344,6 +352,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 85,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -372,6 +381,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 96,
           "passed": false,
+          "status": "failed",
           "durationMs": 0,
           "failures": [
             {
@@ -419,6 +429,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 105,
           "passed": true,
+          "status": "passed",
           "durationMs": 0,
           "steps": [
             {
@@ -451,6 +462,7 @@
           "file": "testdata/broken/shop.test.rr",
           "line": 118,
           "passed": true,
+          "status": "passed",
           "durationMs": 0,
           "steps": [
             {
