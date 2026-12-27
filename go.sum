@@ -1,4 +1,4 @@
-github.com/reasonr-lang/reasonr-compiler v0.8.1 h1:R69taMl4RN1efVF7OIBOQ7t9U9LfY0g2vfKXeFLHxDA=
-github.com/reasonr-lang/reasonr-compiler v0.8.1/go.mod h1:G9ThrWDkikk8MEJiNjXkv0Vmyu1R8EsTS4Nb0iEZU3E=
-github.com/reasonr-lang/reasonr-engine/port v0.8.1 h1:k7lI2F0zi3wNsq81pcPaLSVkmeFk/dLmno4keGEUx8M=
-github.com/reasonr-lang/reasonr-engine/port v0.8.1/go.mod h1:Ngn/lvwS6oFU4aDaT2Lh0hIF7vocvRelQGr/LLQUbOg=
+github.com/reasonr-lang/reasonr-compiler v0.8.2 h1:akul/lpuhNOwtd8DNIUzvQ1xZyXnwSxMMSlU4/Bua24=
+github.com/reasonr-lang/reasonr-compiler v0.8.2/go.mod h1:G9ThrWDkikk8MEJiNjXkv0Vmyu1R8EsTS4Nb0iEZU3E=
+github.com/reasonr-lang/reasonr-engine/port v0.8.2 h1:Mzctye4p1jRRXhGXov8pQ+vr5t8uVB9xC6aRzIU1JHU=
+github.com/reasonr-lang/reasonr-engine/port v0.8.2/go.mod h1:Ngn/lvwS6oFU4aDaT2Lh0hIF7vocvRelQGr/LLQUbOg=
