@@ -40,6 +40,7 @@ type HTTPDriver struct {
 	after  string // the position of the last command
 	notes  int    // notifications read
 	reqs   int    // external requests read
+	events int    // events read
 	fakes  int    // errors of fake calls read
 	// mcp is the mcp driver (RFC §31.3.2): model commands and queries go as
 	// MCP tools (tools/call in POST /mcp), the rest as for api.
@@ -521,13 +522,17 @@ func (d *HTTPDriver) captured(ctx context.Context, st *reasonr.Step) error {
 			System, Request string
 			Args            json.RawMessage
 		}
+		Events []struct {
+			Type, Event string
+			ID, Args    json.RawMessage
+		}
 		FakeErrors []struct {
 			System, Entity, Command string
 			ID, Args                json.RawMessage
 			Errors                  []json.RawMessage
 		}
 	}
-	path := fmt.Sprintf("/_test/%s/captured?notifications=%d&requests=%d&fakeErrors=%d&after=%s", d.tenant, d.notes, d.reqs, d.fakes, d.after)
+	path := fmt.Sprintf("/_test/%s/captured?notifications=%d&requests=%d&events=%d&fakeErrors=%d&after=%s", d.tenant, d.notes, d.reqs, d.events, d.fakes, d.after)
 	if err := d.call(ctx, "GET", path, "", nil, http.StatusOK, &res); err != nil {
 		return err
 	}
@@ -539,6 +544,7 @@ func (d *HTTPDriver) captured(ctx context.Context, st *reasonr.Step) error {
 	}
 	d.notes += len(res.Notifications)
 	d.reqs += len(res.Requests)
+	d.events += len(res.Events)
 	d.fakes += len(res.FakeErrors)
 	for _, fe := range res.FakeErrors {
 		sys, ti := d.s.Lookup(fe.System), d.s.Lookup(fe.Entity)
@@ -588,6 +594,25 @@ func (d *HTTPDriver) captured(ctx context.Context, st *reasonr.Step) error {
 			return err
 		}
 		st.Requests = append(st.Requests, reasonr.ExternalRequest{System: ti.Ref, Request: mi.Ref, Args: args, Key: reasonr.None})
+	}
+	for _, ev := range res.Events {
+		ti := d.s.Lookup(ev.Type)
+		if ti == nil {
+			return fmt.Errorf("no type %s in the local model", ev.Type)
+		}
+		mi := ti.Method(ev.Event)
+		if mi == nil {
+			return fmt.Errorf("no event %s.%s in the local model", ev.Type, ev.Event)
+		}
+		id, err := d.codec.Decode(d.a, reasonr.Type{Kind: reasonr.KindID, Ref: ti.Ref}, ev.ID)
+		if err != nil {
+			return err
+		}
+		args, err := d.codec.DecodeFields(d.a, 0, mi.Params, ev.Args)
+		if err != nil {
+			return err
+		}
+		st.Events = append(st.Events, reasonr.StepEvent{Type: ti.Ref, ID: id, Name: mi.Ref, Args: args})
 	}
 	return nil
 }

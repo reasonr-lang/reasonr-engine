@@ -54,6 +54,12 @@ type Options struct {
 	// browser, no emulator), by name, with the reason: each test is not run
 	// on them (compiler plan 0068).
 	Unavailable map[string]string
+	// Pending: the tests marked @pending that the filters choose run too,
+	// keeping their mark (--pending); by default they are listed only.
+	Pending bool
+	// NoPending: a model with a test marked @pending fails the run, the
+	// filters' choice aside (--no-pending, before a release).
+	NoPending bool
 	// compare: the models are built with the excluded base tests, which
 	// run beside the others (--compare).
 	compare bool
@@ -83,6 +89,15 @@ type Excluded struct {
 	// At is where the extension excludes it: "file:line".
 	At     string
 	Result *Test
+}
+
+// Pending is a test marked @pending("reason") that did not run: checked,
+// its behavior not yet made.
+type Pending struct {
+	Name   string
+	File   string
+	Line   int
+	Reason string
 }
 
 // NotRun is a test that did not run on a driver, and why.
@@ -162,6 +177,13 @@ type Report struct {
 	// NotRun are the tests that did not run on a driver for want of a
 	// stand.
 	NotRun []NotRun
+	// Pending are the tests marked @pending the filters chose, not run
+	// (without Options.Pending).
+	Pending []Pending
+	// Declared are the model's tests, the filters' choice aside, and
+	// PendingAll those of them marked @pending: done is Declared less
+	// PendingAll at most.
+	Declared, PendingAll int
 }
 
 // ModelCoverage is the model's coverage counted (--coverage transitions,
@@ -218,6 +240,9 @@ type Test struct {
 	// Manual is what the tester did on the manual driver (plan 0036); nil
 	// — not run by hand.
 	Manual *Manual
+	// Pending is the reason of a test marked @pending run with
+	// Options.Pending; "" — a test that runs.
+	Pending string
 	// Scenario is a failed test's steps in words when the model has no
 	// sources (a model file, compiler plan 0068): what it does without its
 	// code.
@@ -273,18 +298,33 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 		return (opts.Run == nil || opts.Run.MatchString(name)) && pos[name].in(opts.Only) && (opts.Select == nil || opts.Select[name])
 	}
 	excludedName := map[string]bool{}
+	pending := map[string]string{}
 	for _, sc := range m.Scenarios() {
-		if sc.Excluded != nil {
+		switch {
+		case sc.Excluded != nil:
 			excludedName[sc.Name] = true
+		case sc.Kind != reasonr.ScenarioTest:
+		default:
+			rep.Declared++
+			if sc.Pending != "" {
+				pending[sc.Name] = sc.Pending
+				rep.PendingAll++
+			}
 		}
 	}
 	var names []string
 	for _, name := range mach.Tests() {
 		// A test model file holds the excluded base tests: they run only
 		// to compare.
-		if chosen(name) && (!excludedName[name] || opts.compare) {
-			names = append(names, name)
+		if !chosen(name) || excludedName[name] && !opts.compare {
+			continue
 		}
+		if reason := pending[name]; reason != "" && !opts.Pending {
+			p := pos[name]
+			rep.Pending = append(rep.Pending, Pending{Name: name, File: p.Filename, Line: p.Line, Reason: reason})
+			continue
+		}
+		names = append(names, name)
 	}
 	// An excluded base test is in the program only to compare: listed
 	// otherwise.
@@ -428,7 +468,7 @@ func Run(ctx context.Context, m *reasonr.Model, opts Options) (*Report, error) {
 				f.File = name
 			}
 		}
-		t := Test{TestResult: res, File: p.Filename, Line: p.Line, Duration: took[i], Manual: manual[i]}
+		t := Test{TestResult: res, File: p.Filename, Line: p.Line, Duration: took[i], Manual: manual[i], Pending: pending[name]}
 		if !res.Passed() && !m.HasSources() {
 			t.Scenario = scenarioOf(m.Words(name))
 		}

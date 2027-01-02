@@ -52,7 +52,12 @@ The language, the work loop with `reasonr check` and the JSON format of diagnost
       ],
       "notRun": [
         { "name": "The car plate is unique", "status": "notRun", "driver": "web", "reason": "chromium: … (reasonrd web install)" }
-      ]
+      ],
+      "pending": [
+        { "name": "A blocked customer orders nothing", "file": "examples/taxi/src/contexts/Ordering/order.test.rr", "line": 80, "status": "pending", "reason": "blocking is not made yet" }
+      ],
+      "declared": 8,
+      "pendingAll": 1
     }
   ]
 }
@@ -65,9 +70,10 @@ The language, the work loop with `reasonr check` and the JSON format of diagnost
 | `excluded` | The base tests the extension excludes (`exclude(test:, reason:)`): the test's place, `reason`, `extension` and `at` — where the extension excludes it. They do not run; with `--compare` they run and `result` holds the run as an item of `tests`, whose failure does not fail the run: it shows what the extension changed. A base test marked `@required` cannot be excluded (E1013) |
 | `scenario` | A failed test's steps in words, when the run has no sources: `reasonrd test model.rrm` runs the tests of a test model file (`reasonr build --test -o model.rrm`), which holds the tests compiled and their scenarios, not their code |
 | `contracts` | `reasonrd test --contracts dir module` runs the consumers' contracts in `dir` (`*.contract`, made by `reasonr build --contract`) against the base instead of the module's tests: each consumer's `*.contract.rr` tests as the model `contract-<consumer>`, on the memory driver; a surface item a contract uses that the base no longer has is a line of its own and fails the run |
+| `pending`, `declared`, `pendingAll` | `pending` are the tests marked `@pending("reason")` the filters chose: checked, not run (`--pending` runs them as items of `tests`, with their `pending` reason). `declared` are the model's tests and `pendingAll` those of them marked `@pending`, whatever `--run`, `file:line` or `--affected` chose: done is `passed` of `declared` at most, never more. `--no-pending` fails a model with `pendingAll` above 0 |
 | `notRun` | The tests a driver had no stand for (no browser for `web`, no device or app build for `mobile`): the test, the `driver` and the `reason`. The run goes on on the other drivers |
 | `failures` | The test's failures. `file` and `line` are the line of the step or check (`then`), and for an unexpected error — the line of the `when` step; `section` is `given`, `when` or `then`; `step` is the step or check as written in the language, with identifiers as test variable names; `says` is the step as people read it, the caller and the command's `@title` with the arguments (absent without a title); `message` is the message |
-| `kind` | `step` — a `given` step or a query in `then` returned errors (`actual`); `fault` — an execution fault (overflow, division by zero, a limit); `ui` — `--driver web`: the action is not available in the UI (no place, the place is hidden by `if`, no row), the reason is in `message`; `missingError` — the expected error is not among the errors of `when`; `unexpectedError` — an error of `when` is not listed in `then`; `missingNotification`, `missingRequest` — the expected notification or external request is not among those sent (`actual`); `mismatch` — the field `field` of the result equals `actual[0]`, not `expected`; `noResult` — the query returned no value for `matches`; `fake` — a command a fake called returned errors |
+| `kind` | `step` — a `given` step or a query in `then` returned errors (`actual`); `fault` — an execution fault (overflow, division by zero, a limit); `ui` — `--driver web`: the action is not available in the UI (no place, the place is hidden by `if`, no row), the reason is in `message`; `missingError` — the expected error is not among the errors of `when`; `unexpectedError` — an error of `when` is not listed in `then`; `missingNotification`, `missingRequest` — the expected notification or external request is not among those sent (`actual`); `mismatch` — the field `field` of the result equals `actual[0]`, not `expected`; `events` — `event(…)`: the `when` step raised the event `expected` a number of times other than `field` ("at least 1" without `count`), `actual` are the events of its type raised, sensitive fields hidden; `noResult` — the query returned no value for `matches`; `fake` — a command a fake called returned errors |
 | `steps` | With `-v`: the `section`, the `text` of the step, `says` — the step by its command's `@title`, and its outcome — `errors` with `errorSays`, their texts by `@title` ("" for an error without one), `notifications` (with the recipient `to`), `requests` |
 | `run` | The test run number (from 1) on a failure, if the test ran several times: on several drivers (`--driver api,web`) or through several web places; absent in the first run |
 | `driver` | The run's driver on a failure: `api`, `web`; absent for `memory` |

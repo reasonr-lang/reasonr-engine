@@ -217,8 +217,17 @@ func TestTimers(t *testing.T) {
 		t.Fatal("the timer is not reset")
 	}
 	_, sent := f.e.Deliveries(0)
-	if len(sent) != 2 || sent[0].Request == nil {
-		t.Fatalf("delivery journal: %d", len(sent))
+	requests, events := 0, 0
+	for _, d := range sent {
+		switch {
+		case d.Request != nil:
+			requests++
+		case d.Event != nil:
+			events++
+		}
+	}
+	if requests != 2 || events == 0 {
+		t.Fatalf("delivery journal: %d requests, %d events", requests, events)
 	}
 	// A deleted timer does not fire.
 	f.exec(admin, b1, "Arm", reasonr.Duration(time.Second))
@@ -261,9 +270,23 @@ func TestDeliveries(t *testing.T) {
 		t.Fatal("the notification to another actor was not delivered")
 	}
 	log, sent := f.e.Deliveries(0)
-	if len(sent) != 2 || sent[0].Notification == nil || sent[1].Notification == nil ||
-		!log.Equal(sent[0].Notification.To, log.Copy(f.a, k1)) || !log.Equal(sent[1].Notification.To, log.Copy(f.a, k2)) {
-		t.Fatalf("delivery journal: %d entries", len(sent))
+	// The journal holds the events of the units too: each Join's, for a
+	// test's then event.
+	var notes []Delivery
+	events := 0
+	for _, d := range sent {
+		switch {
+		case d.Notification != nil:
+			notes = append(notes, d)
+		case d.Event != nil:
+			events++
+		}
+	}
+	if len(notes) != 2 || !log.Equal(notes[0].Notification.To, log.Copy(f.a, k1)) || !log.Equal(notes[1].Notification.To, log.Copy(f.a, k2)) {
+		t.Fatalf("delivery journal: %d notifications", len(notes))
+	}
+	if events < 2 {
+		t.Fatalf("delivery journal: %d events", events)
 	}
 }
 

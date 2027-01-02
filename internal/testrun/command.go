@@ -87,6 +87,8 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	upgrade := fl.String("upgrade", "", "a new package of the base (compiler plan 0068): run a customer's project's tests on its base and on the new one, and list the tests whose result changes")
 	contracts := fl.String("contracts", "", "run the consumers' contracts in this directory (*.contract, compiler plan 0068) against the base instead of the module's tests: each consumer's contract tests, and the surface items it uses that the base no longer has")
 	compare := fl.Bool("compare", false, "run the base tests an extension excludes too and show their results beside the others; their failures do not fail the run")
+	pending := fl.Bool("pending", false, "run the tests marked @pending that --run or file:line choose too, to see where they stand; they keep their mark")
+	noPending := fl.Bool("no-pending", false, "fail when a model has a test marked @pending, whatever --run, file:line or --affected choose (before a release)")
 	if env.Web != nil {
 		env.Web.Flags(fl)
 	}
@@ -163,7 +165,8 @@ func CommandContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	if slices.Contains(drivers, "mobile") {
 		defer env.Mobile.Close()
 	}
-	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov, Execution: exec, compare: *compare}
+	opts := Options{CheckDeterminism: *determinism, Seed: *seed, Coverage: cov, Execution: exec, compare: *compare,
+		Pending: *pending, NoPending: *noPending}
 	if *runRe != "" {
 		re, err := regexp.Compile(*runRe)
 		if err != nil {
@@ -481,10 +484,20 @@ func runModule(ctx context.Context, mod *reasonr.Module, dir string, drivers []s
 		if !opts.Coverage.UI {
 			rep.Uncovered = nil
 		}
-		if only != nil && len(rep.Tests) == 0 && len(rep.Excluded) == 0 && len(rep.NotRun) == 0 {
+		if only != nil && len(rep.Tests) == 0 && len(rep.Excluded) == 0 && len(rep.NotRun) == 0 && len(rep.Pending) == 0 {
 			continue // this model does not have the chosen test
 		}
 		if rep.Failed() > 0 {
+			code = 1
+		}
+		if opts.NoPending && rep.PendingAll > 0 {
+			// Before a release no test waits: each one counts, chosen or not.
+			fmt.Fprintf(stderr, "reasonr: %s [%s]: %d of %d tests are @pending (--no-pending):\n", dir, model, rep.PendingAll, rep.Declared)
+			for _, sc := range m.Scenarios() {
+				if sc.Pending != "" && sc.Excluded == nil {
+					fmt.Fprintf(stderr, "    %s:%d: %s — %s\n", sc.File, sc.Line, sc.Name, sc.Pending)
+				}
+			}
 			code = 1
 		}
 		reports = append(reports, rep)

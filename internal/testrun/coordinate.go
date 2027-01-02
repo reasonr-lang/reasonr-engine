@@ -44,8 +44,12 @@ func coordinate(ctx context.Context, args, drivers []string, ext string, opts Op
 				return 2
 			}
 			hash := m.SourceHash()
+			waits := map[string]bool{} // marked @pending: run only with --pending
+			for _, sc := range m.Scenarios() {
+				waits[sc.Name] = sc.Pending != "" && !opts.Pending
+			}
 			for _, name := range m.Tests() {
-				if (opts.Run == nil || opts.Run.MatchString(name)) && (opts.Select == nil || opts.Select[name]) {
+				if (opts.Run == nil || opts.Run.MatchString(name)) && (opts.Select == nil || opts.Select[name]) && !waits[name] {
 					c.Add(Job{Module: dir, Model: t, Test: name, Hash: hash, Drivers: drivers})
 				}
 			}

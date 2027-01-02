@@ -21,6 +21,7 @@ var (
 	msgUnexpErr  = "unexpected error %s"
 	msgMissNote  = "no notification %s; sent: %s"
 	msgMissReq   = "no external request %s; sent: %s"
+	msgEvents    = "event %s raised %s times, expected %s; raised: %s"
 	msgMismatch  = "%s: field %s = %s, expected %s"
 	msgNoResult  = "%s: result is %s, expected %s"
 	msgNoRow     = "%s: no row has them; the rows: %s"
@@ -38,6 +39,7 @@ var (
 	msgFailed    = "failed: %d of %d"
 	msgExcluded  = "excluded: %d"
 	msgNotRun    = "not run: %d"
+	msgPending   = "pending: %d"
 )
 
 // Message returns the failure text (without the section).
@@ -71,6 +73,8 @@ func Message(f *reasonr.Failure) string {
 		s = fmt.Sprintf(msgMissNote, f.Expected, list(f.Actual))
 	case reasonr.FailMissingRequest:
 		s = fmt.Sprintf(msgMissReq, f.Expected, list(f.Actual))
+	case reasonr.FailEvents:
+		s = fmt.Sprintf(msgEvents, f.Expected, f.Message, f.Field, list(f.Actual))
 	case reasonr.FailMismatch:
 		s = fmt.Sprintf(msgMismatch, f.Step, f.Field, first(f.Actual), f.Expected)
 	case reasonr.FailNoResult:
@@ -149,6 +153,8 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 				}
 				fmt.Fprintf(&b, "    %s:%d: %s: %s\n", f.File, f.Line, f.Section, msg)
 			}
+		case t.Pending != "":
+			fmt.Fprintf(&b, "--- PASS: %s (pending: %s — the mark stays until it is removed)\n", t.Name, t.Pending)
 		case verbose || t.Manual != nil:
 			fmt.Fprintf(&b, "--- PASS: %s\n", t.Name)
 		}
@@ -191,6 +197,11 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 	for _, n := range rep.NotRun {
 		fmt.Fprintf(&b, "--- NOT RUN: %s on %s: %s\n", n.Name, n.Driver, n.Reason)
 	}
+	if verbose {
+		for _, p := range rep.Pending {
+			fmt.Fprintf(&b, "--- PENDING: %s (%s, %s:%d)\n", p.Name, p.Reason, p.File, p.Line)
+		}
+	}
 	if len(rep.Uncovered) > 0 {
 		fmt.Fprintf(&b, msgUncovered+"\n", len(rep.Uncovered))
 		for _, p := range rep.Uncovered {
@@ -229,9 +240,16 @@ func WriteText(w io.Writer, rep *Report, verbose bool) error {
 	if len(rep.NotRun) > 0 {
 		more += ", " + fmt.Sprintf(msgNotRun, len(rep.NotRun))
 	}
-	if n := rep.Failed(); n > 0 {
+	if len(rep.Pending) > 0 {
+		more += ", " + fmt.Sprintf(msgPending, len(rep.Pending))
+	}
+	switch n := rep.Failed(); {
+	case n > 0:
 		fmt.Fprintf(&b, "FAIL\t%s\t"+msgFailed+"%s\n", name, n, len(rep.Tests), more)
-	} else {
+	case len(rep.Tests) == 0 && len(rep.Pending) > 0:
+		// Nothing ran but tests that wait: no acceptance to report.
+		fmt.Fprintf(&b, "PENDING\t%s\t"+msgOK+"%s\n", name, 0, more)
+	default:
 		fmt.Fprintf(&b, "ok\t%s\t"+msgOK+"%s\n", name, len(rep.Tests), more)
 	}
 	_, err := io.WriteString(w, b.String())
@@ -266,6 +284,20 @@ type jsonModel struct {
 	Excluded []jsonExcluded `json:"excluded,omitempty"`
 	// NotRun are the tests a driver had no stand for.
 	NotRun []jsonNotRun `json:"notRun,omitempty"`
+	// Pending are the tests marked @pending the filters chose, not run;
+	// Declared are the model's tests and PendingAll those of them marked
+	// @pending, the filters' choice aside.
+	Pending    []jsonPending `json:"pending,omitempty"`
+	Declared   int           `json:"declared"`
+	PendingAll int           `json:"pendingAll,omitempty"`
+}
+
+type jsonPending struct {
+	Name   string `json:"name"`
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Status string `json:"status"` // pending
+	Reason string `json:"reason"`
 }
 
 type jsonExcluded struct {
@@ -332,6 +364,8 @@ type jsonTest struct {
 	// Scenario is a failed test's steps in words when the model has no
 	// sources (a model file).
 	Scenario []string `json:"scenario,omitempty"`
+	// Pending is the reason of a test marked @pending run with --pending.
+	Pending string `json:"pending,omitempty"`
 }
 
 type jsonFailure struct {
@@ -376,8 +410,11 @@ func WriteJSON(w io.Writer, reps []*Report, verbose bool) error {
 	for _, rep := range reps {
 		jm := jsonModel{Module: rep.Module, Extension: rep.Extension, Failed: rep.Failed(), Tests: []jsonTest{}, Uncovered: rep.Uncovered,
 			UncoveredMoves: rep.UncoveredMoves, UncoveredMembers: rep.UncoveredMembers, UncoveredBranches: rep.UncoveredBranches,
-			Coverage: coverageOf(rep)}
+			Coverage: coverageOf(rep), Declared: rep.Declared, PendingAll: rep.PendingAll}
 		jm.Passed = len(rep.Tests) - jm.Failed
+		for _, p := range rep.Pending {
+			jm.Pending = append(jm.Pending, jsonPending{Name: p.Name, File: p.File, Line: p.Line, Status: "pending", Reason: p.Reason})
+		}
 		for _, x := range rep.Excluded {
 			jx := jsonExcluded{Name: x.Name, File: x.File, Line: x.Line, Status: "excluded", Reason: x.Reason, Extension: x.Extension, At: x.At}
 			if x.Result != nil {
@@ -403,7 +440,7 @@ func WriteJSON(w io.Writer, reps []*Report, verbose bool) error {
 // jsonTestOf is a test's result in the JSON report.
 func jsonTestOf(t *Test, verbose bool) jsonTest {
 	jt := jsonTest{Name: t.Name, File: t.File, Line: t.Line, Passed: t.Passed(), Status: "passed",
-		Duration: float64(t.Duration.Microseconds()) / 1000, Manual: t.Manual, Scenario: t.Scenario}
+		Duration: float64(t.Duration.Microseconds()) / 1000, Manual: t.Manual, Scenario: t.Scenario, Pending: t.Pending}
 	if !jt.Passed {
 		jt.Status = "failed"
 	}

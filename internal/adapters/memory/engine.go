@@ -153,19 +153,21 @@ func (e *Engine) Now() time.Time { return e.clock.Now(Tenant) }
 // SetNow sets the clock; timers do not fire (Advance does that).
 func (e *Engine) SetNow(t time.Time) { e.clock.Set(Tenant, t) }
 
-// Delivery is a notification or an external request "delivered" after
-// committing the unit of work with position Position. The values lie in
-// the journal arena.
+// Delivery is a notification, an external request or an event "delivered"
+// after committing the unit of work with position Position: one of them is
+// not nil. The values lie in the journal arena.
 type Delivery struct {
 	Position     port.Position
-	Notification *reasonr.Notification // nil for an external request
+	Notification *reasonr.Notification
 	Request      *reasonr.ExternalRequest
+	// Event is an event of the unit of work, for a test's then event.
+	Event *reasonr.StepEvent
 }
 
 // Deliveries returns the journal arena and what was delivered from the
 // number from: notifications to the initiator, then to other actors, then
-// the external requests of each unit of work. The journal values are valid
-// while the engine lives.
+// the external requests and the events of each unit of work. The journal
+// values are valid while the engine lives.
 func (e *Engine) Deliveries(from int) (*reasonr.Arena, []Delivery) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -175,7 +177,7 @@ func (e *Engine) Deliveries(from int) (*reasonr.Arena, []Delivery) {
 
 // collect appends to the delivery journal the notifications to the
 // initiator from the response, those passed to the hub, and external
-// requests from the outbox.
+// requests and events from the outbox.
 func (e *Engine) collect(res *kind.CommandResult) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -206,6 +208,14 @@ func (e *Engine) collect(res *kind.CommandResult) error {
 				System: rq.System, Request: rq.Request, Args: e.log.Copy(u.Arena, rq.Args.Value()).Record(),
 				Key: e.log.Copy(u.Arena, rq.Key),
 			}})
+		}
+		for _, en := range u.Entities {
+			id := e.log.Copy(u.Arena, en.ID)
+			for _, ev := range en.Events {
+				e.sent = append(e.sent, Delivery{Position: u.Position, Event: &reasonr.StepEvent{
+					Type: en.Type, ID: id, Name: ev.Name, Args: e.log.Copy(u.Arena, ev.Args.Value()).Record(),
+				}})
+			}
 		}
 	}
 	return nil
