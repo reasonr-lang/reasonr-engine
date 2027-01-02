@@ -12,7 +12,8 @@ import (
 
 // memoryDriver is a test driver on the in-memory engine (reasonrd test
 // --driver memory): steps are direct engine calls, the step's
-// notifications and external requests come from its delivery journal.
+// notifications, external requests and events come from its delivery
+// journal.
 type memoryDriver struct {
 	e      *memory.Engine
 	a      *reasonr.Arena // the step arena: Step values until the next call
@@ -58,6 +59,12 @@ func (d *memoryDriver) deliveries(st *reasonr.Step) {
 		if n := dv.Notification; n != nil {
 			st.Notifications = append(st.Notifications, reasonr.Notification{
 				Owner: n.Owner, Name: n.Name, Args: d.a.Copy(log, n.Args.Value()).Record(), To: d.a.Copy(log, n.To),
+			})
+			continue
+		}
+		if ev := dv.Event; ev != nil {
+			st.Events = append(st.Events, reasonr.StepEvent{
+				Type: ev.Type, ID: d.a.Copy(log, ev.ID), Name: ev.Name, Args: d.a.Copy(log, ev.Args.Value()).Record(),
 			})
 			continue
 		}

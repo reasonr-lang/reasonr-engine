@@ -6,7 +6,7 @@
 //	POST   /_test/tenants                    {"extension": "acme", "now": "2026-01-01T00:00:00Z"} → {"tenant": "…"} — without extension — the base model, without now — the current time
 //	DELETE /_test/tenants/{tenant}
 //	POST   /_test/{tenant}/clock             {"advance": "90s"} → {"errors": [ … ]} — timers fire synchronously; "-720h" — the clock goes back
-//	GET    /_test/{tenant}/captured?notifications=N&requests=M — notifications and external requests after N and M, and the last position (after) of its cascades
+//	GET    /_test/{tenant}/captured?notifications=N&requests=M&events=K — notifications, external requests and events after N, M and K, and the last position (after) of its cascades
 //	POST   /_test/{tenant}/ids/{Type}        → {"id": …} — the next sequence number
 //	POST   /_test/{tenant}/fakes/{System}/{Command} {arguments} → {"errors": [ … ]} — a fake command (RFC §18.1)
 //
@@ -201,7 +201,8 @@ type ephemeral struct {
 	last     port.Position
 	a        *reasonr.Arena
 	requests []reasonr.ExternalRequest
-	fakeErrs []json.RawMessage // errors of commands the fakes called
+	events   []reasonr.StepEvent // the events of the tenant's units of work, for then event
+	fakeErrs []json.RawMessage   // errors of commands the fakes called
 }
 
 // cursors are an outbox's: read is the position read, cascaded the one
@@ -726,10 +727,10 @@ func (api *API) read(ctx context.Context, i int, from port.Position) ([]kind.Com
 	return api.engine().Read(ctx, from, 0)
 }
 
-// captured gives the tenant's notifications (from the hub) and external
-// requests (from the outbox) after the numbers notifications and requests;
-// after is the position of the tenant's last command the client has seen:
-// the outbox is read up to it.
+// captured gives the tenant's notifications (from the hub), external
+// requests and events (from the outbox) after the numbers notifications,
+// requests and events; after is the position of the tenant's last command
+// the client has seen: the outbox is read up to it.
 func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 	t, e, ok := api.tenant(w, r)
 	if !ok {
@@ -739,6 +740,7 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 	fromN, _ := strconv.Atoi(q.Get("notifications"))
 	fromR, _ := strconv.Atoi(q.Get("requests"))
 	fromF, _ := strconv.Atoi(q.Get("fakeErrors"))
+	fromE, _ := strconv.Atoi(q.Get("events"))
 	after, _ := strconv.ParseUint(q.Get("after"), 10, 64)
 	s, _ := api.Programs.Schema(t)
 	codec := codecs.JSONOf(s, codecs.Options{})
@@ -770,6 +772,12 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 					rq.Key = e.a.Copy(u.Arena, rq.Key)
 					e.requests = append(e.requests, rq)
 				}
+				for _, en := range u.Entities {
+					id := e.a.Copy(u.Arena, en.ID)
+					for _, ev := range en.Events {
+						e.events = append(e.events, reasonr.StepEvent{Type: en.Type, ID: id, Name: ev.Name, Args: e.a.Copy(u.Arena, ev.Args.Value()).Record()})
+					}
+				}
 			}
 		}
 	}
@@ -799,6 +807,15 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(map[string]any{"system": ti.Name, "request": mi.Name, "args": json.RawMessage(args)})
 		reqs = append(reqs, b)
 	}
+	events := []json.RawMessage{}
+	for i := fromE; i < len(e.events); i++ {
+		b, err := encodeEvent(codec, e.a, e.events[i])
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "%v", err)
+			return
+		}
+		events = append(events, b)
+	}
 	fakeErrs := []json.RawMessage{}
 	if fromF < len(e.fakeErrs) {
 		fakeErrs = e.fakeErrs[fromF:]
@@ -806,8 +823,23 @@ func (api *API) captured(w http.ResponseWriter, r *http.Request) {
 	// after is the last position of the tenant's commands, fake cascades and
 	// timers so far: the client's next query waits for it, so it sees what
 	// a cascade wrote, as it sees its own command.
-	reply(w, map[string]any{"notifications": notes, "requests": reqs, "fakeErrors": fakeErrs,
+	reply(w, map[string]any{"notifications": notes, "requests": reqs, "events": events, "fakeErrors": fakeErrs,
 		"after": strconv.FormatUint(uint64(e.last), 10)})
+}
+
+// encodeEvent is an event {"type", "id", "event", "args"}.
+func encodeEvent(c *codecs.Values, a *reasonr.Arena, ev reasonr.StepEvent) (json.RawMessage, error) {
+	ti := c.Schema().Type(ev.Type)
+	mi := &ti.Methods[ev.Name]
+	args, err := c.AppendFields(nil, a, mi.Params, ev.Args)
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.Append(nil, a, reasonr.Type{Kind: reasonr.KindID, Ref: ev.Type}, ev.ID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"type": ti.Name, "id": json.RawMessage(id), "event": mi.Name, "args": json.RawMessage(args)})
 }
 
 // EncodeNotification is a notification {"name", "type", "args", "to": {"type", "id"}};

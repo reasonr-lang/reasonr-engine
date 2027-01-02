@@ -393,7 +393,9 @@ func (w *worker) run(ctx context.Context, j *Job) (*Test, error) {
 	if h := wm.m.SourceHash(); h != j.Hash {
 		return nil, fmt.Errorf("%s: the worker's sources (%s) differ from the coordinator's (%s)", j.Module, h, j.Hash)
 	}
-	rep, err := Run(ctx, wm.m, Options{prepared: wm.prep, Drivers: wm.drivers, Select: map[string]bool{j.Test: true}})
+	// The coordinator gives only the tests to run: a @pending one it gives
+	// runs (--pending there).
+	rep, err := Run(ctx, wm.m, Options{prepared: wm.prep, Drivers: wm.drivers, Select: map[string]bool{j.Test: true}, Pending: true})
 	if err != nil {
 		return nil, err
 	}
